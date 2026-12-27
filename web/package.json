@@ -1,0 +1,45 @@
+{
+  "name": "open-source-life-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev --port 5173",
+    "build": "vite build",
+    "build:embed": "vite build && rm -rf ../internal/webui/dist && mkdir -p ../internal/webui/dist && cp -R build/. ../internal/webui/dist/",
+    "preview": "vite preview",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "gen:api": "openapi-typescript ../contracts/openapi.yaml -o src/lib/api/schema.d.ts",
+    "test": "vitest run",
+    "test:layout": "node scripts/test-layout.mjs",
+    "test:pwa": "node scripts/test-pwa.mjs",
+    "capture:ui": "node scripts/capture-ui.mjs"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.0",
+    "@codemirror/lang-markdown": "^6.3.2",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.4",
+    "dompurify": "^3.2.4",
+    "leaflet": "^1.9.4",
+    "marked": "^15.0.7"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "^3.0.8",
+    "@sveltejs/kit": "^2.20.0",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@types/dompurify": "^3.2.0",
+    "@types/leaflet": "^1.9.16",
+    "@types/node": "^26.6.6",
+    "fake-indexeddb": "^6.2.8",
+    "happy-dom": "^21.0.4",
+    "openapi-typescript": "^7.6.1",
+    "playwright": "^1.65.1",
+    "sass": "^1.108.2",
+    "svelte": "^5.25.0",
+    "svelte-check": "^4.1.5",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}

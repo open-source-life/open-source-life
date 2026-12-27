@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0056d2"/>
+  <!-- Euclid Orbits: Reuleaux constant-width pyramid sliced by concentric circular arcs from apex A (gap/R = 10/74) inside 80% safe circle. -->
+  <path fill="#ffffff" d="M256 104A304 304 0 0 1 315.1 148.5A73.9 73.9 0 0 1 196.9 148.5A304 304 0 0 1 256 104ZM169.1 179.3A115 115 0 0 0 342.9 179.3A304 304 0 0 1 382.2 244.7A189 189 0 0 1 129.8 244.7A304 304 0 0 1 169.1 179.3ZM115.1 285.9A230.1 230.1 0 0 0 396.9 285.9A304 304 0 0 1 408 367.3A304 304 0 0 1 104 367.3A304 304 0 0 1 115.1 285.9Z"/>
+</svg>

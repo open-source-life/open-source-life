@@ -1,0 +1,55 @@
+{
+  "id": "observations",
+  "definition_version": 1,
+  "label": "Observations",
+  "schema_ref": "measurement.v1",
+  "origin": "imported",
+  "description": "Extension acceptance stream: ordinary typed measurements.",
+  "fields": [
+    {
+      "path": "value",
+      "label": "Value",
+      "type": "number",
+      "editable": false,
+      "unit": "declared by payload.unit",
+      "missingness": "null means unavailable",
+      "indexed": false
+    },
+    {
+      "path": "unit",
+      "label": "Unit",
+      "type": "string",
+      "editable": false
+    },
+    {
+      "path": "quality",
+      "label": "Quality",
+      "type": "string",
+      "editable": false
+    }
+  ],
+  "filters": [
+    "text",
+    "time",
+    "undated"
+  ],
+  "capabilities": [
+    "detail",
+    "history",
+    "search",
+    "export"
+  ],
+  "behaviors": [],
+  "display": {
+    "renderer": "metric",
+    "value_field": "value",
+    "title_field": "title"
+  },
+  "calculations": [
+    {
+      "id": "count",
+      "version": 1,
+      "missingness": "Counts retained records including null-valued observations."
+    }
+  ]
+}

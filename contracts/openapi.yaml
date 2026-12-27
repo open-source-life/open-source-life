@@ -1,0 +1,3637 @@
+openapi: 3.0.3
+info:
+  title: Open Source Life API
+  version: 1.0.0
+  description: One public archive and one authenticated authored-content command model. Stable IDs and opaque revisions are
+    strings. Collection/record content is public; operational credentials, sessions and filesystem paths are never public.
+    All write interfaces share owner, schema and reusable behavior validation. Unknown source payload fields are retained.
+servers:
+- url: /
+  description: Same-origin hosted, localhost and native window HTTP API
+security: []
+paths:
+  /api/v1/mesh/sync:
+    post:
+      operationId: syncMesh
+      x-mcp-tool: sync_mesh
+      responses:
+        '200':
+          description: sync mesh
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/mesh/peers:
+    post:
+      operationId: addPeer
+      x-mcp-tool: add_peer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url: {type: string}
+                name: {type: string}
+                cluster_key: {type: string}
+      responses:
+        '200':
+          description: add peer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/mesh/peers/{id}:
+    delete:
+      operationId: removePeer
+      x-mcp-tool: remove_peer
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: remove peer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/log/head:
+    get:
+      operationId: getLogHead
+      x-mcp-tool: get_log_head
+      responses:
+        '200':
+          description: get log head
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/log/entries:
+    get:
+      operationId: getLogEntries
+      x-mcp-tool: get_log_entries
+      parameters:
+      - {name: after, in: query, schema: {type: integer}}
+      - {name: limit, in: query, schema: {type: integer}}
+      responses:
+        '200':
+          description: get log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/log/proof/{id}:
+    get:
+      operationId: getLogProof
+      x-mcp-tool: get_log_proof
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: get log proof
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/log/verify:
+    get:
+      operationId: verifyLog
+      x-mcp-tool: verify_log
+      responses:
+        '200':
+          description: verify log
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/mesh/node:
+    patch:
+      operationId: updateNode
+      x-mcp-tool: update_node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                node_name: {type: string}
+                public: {type: boolean}
+      responses:
+        '200':
+          description: update node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshStatus'
+  /api/v1/mesh/status:
+    get:
+      operationId: getMeshStatusHttp
+      responses:
+        '200':
+          description: get mesh status http
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshStatus'
+  /api/v1/timer:
+    get:
+      operationId: getTimer
+      responses:
+        '200':
+          description: Owner timer state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimerResult'
+  /api/v1/timer/start:
+    post:
+      operationId: startTimer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TimerCommand'
+      responses:
+        '200':
+          description: Owner timer state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimerResult'
+  /api/v1/timer/stop:
+    post:
+      operationId: stopTimer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TimerCommand'
+      responses:
+        '200':
+          description: Owner timer state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimerResult'
+  /api/v1/processing:
+    get:
+      operationId: getProcessing
+      x-mcp-tool: get_processing
+      responses:
+        '200':
+          description: Owner-only worker state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessingStatus'
+  /api/v1/processing/{id}/actions:
+    post:
+      operationId: controlProcessing
+      x-mcp-tool: control_processing
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - action
+              additionalProperties: false
+              properties:
+                action:
+                  type: string
+                  enum:
+                  - pause
+                  - resume
+                  - retry
+                  - configure
+                host:
+                  type: string
+                daily_limit:
+                  type: integer
+                  minimum: 0
+                  maximum: 10000
+      responses:
+        '200':
+          description: Saved worker control
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/collectors:
+    get:
+      operationId: listCollectors
+      x-mcp-tool: list_collectors
+      responses:
+        '200':
+          description: Owner-only list of loaded user collector scripts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CollectorsResponse'
+    post:
+      operationId: createCollector
+      x-mcp-tool: create_collector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - id
+              properties:
+                id: {type: string}
+                name: {type: string}
+                script_content: {type: string}
+                interval: {type: integer}
+                node: {type: string}
+              additionalProperties: true
+      responses:
+        '200':
+          description: Installed user collector script
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/collectors/reload:
+    post:
+      operationId: reloadCollectors
+      x-mcp-tool: reload_collectors
+      responses:
+        '200':
+          description: Reloaded user collector scripts from disk
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/collectors/{id}:
+    patch:
+      operationId: updateCollector
+      x-mcp-tool: update_collector
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                enabled: {type: boolean}
+                interval: {type: integer}
+                script_content: {type: string}
+                node: {type: string}
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated user collector script
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    delete:
+      operationId: deleteCollector
+      x-mcp-tool: delete_collector
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Removed user collector script
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/collectors/{id}/secrets:
+    put:
+      operationId: saveCollectorSecrets
+      x-mcp-tool: save_collector_secrets
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                set: {type: object, additionalProperties: {type: string}}
+                remove: {type: array, items: {type: string}}
+              additionalProperties: true
+      responses:
+        '200':
+          description: Saved encrypted collector secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/bootstrap:
+    get:
+      operationId: getBootstrap
+      summary: Read runtime capabilities, owner state, preferences, source coverage and synchronization status
+      description: Read runtime capabilities, owner state, preferences, source coverage and synchronization status.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bootstrap'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security: []
+  /api/v1/streams:
+    get:
+      operationId: getStreams
+      summary: Read safe immutable stream definitions
+      description: Read safe immutable stream definitions. No credentials, adapter executable settings or filesystem paths
+        are returned.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Registry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: versions
+        in: query
+        schema:
+          type: string
+          enum:
+          - current
+          - all
+          default: current
+      security: []
+  /api/v1/schemas/{ref}:
+    get:
+      operationId: getSchema
+      summary: Read a bundled or synchronized allowlisted JSON Schema
+      description: Read a bundled or synchronized allowlisted JSON Schema. Remote references are never fetched.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/schema+json:
+              schema:
+                $ref: '#/components/schemas/Object'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: ref
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      security: []
+  /api/v1/timeline:
+    get:
+      operationId: getTimeline
+      summary: Read a bounded half-open time range
+      description: Read a bounded half-open time range. Ordering is event_time descending then stable ID. Overview calculations
+        retain version and coverage and link to paginated originals.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimelinePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - $ref: '#/components/parameters/Start'
+      - $ref: '#/components/parameters/End'
+      - $ref: '#/components/parameters/Streams'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - name: resolution
+        in: query
+        schema:
+          type: string
+          enum:
+          - record
+          - records
+          - hour
+          - 3h
+          - period
+          - 12h
+          - day
+          - week
+          - month
+          - year
+          - decade
+          default: records
+      - name: timezone
+        in: query
+        schema:
+          type: string
+          default: UTC
+      security: []
+  /api/v1/records/{id}:
+    get:
+      operationId: getRecord
+      summary: Read original record content and provenance at an exact revision, when retained
+      description: Read original record content and provenance at an exact revision, when retained.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Record'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - $ref: '#/components/parameters/Revision'
+      security: []
+  /api/v1/records/{id}/history:
+    get:
+      operationId: getRecordHistory
+      x-mcp-tool: get_record_history
+      summary: Read retained immutable record history
+      description: Read retained immutable record snapshots as a RecordPage. Unknown source event times remain null. Authored
+        change events are read separately through item history.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security: []
+  /api/v1/search:
+    get:
+      operationId: search
+      summary: Search retained records and authored content including explicitly undated records
+      description: Search retained records and authored content including explicitly undated records. Stable ID tie-breakers
+        and generation-bound cursors avoid silently mixing query generations.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - $ref: '#/components/parameters/Query'
+      - $ref: '#/components/parameters/Streams'
+      - $ref: '#/components/parameters/Scope'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Start'
+      - $ref: '#/components/parameters/End'
+      - $ref: '#/components/parameters/Undated'
+      - $ref: '#/components/parameters/StreamID'
+      security: []
+  /api/v1/collections/{stream_id}/items:
+    get:
+      operationId: getCollectionItems
+      summary: Read a generic authored collection using its immutable stream identity
+      description: Read a generic authored collection using its immutable stream identity.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ItemPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: stream_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - $ref: '#/components/parameters/Query'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      - name: status
+        in: query
+        schema:
+          type: string
+      - name: deleted
+        in: query
+        schema:
+          type: boolean
+          default: false
+      security: []
+  /api/v1/items/{id}:
+    get:
+      operationId: getItem
+      summary: Read a current item or exact historical revision
+      description: Read a current item or exact historical revision. Historical reads never substitute current content.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - $ref: '#/components/parameters/Revision'
+      security: []
+  /api/v1/items/{id}/history:
+    get:
+      operationId: getItemHistory
+      x-mcp-tool: get_item_history
+      summary: Read the item revision history including tombstones and conflict-resolution revisions
+      description: Read the item revision history including tombstones and conflict-resolution revisions.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security: []
+  /api/v1/operations:
+    post:
+      operationId: applyOperation
+      summary: Execute one revision-aware owner operation through the shared validation pipeline
+      description: Applies a single idempotent authoring, status, definition, preference, or draft operation. Reusing an operation
+        ID with identical content returns the stored result; reusing it with different content is rejected. Markdown is literal
+        document text.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Operation'
+            examples:
+              createNote:
+                value:
+                  id: op-example-create
+                  device_id: node-example
+                  kind: item.create
+                  item_id: note-example
+                  base_revision: ''
+                  schema_version: 1
+                  edited_at: '2026-11-24T09:00:00Z'
+                  dependencies: []
+                  payload:
+                    stream_id: notes
+                    definition_version: 1
+                    fields:
+                      title: A quiet morning
+                    body: A note with [[a link]] and ![[an embed]].
+              advanceHypothesis:
+                summary: Advance a hypothesis status
+                value:
+                  id: op-hypothesis-2
+                  device_id: node-example
+                  kind: status.change
+                  item_id: hypothesis-example
+                  base_revision: rev-1
+                  schema_version: 1
+                  edited_at: '2026-11-24T12:05:00Z'
+                  dependencies: []
+                  payload:
+                    status: Action
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+  /api/v1/events:
+    get:
+      operationId: getEvents
+      summary: Receive server-sent invalidations, not complete archive content
+      description: Receive server-sent invalidations, not complete archive content. Resume with Last-Event-ID. Expired cursors
+        cause an explicit reset event.
+      responses:
+        '200':
+          description: SSE stream with id, event invalidate or reset, and compact JSON data. Comments are keep-alives.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: Last-Event-ID
+        in: header
+        schema:
+          type: string
+      - name: cursor
+        in: query
+        schema:
+          type: string
+      security: []
+  /api/v1/media/{id}:
+    get:
+      operationId: getMedia
+      summary: Read stable-ID media bytes with range support
+      description: Read stable-ID media bytes with range support. Client paths are never accepted.
+      responses:
+        '200':
+          description: Immutable file or original media
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '206':
+          description: Partial media content with Content-Range and Accept-Ranges headers
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: ^[A-Za-z0-9_.:-]{1,512}$
+      - name: Range
+        in: header
+        schema:
+          type: string
+      security: []
+    head:
+      operationId: headMedia
+      summary: Read original media response headers without downloading its bytes
+      description: Read original media response headers without downloading its bytes.
+      responses:
+        '200':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: ^[A-Za-z0-9_.:-]{1,512}$
+      security: []
+  /api/v1/media/{id}/metadata:
+    get:
+      operationId: getMediaMetadata
+      x-mcp-tool: get_media_metadata
+      summary: Read media MIME, checksum, derivative and local/remote availability
+      description: Read media MIME, checksum, derivative and local/remote availability.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Media'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: ^[A-Za-z0-9_.:-]{1,512}$
+      security: []
+  /api/v1/vaults:
+    get:
+      operationId: getVaults
+      x-mcp-tool: get_vaults
+      summary: List configured vaults (workspaces / databases) and active selection
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultsState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      security:
+      - ownerSession: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+    post:
+      operationId: createVault
+      x-mcp-tool: create_vault
+      summary: Create a new isolated vault (workspace / database) and optionally switch to it
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 60
+                switch:
+                  type: boolean
+              required:
+              - name
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultsState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+  /api/v1/vaults/{id}:
+    patch:
+      operationId: renameVault
+      x-mcp-tool: rename_vault
+      summary: Rename an existing vault
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z0-9][a-z0-9-]{0,47}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 60
+              required:
+              - name
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultsState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+    delete:
+      operationId: deleteVault
+      x-mcp-tool: delete_vault
+      summary: Delete a vault and its database/files
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z0-9][a-z0-9-]{0,47}$
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultsState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+  /api/v1/vaults/{id}/activate:
+    post:
+      operationId: activateVault
+      x-mcp-tool: activate_vault
+      summary: Live-switch the active vault without restarting the node
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[a-z0-9][a-z0-9-]{0,47}$
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultsState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+  /api/v1/exports:
+    post:
+      operationId: createExport
+      x-mcp-tool: create_export
+      summary: Create a bounded frozen export from consistent per-store snapshots
+      description: Create a bounded frozen export synchronously from consistent per-store snapshots. Exports are owner-only
+        and resource bounded. Portable authored content is JSONL/CSV; no Markdown content files or mirrors are materialized.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Export'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportRequest'
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+    get:
+      operationId: getExports
+      x-mcp-tool: get_exports
+      summary: List completed public exports; authenticated owners also see pending export jobs
+      description: List completed public exports; authenticated owners also see pending export jobs.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      security: []
+  /api/v1/exports/import:
+    post:
+      operationId: importBundle
+      summary: Fast-import a full-node export ZIP bundle into this node
+      description: Owner-only endpoint that verifies SHA-256 checksums and merges a full-node export ZIP (SQLite database, verifiable mesh log, collector archive, wiki blobs, and collectors) into the running node.
+      requestBody:
+        required: true
+        content:
+          application/zip:
+            schema:
+              type: string
+              format: binary
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+              required:
+              - file
+      responses:
+        '200':
+          description: Bundle verified and imported
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+  /api/v1/exports/{id}:
+    get:
+      operationId: getExport
+      x-mcp-tool: get_export
+      summary: Read export status and the frozen manifest
+      description: Read export status and the frozen manifest. Public access includes completed published exports only.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Export'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      security: []
+  /api/v1/exports/{id}/download:
+    get:
+      operationId: downloadExport
+      summary: Download a finalized immutable export with checksums, definitions, dictionary and per-source checkpoints
+      description: Download a finalized immutable export with checksums, definitions, dictionary and per-source checkpoints.
+      responses:
+        '200':
+          description: Immutable file or original media
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      security: []
+    head:
+      operationId: headExport
+      summary: Read immutable export download headers without downloading its bytes
+      description: Read immutable export download headers without downloading its bytes.
+      responses:
+        '200':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      security: []
+  /api/v1/records/{id}/revisions/{rev}:
+    get:
+      operationId: getRecordRevision
+      x-mcp-tool: get_record_revision
+      summary: Read the exact retained historical record revision; never substitute current content
+      description: Read the exact retained historical record revision; never substitute current content.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Record'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: rev
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      security: []
+  /api/v1/items/{id}/revisions/{rev}:
+    get:
+      operationId: getItemRevision
+      x-mcp-tool: get_item_revision
+      summary: Read the exact immutable authored item revision
+      description: Read the exact immutable authored item revision.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: rev
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      security: []
+  /api/v1/drafts:
+    get:
+      operationId: getDrafts
+      x-mcp-tool: get_drafts
+      summary: Read owner drafts from durable local storage, independent of the loopback port
+      description: Read owner drafts from durable local storage, independent of the loopback port. Save through draft.save
+        operations.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - ownerSession: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+  /api/v1/preferences:
+    get:
+      operationId: getPreferences
+      x-mcp-tool: get_preferences
+      summary: Read durable owner preferences
+      description: Read durable owner preferences. Save through preferences.update operations, with revision and idempotency
+        checks.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Object'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security: []
+  /api/v1/drafts/{id}:
+    get:
+      operationId: getDraft
+      x-mcp-tool: get_draft
+      summary: Read one owner draft and its revision from durable storage
+      description: Read one owner draft and its revision from durable storage.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Object'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      security:
+      - ownerSession: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+  /auth/local:
+    get:
+      operationId: establishLocalOwner
+      summary: Exchange an OS-user-controlled local capability for a secure owner cookie and redirect to the application
+      description: Exchange an OS-user-controlled local capability for a secure owner cookie and redirect to the application.
+        Hosted mode rejects this route.
+      responses:
+        '302':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: capability
+        in: query
+        required: true
+        schema:
+          type: string
+      security: []
+  /auth/login:
+    get:
+      operationId: beginOwnerLogin
+      summary: Start Google OpenID Connect in the system browser
+      description: Start Google OpenID Connect in the system browser.
+      responses:
+        '302':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security: []
+  /auth/callback:
+    get:
+      operationId: completeOwnerLogin
+      summary: Validate the owner identity callback and set a server session
+      description: Validate the owner identity callback and set a server session.
+      responses:
+        '302':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: code
+        in: query
+        schema:
+          type: string
+      - name: state
+        in: query
+        schema:
+          type: string
+      security: []
+  /auth/logout:
+    post:
+      operationId: logoutOwner
+      summary: Revoke the current owner session
+      description: Revoke the current owner session.
+      responses:
+        '204':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      security:
+      - ownerSession: []
+        csrfToken: []
+      - syncBearer: []
+      - hostedOwnerSession: []
+        csrfToken: []
+  /api/v1/streams/{id}/definitions/{revision}:
+    get:
+      operationId: getDefinitionRevision
+      x-mcp-tool: get_definition_revision
+      summary: Read the exact immutable definition by content hash, including disconnected variants sharing an integer display
+        sequence
+      description: Read the exact immutable definition by content hash, including disconnected variants sharing an integer
+        display sequence.
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Definition'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: revision
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      security: []
+  /api/v1/sources:
+    get:
+      operationId: listSources
+      summary: Discover permitted sources, input schema and freshness
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+    post:
+      operationId: registerSource
+      x-mcp-tool: register_source
+      summary: Register an agent-delivered source; owner only
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  pattern: ^[a-z][a-z0-9-]{0,79}$
+                name:
+                  type: string
+                source:
+                  type: string
+                schema:
+                  type: string
+                  enum:
+                  - osl.raw.v2
+                username:
+                  type: string
+                interval:
+                  type: integer
+                  minimum: 15
+                  maximum: 3600
+              required:
+              - id
+              - name
+              - source
+  /api/v1/sources/{id}:
+    get:
+      operationId: getSource
+      x-mcp-tool: get_source
+      summary: Read source configuration and freshness
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+    patch:
+      operationId: configureSource
+      summary: Configure collection or expected delivery interval
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                interval:
+                  type: integer
+                  minimum: 15
+                  maximum: 3600
+                enabled:
+                  type: boolean
+  /api/v1/sources/{id}/batches:
+    post:
+      operationId: ingestSourceBatch
+      summary: Atomically ingest a batch or completed no-change check
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                batch_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                checked_at:
+                  type: string
+                  format: date-time
+                complete:
+                  type: boolean
+                payload:
+                  type: object
+                  additionalProperties: true
+              required:
+              - batch_id
+              - checked_at
+              - complete
+              - payload
+  /api/v1/agents:
+    get:
+      operationId: listAgents
+      x-mcp-tool: list_agents
+      summary: List agent credentials without secrets; owner only
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+    post:
+      operationId: createAgent
+      summary: Issue an explicitly scoped credential; token returned once
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                sources:
+                  type: array
+                  items:
+                    type: string
+                streams:
+                  type: array
+                  items:
+                    type: string
+                actions:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+              required:
+              - name
+              - sources
+              - streams
+              - actions
+  /api/v1/agents/{id}:
+    delete:
+      operationId: revokeAgent
+      x-mcp-tool: revoke_agent
+      summary: Revoke agent credential; owner only
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission denied
+        '409':
+          description: Conflict
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+  /api/v1/wiki/tree:
+    get:
+      operationId: getWikiTree
+      x-mcp-tool: get_wiki_tree
+      summary: List live wiki folder or point-in-time snapshot
+      parameters:
+      - in: query
+        name: at
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: meta
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Wiki folder tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WikiTreeResponse'
+  /api/v1/wiki/file:
+    get:
+      operationId: getWikiFile
+      summary: Read a live or historical wiki file
+      parameters:
+      - in: query
+        name: path
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: at
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: File content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Partial content
+    head:
+      operationId: headWikiFile
+      summary: Read headers for a live or historical wiki file
+      parameters:
+      - in: query
+        name: path
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: at
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: File headers
+    put:
+      operationId: putWikiFile
+      summary: Write or upload a file directly into the wiki folder; owner only
+      parameters:
+      - in: query
+        name: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Saved file metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    delete:
+      operationId: deleteWikiFile
+      summary: Delete a file or directory from the wiki folder; owner only
+      parameters:
+      - in: query
+        name: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Deleted path
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/wiki/mkdir:
+    post:
+      operationId: createWikiFolder
+      summary: Create a folder inside the wiki directory; owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - path
+              additionalProperties: false
+              properties:
+                path:
+                  type: string
+      responses:
+        '200':
+          description: Created folder
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/wiki/rename:
+    post:
+      operationId: renameWikiPath
+      summary: Rename a file or folder inside the wiki directory; owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - from
+              - to
+              additionalProperties: false
+              properties:
+                from:
+                  type: string
+                to:
+                  type: string
+      responses:
+        '200':
+          description: Renamed path
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/wiki/snapshots:
+    get:
+      operationId: listWikiSnapshots
+      x-mcp-tool: list_wiki_snapshots
+      summary: List recorded wiki snapshot timestamps or single-file history
+      parameters:
+      - in: query
+        name: path
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 500
+      responses:
+        '200':
+          description: Snapshot list and time bounds
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WikiSnapshotsResponse'
+  /api/v1/wiki/restore:
+    post:
+      operationId: restoreWikiFile
+      summary: Restore a historical version of a file to the live wiki folder; owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - path
+              - at
+              additionalProperties: false
+              properties:
+                path:
+                  type: string
+                at:
+                  type: string
+      responses:
+        '200':
+          description: Restored file metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/wiki/snapshot.zip:
+    get:
+      operationId: downloadWikiSnapshotZip
+      summary: Download a ZIP archive of the live or historical wiki folder
+      parameters:
+      - in: query
+        name: at
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: ZIP snapshot
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+  /api/v1/wiki/search:
+    get:
+      operationId: searchWiki
+      x-mcp-tool: search_wiki
+      summary: Search Wiki files using FTS5 BM25 fused with OpenAI semantic embeddings when configured
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+      - name: folder
+        in: query
+        schema:
+          type: string
+      - name: type
+        in: query
+        schema:
+          type: string
+      - {name: status, in: query, schema: {type: string}}
+      - name: tag
+        in: query
+        explode: true
+        schema: {type: array, items: {type: string}}
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Matching wiki entries and search_mode (hybrid or fts)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/settings/openai:
+    get:
+      operationId: getOpenAISettings
+      x-mcp-tool: get_openai_settings
+      summary: Read OpenAI node configuration and embeddings index status (never returns raw API key); owner only
+      responses:
+        '200':
+          description: OpenAI settings status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAISettings'
+    put:
+      operationId: updateOpenAISettings
+      x-mcp-tool: update_openai_settings
+      summary: Update OpenAI API key (stored AES-256-GCM encrypted and mesh-synced) and settings; owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAISettingsUpdate'
+      responses:
+        '200':
+          description: Updated OpenAI settings status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAISettings'
+  /api/v1/settings/openai/reindex:
+    post:
+      operationId: reindexOpenAIEmbeddings
+      x-mcp-tool: reindex_openai_embeddings
+      summary: Trigger incremental or full embeddings reindex; owner only
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                force:
+                  type: boolean
+      responses:
+        '200':
+          description: Current OpenAI settings status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/settings/proxy:
+    get:
+      operationId: getProxySettings
+      x-mcp-tool: get_proxy_settings
+      summary: Read OpenAI API proxy configuration status (used only for OpenAI API requests; never returns raw credentials); owner only
+      responses:
+        '200':
+          description: OpenAI API proxy settings status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxySettings'
+    put:
+      operationId: updateProxySettings
+      x-mcp-tool: update_proxy_settings
+      summary: Update OpenAI API proxy URL (http, https, socks5, socks5h; used only for OpenAI API requests, stored AES-256-GCM encrypted and mesh-synced); owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProxySettingsUpdate'
+      responses:
+        '200':
+          description: Updated OpenAI API proxy settings status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxySettings'
+  /api/v1/wiki/config:
+    get:
+      operationId: getWikiConfig
+      x-mcp-tool: get_wiki_config
+      summary: Get this node's wiki folder path; owner only
+      responses:
+        '200':
+          description: Wiki folder configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    put:
+      operationId: putWikiConfig
+      x-mcp-tool: put_wiki_config
+      summary: Point this node to a real wiki / Obsidian folder on disk; owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - directory
+              additionalProperties: false
+              properties:
+                directory:
+                  type: string
+      responses:
+        '200':
+          description: Updated wiki folder configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/journal/view:
+    get:
+      operationId: getJournalView
+      x-mcp-tool: get_journal_view
+      responses:
+        '200':
+          description: Journal with measured weeks and baseline pages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, weeks, latestId, label, today, baselinePages]
+                properties:
+                  data: {type: object, additionalProperties: true}
+                  weeks: {type: array, items: {type: object, additionalProperties: true}}
+                  latestId: {type: string}
+                  label: {type: string}
+                  today: {type: integer, format: int64}
+                  baselinePages: {type: object, additionalProperties: true}
+  /api/v1/journal/preview:
+    post:
+      operationId: previewJournal
+      x-mcp-tool: preview_journal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days, measures, metrics]
+              properties:
+                days: {type: array, minItems: 7, maxItems: 7, items: {type: string}}
+                measures: {type: object, additionalProperties: true}
+                metrics: {type: array, items: {type: object, additionalProperties: true}}
+      responses:
+        '200':
+          description: Measured metrics for complete editor inputs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [metrics]
+                properties:
+                  metrics: {type: array, items: {type: object, additionalProperties: true}}
+  /api/v1/journal/evaluate:
+    post:
+      operationId: evaluateJournalMetrics
+      x-mcp-tool: evaluate_journal_metrics
+      summary: Live-evaluate hypothesis metric formulas against a week's stream records; owner only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - week_id
+              - metrics
+              additionalProperties: false
+              properties:
+                week_id:
+                  type: string
+                metrics:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+      responses:
+        '200':
+          description: Evaluated metric values and any per-formula errors
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+components:
+  securitySchemes:
+    ownerSession:
+      type: apiKey
+      in: cookie
+      name: osl_session
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    syncBearer:
+      type: http
+      scheme: bearer
+      description: Owner-scoped paired-device synchronization credential, stored outside public data.
+    hostedOwnerSession:
+      type: apiKey
+      in: cookie
+      name: __Host-osl_session
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 50
+      description: Bounded page size.
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+      description: Opaque query-bound continuation. Expired or invalidated cursors return 409 cursor_expired.
+    Start:
+      name: start
+      in: query
+      schema:
+        type: string
+        format: date-time
+        description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only or
+          ambiguous values remain in source provenance.
+      description: Inclusive instant; both start and end required for bounded timeline queries.
+    End:
+      name: end
+      in: query
+      schema:
+        type: string
+        format: date-time
+        description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only or
+          ambiguous values remain in source provenance.
+      description: Exclusive instant; ranges are half-open [start,end).
+    Streams:
+      name: streams
+      in: query
+      schema:
+        type: string
+      description: Comma-separated stable stream IDs; omitted means available streams.
+    Scope:
+      name: scope
+      in: query
+      schema:
+        type: string
+        enum:
+        - all
+        - dated
+        - undated
+        default: all
+      description: Explicitly include or isolate unknown event-time records.
+    Revision:
+      name: revision
+      in: query
+      schema:
+        type: string
+      description: Exact immutable revision. Unavailable versions return 404 historical_unavailable with current_item_id when
+        known.
+    Query:
+      name: q
+      in: query
+      schema:
+        type: string
+        maxLength: 500
+      description: Indexed text search; punctuation is treated as search text, not executable SQL.
+    Undated:
+      name: undated
+      in: query
+      schema:
+        type: boolean
+      description: 'Compatibility alias: true selects scope=undated; false selects scope=dated.'
+    StreamID:
+      name: stream_id
+      in: query
+      schema:
+        type: string
+      description: Single-stream alias for streams.
+  schemas:
+    ProcessingJob:
+      type: object
+      required: [id, label, kind, state, detail, progress, paused, last_success, execution_host, daily_limit, next_attempt]
+      properties:
+        freshness: {type: string}
+        checked_at: {type: string}
+        changed_at: {type: string}
+        id: {type: string}
+        label: {type: string}
+        kind: {type: string}
+        state: {type: string}
+        detail: {type: string}
+        progress: {type: number}
+        paused: {type: boolean}
+        last_success: {type: string}
+        execution_host: {type: string}
+        daily_limit: {type: number}
+        next_attempt: {type: number}
+    ProcessingStatus:
+      type: object
+      required: [host, jobs]
+      properties:
+        host: {type: string}
+        jobs: {type: array, items: {$ref: '#/components/schemas/ProcessingJob'}}
+    MeshNodeOption:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        self: {type: boolean}
+        status: {type: string}
+    CollectorItem:
+      type: object
+      required: [id, name, interval, paused]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        source: {type: string}
+        kind: {type: string}
+        group: {type: string}
+        node: {type: string}
+        script: {type: string}
+        module: {type: string}
+        command: {type: array, items: {type: string}}
+        interval: {type: number}
+        timeout_seconds: {type: number}
+        enabled: {type: boolean}
+        state: {type: string}
+        freshness: {type: string}
+        checked_at: {type: string}
+        detail: {type: string}
+        paused: {type: boolean}
+        secret_keys: {type: array, items: {type: string}}
+        suggested_secrets: {type: array, items: {type: string}}
+    CollectorsResponse:
+      type: object
+      required: [directory, items]
+      properties:
+        directory: {type: string}
+        node_id: {type: string}
+        nodes: {type: array, items: {$ref: '#/components/schemas/MeshNodeOption'}}
+        items: {type: array, items: {$ref: '#/components/schemas/CollectorItem'}}
+    WikiEntry:
+      type: object
+      required: [path, name, is_dir, size]
+      properties:
+        path: {type: string}
+        name: {type: string}
+        is_dir: {type: boolean}
+        size: {type: number}
+        mime: {type: string}
+        sha256: {type: string}
+        modified_at: {type: string}
+        properties: {type: object, additionalProperties: true}
+        tags: {type: array, items: {type: string}}
+        links: {type: array, items: {type: string}}
+    WikiTreeResponse:
+      type: object
+      required: [items]
+      properties:
+        directory: {type: string}
+        at: {type: string}
+        items: {type: array, items: {$ref: '#/components/schemas/WikiEntry'}}
+        earliest: {type: string}
+        latest: {type: string}
+    WikiSnapshot:
+      type: object
+      required: [at, summary, count, paths]
+      properties:
+        at: {type: string}
+        summary: {type: string}
+        count: {type: number}
+        paths: {type: array, items: {type: string}}
+        sha256: {type: string}
+        size: {type: number}
+        deleted: {type: boolean}
+    WikiSnapshotsResponse:
+      type: object
+      required: [snapshots]
+      properties:
+        earliest: {type: string}
+        latest: {type: string}
+        snapshots: {type: array, items: {$ref: '#/components/schemas/WikiSnapshot'}}
+    OpenAISettings:
+      type: object
+      required: [enabled, configured, model, base_url, dimensions, indexed_total, wiki_count, items_count, archive_count, indexing]
+      properties:
+        enabled: {type: boolean}
+        configured: {type: boolean}
+        api_key_hint: {type: string}
+        model: {type: string}
+        base_url: {type: string}
+        dimensions: {type: number}
+        indexed_total: {type: number}
+        wiki_count: {type: number}
+        items_count: {type: number}
+        archive_count: {type: number}
+        indexing: {type: boolean}
+        last_indexed_at: {type: string}
+        last_error: {type: string}
+    OpenAISettingsUpdate:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        model: {type: string}
+        base_url: {type: string}
+        dimensions: {type: number}
+        api_key: {type: string}
+        clear_api_key: {type: boolean}
+    MeshPeer:
+      type: object
+      required: [id, url, last_seq, status]
+      properties:
+        id: {type: string}
+        url: {type: string}
+        name: {type: string}
+        remote_node_id: {type: string}
+        public: {type: boolean}
+        last_seq: {type: number}
+        last_seen: {type: string}
+        status: {type: string}
+        last_error: {type: string}
+    MeshWitnessSig:
+      type: object
+      required: [author, public_key, timestamp, sig]
+      properties:
+        author: {type: string}
+        public_key: {type: string}
+        timestamp: {type: string}
+        sig: {type: string}
+    MeshTreeHead:
+      type: object
+      required: [tree_size, root, timestamp, author, sig]
+      properties:
+        tree_size: {type: number}
+        root: {type: string}
+        timestamp: {type: string}
+        author: {type: string}
+        public_key: {type: string}
+        sig: {type: string}
+        witnesses: {type: array, items: {$ref: '#/components/schemas/MeshWitnessSig'}}
+    MeshStatus:
+      type: object
+      required: [node_id, cluster_fingerprint, head_seq, op_count, peers]
+      properties:
+        node_id: {type: string}
+        node_name: {type: string}
+        public: {type: boolean}
+        author_id: {type: string}
+        public_key: {type: string}
+        cluster_fingerprint: {type: string}
+        cluster_key: {type: string}
+        self_url: {type: string}
+        head_seq: {type: number}
+        op_count: {type: number}
+        tree_head: {$ref: '#/components/schemas/MeshTreeHead'}
+        peers: {type: array, items: {$ref: '#/components/schemas/MeshPeer'}}
+    ProxySettings:
+      type: object
+      required: [enabled, configured]
+      properties:
+        enabled: {type: boolean}
+        configured: {type: boolean}
+        proxy_hint: {type: string}
+    ProxySettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: {type: boolean}
+        proxy_url: {type: string}
+        clear_proxy: {type: boolean}
+    TimerCommand:
+      type: object
+      properties:
+        id: { type: string }
+        revision: { type: string }
+        title: { type: string }
+        project: { type: string }
+        project_color: { type: string }
+        start_time: { type: string }
+        end_time: { type: string }
+        body: { type: string }
+    TimerEntry:
+      type: object
+      required: [id, revision, title, project, project_color, start_time]
+      properties:
+        id: { type: string }
+        revision: { type: string }
+        title: { type: string }
+        project: { type: string }
+        project_color: { type: string }
+        start_time: { type: string }
+        end_time: { type: string, x-go-type-skip-optional-pointer: false }
+    TimerResult:
+      type: object
+      required: [items, today_completed_seconds]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Item'
+        running:
+          $ref: '#/components/schemas/TimerEntry'
+        latest:
+          $ref: '#/components/schemas/TimerEntry'
+        recent:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimerEntry'
+        today_completed_seconds: { type: integer, format: int64 }
+    Object:
+      type: object
+      additionalProperties: true
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          $ref: '#/components/schemas/Object'
+      required:
+      - code
+      - message
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          $ref: '#/components/schemas/Error'
+      required:
+      - error
+    Field:
+      type: object
+      properties:
+        path:
+          type: string
+        label:
+          type: string
+        type:
+          type: string
+          enum:
+          - string
+          - number
+          - integer
+          - boolean
+          - array
+          - object
+          - date
+          - datetime
+        description:
+          type: string
+        unit:
+          type: string
+        missingness:
+          type: string
+        time_role:
+          type: string
+        editable:
+          type: boolean
+        required:
+          type: boolean
+        indexed:
+          type: boolean
+        enum:
+          type: array
+          items:
+            type: string
+      required:
+      - path
+      - label
+      - type
+      - editable
+    Behavior:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+          - document
+          - status
+        version:
+          type: integer
+          minimum: 1
+        field:
+          type: string
+        values:
+          type: array
+          items:
+            type: string
+        transitions:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+      required:
+      - kind
+      - version
+    Display:
+      type: object
+      properties:
+        renderer:
+          type: string
+          description: 'Known hints: text, markdown, media, metric, location, structured. Unknown hints fall back to structured.'
+        title_field:
+          type: string
+        body_field:
+          type: string
+        value_field:
+          type: string
+        latitude_field:
+          type: string
+        longitude_field:
+          type: string
+        color:
+          type: string
+      required:
+      - renderer
+    Calculation:
+      type: object
+      properties:
+        id:
+          type: string
+        version:
+          type: integer
+        field:
+          type: string
+        unit:
+          type: string
+        missingness:
+          type: string
+      required:
+      - id
+      - version
+    Definition:
+      type: object
+      properties:
+        id:
+          type: string
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$
+        definition_version:
+          type: integer
+          minimum: 1
+        label:
+          type: string
+        schema_ref:
+          type: string
+        origin:
+          type: string
+          enum:
+          - imported
+          - authored
+          - derived
+        description:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/Field'
+        filters:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        behaviors:
+          type: array
+          items:
+            $ref: '#/components/schemas/Behavior'
+        display:
+          $ref: '#/components/schemas/Display'
+        calculations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Calculation'
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetricDefinition'
+        category:
+          type: string
+        color:
+          type: string
+        unit:
+          type: string
+        revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Immutable content hash excluding this revision field. Integer definition_version is a display sequence;
+            this hash disambiguates disconnected variants.
+      required:
+      - id
+      - definition_version
+      - label
+      - schema_ref
+      - origin
+      - fields
+      - filters
+      - capabilities
+      - behaviors
+      - display
+    MetricDefinition:
+      type: object
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        unit:
+          type: string
+        group:
+          type: string
+        aggregate:
+          type: string
+      required:
+      - key
+      - label
+      - unit
+      - group
+      - aggregate
+    Registry:
+      type: object
+      properties:
+        registry_version:
+          type: string
+        streams:
+          type: array
+          items:
+            $ref: '#/components/schemas/Definition'
+      required:
+      - registry_version
+      - streams
+    Item:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        stream_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        definition_version:
+          type: integer
+        revision:
+          type: string
+        fields:
+          $ref: '#/components/schemas/Object'
+        body:
+          type: string
+          description: Markdown-formatted body stored in SQLite. YAML-looking text is literal content and never updates structured fields.
+        created_at:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        updated_at:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        deleted:
+          type: boolean
+        sync_status:
+          type: string
+          enum:
+          - synced
+          - saved-locally
+        source_owned:
+          type: boolean
+        protected:
+          type: boolean
+        definition_revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Exact immutable definition content hash.
+      required:
+      - id
+      - stream_id
+      - definition_version
+      - revision
+      - fields
+      - body
+      - deleted
+      - sync_status
+      - source_owned
+      - protected
+    Media:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: ^[A-Za-z0-9_.:-]{1,512}$
+        mime:
+          type: string
+        name:
+          type: string
+        size:
+          type: string
+          pattern: ^[0-9]+$
+          description: Byte count encoded as string to preserve integer precision.
+        sha256:
+          type: string
+        url:
+          type: string
+        local:
+          type: boolean
+        remote:
+          type: boolean
+      required:
+      - id
+      - mime
+      - local
+      - remote
+    Record:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        stream_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        definition_version:
+          type: integer
+        schema_version:
+          type: integer
+        origin:
+          type: string
+          enum:
+          - imported
+          - authored
+          - derived
+        event_time:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+        end_time:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+        collected_at:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+        revision:
+          type: string
+        payload:
+          $ref: '#/components/schemas/Object'
+        provenance:
+          $ref: '#/components/schemas/Object'
+        media:
+          type: array
+          items:
+            $ref: '#/components/schemas/Media'
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        source_ref:
+          type: string
+        deleted:
+          type: boolean
+        definition_revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Exact immutable definition content hash.
+      required:
+      - id
+      - stream_id
+      - definition_version
+      - schema_version
+      - origin
+      - event_time
+      - end_time
+      - collected_at
+      - revision
+      - payload
+      - provenance
+      - media
+    Event:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        sequence:
+          type: string
+          pattern: ^[0-9]+$
+        item_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        stream_id:
+          type: string
+          description: Stable stream identity; empty for owner preference, draft or definition operations that are not collection
+            records.
+        revision:
+          type: string
+        kind:
+          type: string
+        event_time:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        accepted_at:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+        operation_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        snapshot:
+          $ref: '#/components/schemas/Object'
+        original_time:
+          type: string
+          description: Original user-supplied event/edit time with its offset, when distinct from the canonical UTC event_time.
+      required:
+      - id
+      - sequence
+      - item_id
+      - stream_id
+      - revision
+      - kind
+      - event_time
+      - accepted_at
+      - operation_id
+    Operation:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        kind:
+          type: string
+          enum:
+          - item.create
+          - item.update
+          - item.delete
+          - status.change
+          - definition.update
+          - preferences.update
+          - draft.save
+          - processing.result
+        item_id:
+          type: string
+          description: Stable target identity. Use a stable preferences/draft namespace for those operations.
+        base_revision:
+          type: string
+          description: Exact revision being edited. Definition operations use the immutable definition content hash.
+        schema_version:
+          type: integer
+          enum:
+          - 1
+        edited_at:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        dependencies:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        payload:
+          $ref: '#/components/schemas/Object'
+      required:
+      - id
+      - device_id
+      - kind
+      - item_id
+      - base_revision
+      - schema_version
+      - edited_at
+      - dependencies
+      - payload
+    OperationResult:
+      type: object
+      properties:
+        operation_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        status:
+          type: string
+          enum:
+          - accepted
+          - saved-locally
+          - rejected
+        revision:
+          type: string
+        item:
+          $ref: '#/components/schemas/Item'
+        definition:
+          $ref: '#/components/schemas/Definition'
+        error:
+          $ref: '#/components/schemas/Error'
+        accepted_at:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+      required:
+      - operation_id
+      - status
+    Coverage:
+      type: object
+      properties:
+        source_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        checkpoint:
+          type: string
+        records:
+          type: string
+          pattern: ^([0-9]+|unknown)$
+          description: Exact record count as a decimal string, or the explicit value unknown when no count has been established.
+            Never substitutes zero for missing coverage.
+        complete:
+          type: boolean
+        missing:
+          type: array
+          items:
+            type: string
+        collected_at:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+        synced_at:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+      required:
+      - source_id
+      - checkpoint
+      - records
+      - complete
+      - missing
+      - collected_at
+      - synced_at
+    SyncStatus:
+      type: object
+      properties:
+        state:
+          type: string
+          enum:
+          - standalone
+          - synced
+          - syncing
+          - offline
+          - error
+        node_id:
+          type: string
+        peers:
+          type: integer
+        connected_peers:
+          type: integer
+        op_count:
+          type: integer
+        last_synced_at:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - state
+      - peers
+      - connected_peers
+      - op_count
+    Bootstrap:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+          - local
+          - hosted
+        owner:
+          type: boolean
+        public:
+          type: boolean
+          description: Whether this node allows anonymous read-only public access.
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        registry_version:
+          type: string
+        event_cursor:
+          type: string
+          description: Event sequence captured before bootstrap reads. Subscribe with this cursor to skip old history without
+            missing concurrent changes.
+        capabilities:
+          type: object
+          additionalProperties: true
+          properties:
+            media_upload:
+              type: boolean
+              description: True for an authenticated owner when resumable browser uploads are available.
+          required:
+          - media_upload
+        preferences:
+          $ref: '#/components/schemas/Object'
+        coverage:
+          type: array
+          items:
+            $ref: '#/components/schemas/Coverage'
+        sync:
+          $ref: '#/components/schemas/SyncStatus'
+        timeline_bounds:
+          $ref: '#/components/schemas/TimelineBounds'
+        csrf_token:
+          type: string
+        version:
+          type: string
+      required:
+      - mode
+      - owner
+      - device_id
+      - registry_version
+      - capabilities
+      - preferences
+      - coverage
+      - sync
+      - version
+    TimelineBounds:
+      type: object
+      properties:
+        start:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        end:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+      required:
+      - start
+      - end
+    OverviewBucket:
+      type: object
+      properties:
+        stream_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        start:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        end:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        count:
+          type: string
+        value:
+          type: number
+          nullable: true
+        unit:
+          type: string
+        calculation:
+          $ref: '#/components/schemas/Calculation'
+        metric:
+          type: string
+        group:
+          type: string
+        coverage:
+          $ref: '#/components/schemas/Object'
+        drilldown:
+          type: string
+      required:
+      - stream_id
+      - start
+      - end
+      - count
+      - calculation
+      - coverage
+    ItemPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Item'
+        next_cursor:
+          type: string
+          nullable: true
+        generation:
+          type: string
+      required:
+      - items
+      - next_cursor
+    RecordPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Record'
+        next_cursor:
+          type: string
+          nullable: true
+        generation:
+          type: string
+      required:
+      - items
+      - next_cursor
+    EventPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+        next_cursor:
+          type: string
+          nullable: true
+        generation:
+          type: string
+      required:
+      - items
+      - next_cursor
+    TimelinePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Record'
+        next_cursor:
+          type: string
+          nullable: true
+        generation:
+          type: string
+        overview:
+          type: array
+          items:
+            $ref: '#/components/schemas/OverviewBucket'
+        coverage:
+          type: array
+          items:
+            $ref: '#/components/schemas/Coverage'
+      required:
+      - items
+      - next_cursor
+    ExportRequest:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+          - node
+          - data
+          description: Export mode. "node" creates an owner-only full node bundle (SQLite databases, verifiable mesh log, wiki blobs, and collectors) for fast deployment and import into a new node. "data" creates a bounded public JSONL/CSV export.
+        streams:
+          type: array
+          items:
+            type: string
+        start:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+        end:
+          type: string
+          format: date-time
+          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
+          nullable: true
+        scope:
+          type: string
+          enum:
+          - all
+          - dated
+          - undated
+        include_history:
+          type: boolean
+        include_media:
+          type: boolean
+          description: Include registered originals referenced by selected owned rows and retained revisions, with media.jsonl
+            mapping IDs to ZIP paths. Missing files are reported in manifest coverage; external archive media remains separate.
+        formats:
+          type: array
+          items:
+            type: string
+            enum:
+            - jsonl
+            - csv
+    Export:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - ready
+          - failed
+        created_at:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        download_url:
+          type: string
+        manifest:
+          $ref: '#/components/schemas/Object'
+        error:
+          $ref: '#/components/schemas/Error'
+      required:
+      - id
+      - status
+      - created_at
+    ImportResult:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+          - offline
+          - live
+        export_id:
+          type: string
+        created_at:
+          type: string
+        counts:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        wiki_restored:
+          type: integer
+        blobs_imported:
+          type: integer
+        collectors:
+          type: integer
+        archive_loaded:
+          type: boolean
+      required:
+      - mode
+      - counts
+      - wiki_restored
+      - blobs_imported
+      - collectors
+      - archive_loaded
+    Vault:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        active:
+          type: boolean
+        default:
+          type: boolean
+        size_bytes:
+          type: integer
+          format: int64
+      required:
+      - id
+      - name
+      - created_at
+      - active
+    VaultsState:
+      type: object
+      properties:
+        active_id:
+          type: string
+        vaults:
+          type: array
+          items:
+            $ref: '#/components/schemas/Vault'
+      required:
+      - active_id
+      - vaults
+    Draft:
+      type: object
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        item_id:
+          type: string
+        base_revision:
+          type: string
+        fields:
+          $ref: '#/components/schemas/Object'
+        body:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
+            or ambiguous values remain in source provenance.
+        revision:
+          type: string
+          description: Current draft-save revision used as base_revision for the next draft operation.
+      required:
+      - id
+      - item_id
+      - base_revision
+      - fields
+      - body
+      - updated_at
+    DraftPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Draft'
+        next_cursor:
+          type: string
+          nullable: true
+        generation:
+          type: string
+      required:
+      - items
+      - next_cursor
+    ExportPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Export'
+        next_cursor:
+          type: string
+          nullable: true
+        generation:
+          type: string
+      required:
+      - items
+      - next_cursor
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Not found or historical content unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Conflict, expired cursor, or operation ID reuse
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Bounded resource limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Owner authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Owner permission, CSRF, origin, or behavior validation denied
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: Payload or behavior validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Configured media size or chunk limit exceeded (payload_too_large)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

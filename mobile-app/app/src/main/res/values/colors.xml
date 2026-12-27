@@ -1,0 +1,31 @@
+<resources>
+    <!-- Official Material 3 Expressive light color roles (seed #0B57D0), matching web/src/app.scss. -->
+    <color name="primary">#0056D2</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#DAE2FF</color>
+    <color name="on_primary_container">#0040A1</color>
+    <color name="secondary">#5B5B7E</color>
+    <color name="on_secondary">#FFFFFF</color>
+    <color name="tonal">#E1DFFF</color>
+    <color name="on_tonal">#434465</color>
+    <color name="tertiary">#655688</color>
+    <color name="on_tertiary">#FFFFFF</color>
+    <color name="tertiary_container">#E9DDFF</color>
+    <color name="on_tertiary_container">#4D3F6F</color>
+    <color name="error">#BA1A1A</color>
+    <color name="on_error">#FFFFFF</color>
+    <color name="error_container">#FFDAD6</color>
+    <color name="on_error_container">#93000A</color>
+    <color name="surface">#FAF8FF</color>
+    <color name="on_surface">#1A1B21</color>
+    <color name="on_surface_variant">#45464F</color>
+    <color name="container_low">#F4F3FA</color>
+    <color name="container">#EEEDF4</color>
+    <color name="container_high">#E8E7EF</color>
+    <color name="container_highest">#E2E2E9</color>
+    <color name="outline">#757780</color>
+    <color name="outline_variant">#C5C6D0</color>
+    <color name="status_running">#036C4A</color>
+    <!-- Constant high-contrast brand accent for notification chips and Samsung Now Bar in both light and dark modes. -->
+    <color name="timer_notification_accent">#0056D2</color>
+</resources>

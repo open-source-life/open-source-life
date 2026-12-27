@@ -1,0 +1,28 @@
+[Unit]
+Description=Open Source Life node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=open-source-life
+Group=open-source-life
+EnvironmentFile=/etc/open-source-life.env
+ExecStart=/usr/local/bin/open-source-life serve --data-dir /var/lib/open-source-life
+Restart=on-failure
+RestartSec=5
+StateDirectory=open-source-life
+StateDirectoryMode=0700
+UMask=0077
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/open-source-life
+LimitNOFILE=8192
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

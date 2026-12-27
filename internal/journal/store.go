@@ -1,0 +1,1171 @@
+package journal
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/open-source-life/open-source-life/internal/app"
+	"github.com/open-source-life/open-source-life/internal/ingest"
+	"github.com/open-source-life/open-source-life/internal/model"
+)
+
+const prefKey = "journal"
+
+type SiteConfig struct {
+	Site       string             `json:"site"`
+	Repository string             `json:"repository"`
+	Author     string             `json:"author"`
+	Email      string             `json:"email,omitempty"`
+	Days       []string           `json:"days"`
+	UpdatedAt  *string            `json:"updatedAt,omitempty"`
+	TimeZone   string             `json:"timeZone"`
+	Note       string             `json:"note,omitempty"`
+	Measures   map[string]Measure `json:"measures"`
+}
+
+func defaultSiteData() Data {
+	return Data{
+		Site:       "https://open-source-life.com/",
+		Repository: "https://github.com/open-source-life/open-source-life",
+		Author:     "Open Source Life",
+		Email:      "",
+		Days:       []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"},
+		TimeZone:   "UTC",
+		Measures:   map[string]Measure{},
+		Weeks:      map[string]Week{},
+	}
+}
+
+func WeekItemID(weekID string) string {
+	return "week-" + weekID
+}
+
+// WeekToItem converts a weekly Open Source Life experiment into a standard Open Source Life hypothesis item.
+func WeekToItem(weekID string, week Week, records *RecordsFile, def model.Definition, updatedAt *string) (model.Item, error) {
+	monday, err := Monday(weekID)
+	if err != nil {
+		return model.Item{}, err
+	}
+	sunday := monday.AddDate(0, 0, 6)
+	status := "Testing"
+	if week.Discussion != nil && nonBlank(*week.Discussion) {
+		status = "Inference"
+	}
+	title := week.Title
+	if !nonBlank(title) {
+		title = week.Question
+	}
+	fields := model.Object{
+		"title":      title,
+		"status":     status,
+		"week_id":    weekID,
+		"hypothesis": week.Hypothesis,
+		"method":     week.Method,
+		"action":     firstParagraph(week.Method),
+		"start_date": monday.Format("2006-01-02"),
+		"end_date":   sunday.Format("2006-01-02"),
+	}
+	if len(week.Metrics) > 0 {
+		fields["metric"] = week.Metrics[0].Key
+	}
+	if week.Background != "" {
+		fields["background"] = week.Background
+	}
+	if week.Measurement != "" {
+		fields["measurement"] = week.Measurement
+	}
+	if week.ReviewPlan != "" {
+		fields["review_plan"] = week.ReviewPlan
+	}
+	if week.Limitations != "" {
+		fields["limitations"] = week.Limitations
+	}
+	if week.Discussion != nil {
+		fields["discussion"] = *week.Discussion
+		if nonBlank(*week.Discussion) {
+			fields["inference"] = *week.Discussion
+		}
+	}
+	metricsRaw, err := toAny(week.Metrics)
+	if err != nil {
+		return model.Item{}, err
+	}
+	fields["metrics"] = metricsRaw
+	if len(week.HighlightedMetrics) > 0 {
+		fields["highlighted_metrics"] = week.HighlightedMetrics
+	}
+	if len(week.AllDataMetrics) > 0 {
+		fields["all_data_metrics"] = week.AllDataMetrics
+	}
+	if records != nil {
+		obsRaw, err := toAny(records)
+		if err != nil {
+			return model.Item{}, err
+		}
+		fields["observations"] = obsRaw
+	}
+
+	ts := app.Now()
+	if updatedAt != nil && nonBlank(*updatedAt) {
+		ts = *updatedAt
+	}
+	defVer := def.DefinitionVersion
+	if defVer == 0 {
+		defVer = 1
+	}
+	return model.Item{
+		ID:                 WeekItemID(weekID),
+		StreamID:           "hypotheses",
+		DefinitionVersion:  defVer,
+		DefinitionRevision: def.Revision,
+		Revision:           "seed-" + weekID,
+		Fields:             fields,
+		Body:               week.Hypothesis,
+		CreatedAt:          ts,
+		UpdatedAt:          ts,
+		SyncStatus:         "synced",
+	}, nil
+}
+
+// ItemToWeek extracts a weekly Open Source Life experiment from a hypothesis item.
+func ItemToWeek(item model.Item) (string, Week, *RecordsFile, bool) {
+	weekID, _ := item.Fields["week_id"].(string)
+	weekID = strings.TrimSpace(weekID)
+	if weekID == "" || !IsWeekID(weekID) {
+		return "", Week{}, nil, false
+	}
+	var week Week
+	week.Title, _ = item.Fields["title"].(string)
+	week.Hypothesis, _ = item.Fields["hypothesis"].(string)
+	if !nonBlank(week.Hypothesis) {
+		week.Hypothesis = strings.TrimSpace(item.Body)
+	}
+	week.Background, _ = item.Fields["background"].(string)
+	week.Method, _ = item.Fields["method"].(string)
+	if !nonBlank(week.Method) {
+		week.Method, _ = item.Fields["action"].(string)
+	}
+	week.Measurement, _ = item.Fields["measurement"].(string)
+	week.ReviewPlan, _ = item.Fields["review_plan"].(string)
+	week.Limitations, _ = item.Fields["limitations"].(string)
+	if d, ok := item.Fields["discussion"].(string); ok {
+		week.Discussion = &d
+	}
+	if rawMetrics, ok := item.Fields["metrics"]; ok && rawMetrics != nil {
+		if b, err := json.Marshal(rawMetrics); err == nil {
+			_ = json.Unmarshal(b, &week.Metrics)
+		}
+	}
+	if rawHighlighted, ok := item.Fields["highlighted_metrics"]; ok && rawHighlighted != nil {
+		if b, err := json.Marshal(rawHighlighted); err == nil {
+			_ = json.Unmarshal(b, &week.HighlightedMetrics)
+		}
+	}
+	if rawAllData, ok := item.Fields["all_data_metrics"]; ok && rawAllData != nil {
+		if b, err := json.Marshal(rawAllData); err == nil {
+			_ = json.Unmarshal(b, &week.AllDataMetrics)
+		}
+	}
+	var records *RecordsFile
+	if rawObs, ok := item.Fields["observations"]; ok && rawObs != nil {
+		if b, err := json.Marshal(rawObs); err == nil {
+			var rf RecordsFile
+			if json.Unmarshal(b, &rf) == nil && rf.Week != "" {
+				records = &rf
+				week.Observations = "assets/records/" + weekID + ".json"
+			}
+		}
+	}
+	if len(week.Metrics) == 0 {
+		return "", Week{}, nil, false
+	}
+	return weekID, week, records, true
+}
+
+func loadSiteContext(ctx context.Context, a *app.App, publicURL string) (Data, *time.Location, map[string]string, map[string]Measure) {
+	data := defaultSiteData()
+	var prefRaw string
+	if a.Store.DB.QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", prefKey).Scan(&prefRaw) == nil {
+		var envelope struct {
+			Value SiteConfig `json:"value"`
+		}
+		if json.Unmarshal([]byte(prefRaw), &envelope) == nil {
+			cfg := envelope.Value
+			if nonBlank(cfg.Site) {
+				data.Site = cfg.Site
+			}
+			if nonBlank(cfg.Repository) {
+				data.Repository = cfg.Repository
+			}
+			if nonBlank(cfg.Author) {
+				data.Author = cfg.Author
+			}
+			if nonBlank(cfg.Email) {
+				data.Email = strings.TrimSpace(cfg.Email)
+			}
+			if len(cfg.Days) == 7 {
+				data.Days = cfg.Days
+			}
+			if nonBlank(cfg.TimeZone) {
+				data.TimeZone = cfg.TimeZone
+			}
+			if cfg.Note != "" {
+				data.Note = cfg.Note
+			}
+			if cfg.UpdatedAt != nil {
+				data.UpdatedAt = cfg.UpdatedAt
+			}
+			if len(cfg.Measures) > 0 {
+				data.Measures = cfg.Measures
+			}
+		}
+	}
+	if strings.HasPrefix(publicURL, "https://") {
+		data.Site = strings.TrimRight(publicURL, "/") + "/"
+	}
+	loc, err := time.LoadLocation(data.TimeZone)
+	if err != nil {
+		loc = time.UTC
+	}
+	streamLabels := map[string]string{}
+	discovered := map[string]Measure{}
+	if reg, err := a.Registry(ctx); err == nil {
+		for _, def := range reg.Streams {
+			if nonBlank(def.Label) {
+				streamLabels[def.ID] = def.Label
+			}
+		}
+		discovered = discoverStreamMeasures(reg.Streams)
+	}
+	allMeasures := make(map[string]Measure, len(discovered)+len(data.Measures))
+	for k, v := range discovered {
+		allMeasures[k] = v
+	}
+	for k, v := range data.Measures {
+		allMeasures[k] = v
+	}
+	data.Measures = map[string]Measure{}
+	return data, loc, streamLabels, allMeasures
+}
+
+// Load assembles the live canonical journal Data and per-week RecordsFile map from SQLite
+// and computes each week's live stream observations and daily metric readings on read.
+func Load(ctx context.Context, a *app.App, archive *ingest.Archive, publicURL string, now time.Time) (Data, map[string]*RecordsFile, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	data, loc, streamLabels, allMeasures := loadSiteContext(ctx, a, publicURL)
+
+	rows, err := a.Store.DB.QueryContext(ctx, "SELECT json FROM items WHERE stream_id='hypotheses' AND deleted=0 ORDER BY updated_at DESC, id ASC")
+	if err != nil {
+		return Data{}, nil, err
+	}
+	var items []model.Item
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			rows.Close()
+			return Data{}, nil, err
+		}
+		var item model.Item
+		if err := json.Unmarshal([]byte(raw), &item); err != nil {
+			continue
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return Data{}, nil, err
+	}
+	rows.Close()
+
+	records := map[string]*RecordsFile{}
+	var latestUpdated time.Time
+	if data.UpdatedAt != nil {
+		if parsed, err := time.Parse(time.RFC3339Nano, *data.UpdatedAt); err == nil {
+			latestUpdated = parsed
+		}
+	}
+
+	for _, item := range items {
+		weekID, week, rec, ok := ItemToWeek(item)
+		if !ok {
+			continue
+		}
+		if _, exists := data.Weeks[weekID]; exists {
+			continue
+		}
+		liveRec, liveUpdated := projectLiveWeek(ctx, a, archive, streamLabels, allMeasures, weekID, loc, now, &week, rec)
+		data.Weeks[weekID] = week
+		addMeasure := func(key string) {
+			if def, ok := allMeasures[key]; ok {
+				data.Measures[key] = def
+			}
+		}
+		for _, m := range week.Metrics {
+			if def, ok := resolveMeasure(Data{Measures: allMeasures}, m); ok {
+				data.Measures[m.Key] = def
+			} else {
+				addMeasure(m.Key)
+			}
+		}
+		for _, k := range week.HighlightedMetrics {
+			addMeasure(k)
+		}
+		for _, k := range week.AllDataMetrics {
+			addMeasure(k)
+		}
+		if liveRec != nil {
+			for i := range liveRec.Sources {
+				src := &liveRec.Sources[i]
+				def, ok := data.Measures[src.Metric]
+				if !ok {
+					continue
+				}
+				var daily [7][]*float64
+				for _, r := range src.Records {
+					if r.Day >= 1 && r.Day <= 7 && r.Value != nil {
+						daily[r.Day-1] = append(daily[r.Day-1], r.Value)
+					}
+				}
+				src.Readings = make([]*float64, 7)
+				for day, values := range daily {
+					src.Readings[day] = Summarize(values, def.Summary)
+				}
+			}
+			records[weekID] = liveRec
+		}
+		for _, ts := range []time.Time{parseTimestamp(item.UpdatedAt), liveUpdated} {
+			if !ts.IsZero() && ts.After(latestUpdated) {
+				latestUpdated = ts
+				formatted := ts.UTC().Format(time.RFC3339Nano)
+				data.UpdatedAt = &formatted
+			}
+		}
+	}
+	return data, records, nil
+}
+
+type timeInterval struct{ start, end time.Time }
+
+type liveStreamBucket struct {
+	id        string
+	name      string
+	records   []ObservationRecord
+	intervals [7][]timeInterval
+	allTimed  bool
+}
+
+// EvaluateWeek evaluates a draft list of hypothesis metrics (including rich formulas and
+// weekly or daily scopes) against live stream records for weekID without persisting anything.
+func EvaluateWeek(ctx context.Context, a *app.App, archive *ingest.Archive, weekID string, now time.Time, metrics []Metric) ([]FormulaMetricResult, error) {
+	if !IsWeekID(weekID) {
+		return nil, &model.Error{Code: "invalid_request", Message: "invalid week_id"}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	_, loc, streamLabels, allMeasures := loadSiteContext(ctx, a, "")
+	dataset, buckets, _, err := collectWeekData(ctx, a, archive, streamLabels, allMeasures, weekID, loc, now)
+	if err != nil {
+		return nil, err
+	}
+	working := slices.Clone(metrics)
+	for i := range working {
+		if len(working[i].Values) > 0 {
+			working[i].Values = slices.Clone(working[i].Values)
+		}
+		// For non-formula metrics in preview, project bound stream records too if values are empty
+		if !nonBlank(working[i].Formula) {
+			target := working[i].Stream
+			if target == "" {
+				target = working[i].Key
+			}
+			if b := buckets[target]; b != nil && len(b.records) > 0 {
+				applyBucketToMetric(&working[i], b, allMeasures)
+			}
+		}
+	}
+	return EvaluateWeekMetrics(dataset, allMeasures, working), nil
+}
+
+func collectWeekData(
+	ctx context.Context,
+	a *app.App,
+	archive *ingest.Archive,
+	streamLabels map[string]string,
+	measures map[string]Measure,
+	weekID string,
+	loc *time.Location,
+	now time.Time,
+) (*WeekDataset, map[string]*liveStreamBucket, time.Time, error) {
+	mondayUTC, err := Monday(weekID)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	var edges [8]time.Time
+	for i := 0; i < 8; i++ {
+		d := mondayUTC.AddDate(0, 0, i)
+		edges[i] = time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc)
+	}
+	dataset := &WeekDataset{
+		Edges: edges,
+		Now:   now.In(loc),
+	}
+
+	startISO := edges[0].UTC().Format(time.RFC3339Nano)
+	endISO := edges[7].UTC().Format(time.RFC3339Nano)
+
+	buckets := map[string]*liveStreamBucket{}
+	var latest time.Time
+	cursor := ""
+	for pageNum := 0; pageNum < 4; pageNum++ {
+		page, err := a.UnifiedQuery(ctx, archive, app.UnifiedParams{
+			Start:  startISO,
+			End:    endISO,
+			Limit:  500,
+			Cursor: cursor,
+		}, false)
+		if err != nil {
+			break
+		}
+		for _, rec := range page.Items {
+			if rec.Deleted || rec.StreamID == "hypotheses" || rec.EventTime == nil {
+				continue
+			}
+			fromUTC := parseTimestamp(*rec.EventTime)
+			if fromUTC.IsZero() {
+				continue
+			}
+			fieldsObj := nestedFields(rec.Payload)
+			var endUTC time.Time
+			if rec.EndTime != nil {
+				endUTC = parseTimestamp(*rec.EndTime)
+			} else if rawEnd := firstNonBlank(stringField(rec.Payload, "end_time"), stringField(fieldsObj, "end_time")); rawEnd != "" {
+				endUTC = parseTimestamp(rawEnd)
+				if rawStart := firstNonBlank(stringField(rec.Payload, "start_time"), stringField(fieldsObj, "start_time")); rawStart != "" {
+					if st := parseTimestamp(rawStart); !st.IsZero() {
+						fromUTC = st
+					}
+				}
+			}
+			if fromUTC.After(latest) {
+				latest = fromUTC
+			}
+			from := fromUTC.In(loc)
+			var end time.Time
+			if !endUTC.IsZero() && endUTC.After(fromUTC) {
+				end = endUTC.In(loc)
+				if endUTC.After(latest) {
+					latest = endUTC
+				}
+			} else if rec.StreamID == "time_entries" && now.After(fromUTC) && fromUTC.Before(edges[7]) {
+				end = now.In(loc)
+				if end.After(edges[7]) {
+					end = edges[7]
+				}
+			}
+
+			label := streamLabels[rec.StreamID]
+			if label == "" {
+				label = firstNonBlank(stringField(rec.Payload, "source"), rec.StreamID)
+			}
+			bucket := buckets[rec.StreamID]
+			if bucket == nil {
+				bucket = &liveStreamBucket{id: rec.StreamID, name: label, allTimed: true}
+				buckets[rec.StreamID] = bucket
+			}
+
+			title := extractRecordTitle(rec.Payload, label)
+			text := extractRecordText(rec.Payload)
+			val, hasVal := extractRecordValue(rec.Payload)
+			unit := extractRecordUnit(rec.Payload)
+			var valPtr *float64
+			if hasVal {
+				v := val
+				valPtr = &v
+			}
+
+			// Also project collector-declared per-record payload.metrics (array or map form) into
+			// "<stream>:<metricKey>" buckets so hypotheses can directly select and live-track any metric.
+			addVirtualMetric := func(dayIdx int, mKey, mLabel, mUnit string, mVal float64) {
+				if !nonBlank(mKey) {
+					return
+				}
+				if !nonBlank(mLabel) {
+					if mDef, ok := measures[rec.StreamID+":"+mKey]; ok && nonBlank(mDef.Name) {
+						mLabel = mDef.Name
+					} else {
+						mLabel = mKey
+					}
+				}
+				if !nonBlank(mUnit) {
+					if mDef, ok := measures[rec.StreamID+":"+mKey]; ok {
+						mUnit = mDef.Unit
+					}
+				}
+				vKey := rec.StreamID + ":" + mKey
+				mBucket := buckets[vKey]
+				if mBucket == nil {
+					mBucket = &liveStreamBucket{id: vKey, name: mLabel}
+					buckets[vKey] = mBucket
+				}
+				v := mVal
+				mBucket.records = append(mBucket.records, ObservationRecord{
+					Day:   dayIdx + 1,
+					Time:  from.Format("15:04"),
+					Title: mLabel,
+					Value: &v,
+					Unit:  mUnit,
+				})
+				lr := LiveRecord{
+					RecordID:   rec.ID + ":" + mKey,
+					StreamID:   rec.StreamID,
+					SourceKey:  vKey,
+					Day:        dayIdx + 1,
+					Start:      from,
+					Value:      &v,
+					Unit:       mUnit,
+					Title:      title,
+					Text:       text,
+					Payload:    rec.Payload,
+					Provenance: rec.Provenance,
+				}
+				dataset.WeekRecords = append(dataset.WeekRecords, lr)
+				dataset.DayRecords[dayIdx] = append(dataset.DayRecords[dayIdx], lr)
+			}
+			rawMetricsVal := rec.Payload["metrics"]
+			if rawMetricsVal == nil {
+				if fields, ok := rec.Payload["fields"].(map[string]any); ok {
+					rawMetricsVal = fields["metrics"]
+				}
+			}
+			if rawMetrics, ok := rawMetricsVal.([]any); ok && len(rawMetrics) > 0 {
+				if dayIdx := localDayIndex(edges, from); dayIdx >= 0 {
+					for _, rawM := range rawMetrics {
+						mo, ok := rawM.(map[string]any)
+						if !ok {
+							continue
+						}
+						mKey, _ := mo["key"].(string)
+						mVal, hasMVal := numericValue(mo["value"])
+						if !hasMVal {
+							continue
+						}
+						mLabel, _ := mo["label"].(string)
+						mUnit, _ := mo["unit"].(string)
+						addVirtualMetric(dayIdx, mKey, mLabel, mUnit, mVal)
+					}
+				}
+			} else if mapMetrics, ok := rawMetricsVal.(map[string]any); ok && len(mapMetrics) > 0 {
+				if dayIdx := localDayIndex(edges, from); dayIdx >= 0 {
+					for mKey, rawVal := range mapMetrics {
+						if mVal, hasMVal := numericValue(rawVal); hasMVal {
+							addVirtualMetric(dayIdx, mKey, "", "", mVal)
+						}
+					}
+				}
+			}
+
+			if !end.IsZero() && end.After(from) {
+				weekStart := from
+				if edges[0].After(weekStart) {
+					weekStart = edges[0]
+				}
+				weekEnd := end
+				if edges[7].Before(weekEnd) {
+					weekEnd = edges[7]
+				}
+				if weekEnd.After(weekStart) {
+					wDay := localDayIndex(edges, weekStart)
+					if wDay < 0 {
+						wDay = 0
+					}
+					dataset.WeekRecords = append(dataset.WeekRecords, LiveRecord{
+						RecordID:   rec.ID,
+						StreamID:   rec.StreamID,
+						SourceKey:  rec.StreamID,
+						Day:        wDay + 1,
+						Start:      weekStart,
+						End:        weekEnd,
+						HasEnd:     true,
+						Duration:   weekEnd.Sub(weekStart).Seconds(),
+						Value:      valPtr,
+						Unit:       unit,
+						Title:      title,
+						Text:       text,
+						Payload:    rec.Payload,
+						Provenance: rec.Provenance,
+					})
+				}
+				for i := 0; i < 7; i++ {
+					segStart := from
+					if edges[i].After(segStart) {
+						segStart = edges[i]
+					}
+					segEnd := end
+					if edges[i+1].Before(segEnd) {
+						segEnd = edges[i+1]
+					}
+					if !segEnd.After(segStart) {
+						continue
+					}
+					dur := int(math.Round(segEnd.Sub(segStart).Seconds()))
+					if dur <= 0 {
+						continue
+					}
+					bucket.intervals[i] = append(bucket.intervals[i], timeInterval{start: segStart, end: segEnd})
+					bucket.records = append(bucket.records, ObservationRecord{
+						Day:             i + 1,
+						Time:            segStart.Format("15:04"),
+						DurationSeconds: &dur,
+						Title:           title,
+						Text:            text,
+						Value:           valPtr,
+						Unit:            unit,
+					})
+					dataset.DayRecords[i] = append(dataset.DayRecords[i], LiveRecord{
+						RecordID:   rec.ID,
+						StreamID:   rec.StreamID,
+						SourceKey:  rec.StreamID,
+						Day:        i + 1,
+						Start:      segStart,
+						End:        segEnd,
+						HasEnd:     true,
+						Duration:   segEnd.Sub(segStart).Seconds(),
+						Value:      valPtr,
+						Unit:       unit,
+						Title:      title,
+						Text:       text,
+						Payload:    rec.Payload,
+						Provenance: rec.Provenance,
+					})
+				}
+			} else {
+				dayIdx := localDayIndex(edges, from)
+				if dayIdx < 0 {
+					continue
+				}
+				bucket.allTimed = false
+				bucket.records = append(bucket.records, ObservationRecord{
+					Day:   dayIdx + 1,
+					Time:  from.Format("15:04"),
+					Title: title,
+					Text:  text,
+					Value: valPtr,
+					Unit:  unit,
+				})
+				lr := LiveRecord{
+					RecordID:   rec.ID,
+					StreamID:   rec.StreamID,
+					SourceKey:  rec.StreamID,
+					Day:        dayIdx + 1,
+					Start:      from,
+					Value:      valPtr,
+					Unit:       unit,
+					Title:      title,
+					Text:       text,
+					Payload:    rec.Payload,
+					Provenance: rec.Provenance,
+				}
+				dataset.WeekRecords = append(dataset.WeekRecords, lr)
+				dataset.DayRecords[dayIdx] = append(dataset.DayRecords[dayIdx], lr)
+			}
+		}
+		if page.NextCursor == nil || *page.NextCursor == "" {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+
+	// Keep chronological order for first()/last() determinism.
+	sortLive := func(list []LiveRecord) {
+		slices.SortFunc(list, func(a, b LiveRecord) int {
+			if cmp := a.Start.Compare(b.Start); cmp != 0 {
+				return cmp
+			}
+			return strings.Compare(a.RecordID, b.RecordID)
+		})
+	}
+	sortLive(dataset.WeekRecords)
+	for i := range dataset.DayRecords {
+		sortLive(dataset.DayRecords[i])
+	}
+
+	return dataset, buckets, latest, nil
+}
+
+func applyBucketToMetric(m *Metric, b *liveStreamBucket, measures map[string]Measure) {
+	def, _ := resolveMeasure(Data{Measures: measures}, *m)
+	summary := def.Summary
+	if summary == "" {
+		summary = "sum"
+	}
+	if NormalizeScope(m.Scope) == "weekly" {
+		if def.Unit == "s" {
+			var allIvs []timeInterval
+			for d := 0; d < 7; d++ {
+				allIvs = append(allIvs, b.intervals[d]...)
+			}
+			if len(allIvs) > 0 {
+				v := math.Round(mergedSeconds(allIvs))
+				m.Value = &v
+				return
+			}
+		}
+		vals := make([]*float64, 0, len(b.records))
+		for _, r := range b.records {
+			if r.Value != nil {
+				vals = append(vals, r.Value)
+			}
+		}
+		if len(vals) > 0 {
+			m.Value = Summarize(vals, summary)
+		} else if len(b.records) > 0 {
+			v := float64(len(b.records))
+			m.Value = &v
+		}
+		return
+	}
+
+	if len(m.Values) < 7 {
+		padded := make([]*float64, 7)
+		copy(padded, m.Values)
+		m.Values = padded
+	}
+	var byDay [7][]ObservationRecord
+	for _, r := range b.records {
+		if r.Day >= 1 && r.Day <= 7 {
+			byDay[r.Day-1] = append(byDay[r.Day-1], r)
+		}
+	}
+	for day := 0; day < 7; day++ {
+		recs := byDay[day]
+		if len(recs) == 0 {
+			continue
+		}
+		if def.Unit == "s" && len(b.intervals[day]) > 0 {
+			v := math.Round(mergedSeconds(b.intervals[day]))
+			m.Values[day] = &v
+			continue
+		}
+		vals := make([]*float64, 0, len(recs))
+		for _, r := range recs {
+			if r.Value != nil {
+				vals = append(vals, r.Value)
+			}
+		}
+		if len(vals) > 0 {
+			m.Values[day] = Summarize(vals, summary)
+		} else {
+			v := float64(len(recs))
+			m.Values[day] = &v
+		}
+	}
+}
+
+func projectLiveWeek(
+	ctx context.Context,
+	a *app.App,
+	archive *ingest.Archive,
+	streamLabels map[string]string,
+	measures map[string]Measure,
+	weekID string,
+	loc *time.Location,
+	now time.Time,
+	week *Week,
+	saved *RecordsFile,
+) (*RecordsFile, time.Time) {
+	dataset, buckets, latest, err := collectWeekData(ctx, a, archive, streamLabels, measures, weekID, loc, now)
+	if err != nil {
+		return saved, time.Time{}
+	}
+
+	selectedMetrics := make(map[string]bool, len(week.Metrics)+len(week.HighlightedMetrics)+len(week.AllDataMetrics))
+	formulaSources := map[string]string{} // sourceKey -> metricKey
+	for _, m := range week.Metrics {
+		if nonBlank(m.Key) {
+			selectedMetrics[m.Key] = true
+		}
+		if nonBlank(m.Formula) {
+			for _, src := range ExtractFormulaSources(m.Formula) {
+				if _, exists := formulaSources[src]; !exists {
+					formulaSources[src] = m.Key
+				}
+			}
+		}
+	}
+	for _, k := range week.HighlightedMetrics {
+		if nonBlank(k) {
+			selectedMetrics[k] = true
+		}
+	}
+	for _, k := range week.AllDataMetrics {
+		if nonBlank(k) {
+			selectedMetrics[k] = true
+		}
+	}
+	filterSaved := func(coveredMetric, coveredName map[string]bool) []ObservationSource {
+		if saved == nil {
+			return nil
+		}
+		var out []ObservationSource
+		for _, src := range saved.Sources {
+			if src.Metric == "" || !selectedMetrics[src.Metric] {
+				continue
+			}
+			if coveredMetric[src.Metric] || coveredName[src.Name] {
+				continue
+			}
+			out = append(out, src)
+		}
+		return out
+	}
+
+	// Bind non-formula live streams to week metrics first so formulas referencing metric("...") can read them.
+	streamToMetric := map[string]string{}
+	boundMetric := map[int]bool{}
+	bind := func(mi int, b *liveStreamBucket) {
+		m := &week.Metrics[mi]
+		streamToMetric[b.id] = m.Key
+		boundMetric[mi] = true
+		applyBucketToMetric(m, b, measures)
+	}
+
+	// Pass 1: explicit metric.Stream or metric.Key == streamID (for non-formula metrics).
+	for mi := range week.Metrics {
+		m := &week.Metrics[mi]
+		if nonBlank(m.Formula) {
+			continue
+		}
+		target := m.Stream
+		if target == "" {
+			target = m.Key
+		}
+		if b := buckets[target]; b != nil && len(b.records) > 0 {
+			bind(mi, b)
+		}
+	}
+	// Pass 2: convenience binding for the built-in time_entries stream to the first unbound duration metric.
+	if tb := buckets["time_entries"]; tb != nil && len(tb.records) > 0 && streamToMetric["time_entries"] == "" {
+		for mi := range week.Metrics {
+			if boundMetric[mi] || nonBlank(week.Metrics[mi].Formula) {
+				continue
+			}
+			def, _ := resolveMeasure(Data{Measures: measures}, week.Metrics[mi])
+			if def.Unit == "s" {
+				bind(mi, tb)
+				break
+			}
+		}
+	}
+
+	// Evaluate all formula metrics (even when buckets is empty, e.g. count("git") -> 0 on started days/weeks).
+	hasFormula := false
+	for _, m := range week.Metrics {
+		if nonBlank(m.Formula) {
+			hasFormula = true
+			break
+		}
+	}
+	if hasFormula {
+		evalResults := EvaluateWeekMetrics(dataset, measures, week.Metrics)
+		for mi := range week.Metrics {
+			m := &week.Metrics[mi]
+			if !nonBlank(m.Formula) || evalResults[mi].Error != "" {
+				continue
+			}
+			if NormalizeScope(m.Scope) == "weekly" {
+				m.Value = evalResults[mi].Value
+				m.Values = nil
+			} else {
+				m.Values = evalResults[mi].Values
+			}
+		}
+	}
+
+	if len(buckets) == 0 {
+		filtered := filterSaved(map[string]bool{}, map[string]bool{})
+		if len(filtered) == 0 {
+			week.Observations = ""
+			return nil, time.Time{}
+		}
+		week.Observations = "assets/records/" + weekID + ".json"
+		return &RecordsFile{Week: weekID, Sources: filtered}, time.Time{}
+	}
+
+	liveList := make([]*liveStreamBucket, 0, len(buckets))
+	for _, b := range buckets {
+		if len(b.records) == 0 {
+			continue
+		}
+		slices.SortFunc(b.records, func(a, b ObservationRecord) int {
+			if a.Day != b.Day {
+				return a.Day - b.Day
+			}
+			if a.Time != b.Time {
+				return strings.Compare(a.Time, b.Time)
+			}
+			return strings.Compare(a.Title, b.Title)
+		})
+		liveList = append(liveList, b)
+	}
+	slices.SortFunc(liveList, func(a, b *liveStreamBucket) int {
+		if a.name != b.name {
+			return strings.Compare(a.name, b.name)
+		}
+		return strings.Compare(a.id, b.id)
+	})
+
+	// Pass 3: bind any additional admin-selected Highlighted / All-data metrics directly to their live buckets.
+	for key := range selectedMetrics {
+		if b := buckets[key]; b != nil && len(b.records) > 0 && streamToMetric[b.id] == "" {
+			streamToMetric[b.id] = key
+		}
+	}
+	// Pass 4: bind explicitly referenced formula sources to their formula metric for observations drilldown.
+	for srcKey, mKey := range formulaSources {
+		if b := buckets[srcKey]; b != nil && len(b.records) > 0 && streamToMetric[b.id] == "" {
+			streamToMetric[b.id] = mKey
+		}
+	}
+
+	sources := make([]ObservationSource, 0, len(week.Metrics))
+	coveredMetric := map[string]bool{}
+	coveredName := map[string]bool{}
+	for _, b := range liveList {
+		metricKey := streamToMetric[b.id]
+		if metricKey == "" || !selectedMetrics[metricKey] {
+			continue
+		}
+		summary := "count"
+		if b.allTimed {
+			summary = "duration"
+		}
+		coveredMetric[metricKey] = true
+		coveredName[b.name] = true
+		sources = append(sources, ObservationSource{
+			Name:    b.name,
+			Metric:  metricKey,
+			Summary: summary,
+			Records: b.records,
+		})
+	}
+	sources = append(sources, filterSaved(coveredMetric, coveredName)...)
+	if len(sources) == 0 {
+		week.Observations = ""
+		return nil, latest
+	}
+	week.Observations = "assets/records/" + weekID + ".json"
+	return &RecordsFile{Week: weekID, Sources: sources}, latest
+}
+
+func mergedSeconds(intervals []timeInterval) float64 {
+	if len(intervals) == 0 {
+		return 0
+	}
+	sorted := slices.Clone(intervals)
+	slices.SortFunc(sorted, func(a, b timeInterval) int {
+		return a.start.Compare(b.start)
+	})
+	curStart, curEnd := sorted[0].start, sorted[0].end
+	total := 0.0
+	for _, iv := range sorted[1:] {
+		if !iv.start.After(curEnd) {
+			if iv.end.After(curEnd) {
+				curEnd = iv.end
+			}
+			continue
+		}
+		total += curEnd.Sub(curStart).Seconds()
+		curStart, curEnd = iv.start, iv.end
+	}
+	total += curEnd.Sub(curStart).Seconds()
+	return total
+}
+
+func localDayIndex(edges [8]time.Time, t time.Time) int {
+	for i := 0; i < 7; i++ {
+		if !t.Before(edges[i]) && t.Before(edges[i+1]) {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseTimestamp(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+func stringField(m model.Object, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func nestedFields(payload model.Object) model.Object {
+	if payload == nil {
+		return nil
+	}
+	if f, ok := payload["fields"].(model.Object); ok {
+		return f
+	}
+	return nil
+}
+
+func firstNonBlank(vals ...string) string {
+	for _, v := range vals {
+		if nonBlank(v) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func extractRecordTitle(payload model.Object, fallback string) string {
+	fields := nestedFields(payload)
+	return firstNonBlank(
+		stringField(payload, "title"),
+		stringField(fields, "title"),
+		stringField(payload, "summary"),
+		stringField(payload, "project"),
+		stringField(fields, "project"),
+		stringField(payload, "label"),
+		fallback,
+	)
+}
+
+func extractRecordText(payload model.Object) string {
+	fields := nestedFields(payload)
+	return firstNonBlank(
+		stringField(payload, "body"),
+		stringField(payload, "text"),
+		stringField(payload, "description"),
+		stringField(fields, "body"),
+	)
+}
+
+func extractRecordValue(payload model.Object) (float64, bool) {
+	for _, obj := range []model.Object{payload, nestedFields(payload)} {
+		if obj == nil {
+			continue
+		}
+		if v, ok := numericValue(obj["value"]); ok {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func extractRecordUnit(payload model.Object) string {
+	fields := nestedFields(payload)
+	return firstNonBlank(stringField(payload, "unit"), stringField(fields, "unit"))
+}
+
+func numericValue(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, isFinite(x)
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil && isFinite(f)
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f, err == nil && isFinite(f)
+	default:
+		return 0, false
+	}
+}
+
+func firstParagraph(s string) string {
+	parts := strings.SplitN(strings.TrimSpace(s), "\n\n", 2)
+	return strings.TrimSpace(parts[0])
+}
+
+func discoverStreamMeasures(streams []model.Definition) map[string]Measure {
+	out := make(map[string]Measure, len(streams))
+	for _, def := range streams {
+		if def.ID == "" || def.ID == "hypotheses" {
+			continue
+		}
+		if def.ID == "time_entries" {
+			out["time_entries"] = Measure{
+				Name:    firstNonBlank(def.Label, "Time"),
+				Unit:    "s",
+				Summary: "sum",
+				Chart:   "bar",
+			}
+			continue
+		}
+		if len(def.Metrics) > 0 {
+			for _, m := range def.Metrics {
+				if !nonBlank(m.Key) {
+					continue
+				}
+				key := def.ID + ":" + m.Key
+				summary := strings.ToLower(strings.TrimSpace(m.Aggregate))
+				if _, ok := validSummaries[summary]; !ok {
+					summary = "sum"
+				}
+				chart := DefaultChart(summary, "daily")
+				out[key] = Measure{
+					Name:    firstNonBlank(m.Label, m.Key),
+					Unit:    strings.TrimSpace(m.Unit),
+					Summary: summary,
+					Chart:   chart,
+				}
+			}
+			continue
+		}
+		summary := "sum"
+		for _, calc := range def.Calculations {
+			if strings.EqualFold(calc.ID, "mean") {
+				summary = "mean"
+				break
+			}
+		}
+		chart := "bar"
+		if summary == "mean" {
+			chart = "line"
+		}
+		out[def.ID] = Measure{
+			Name:    firstNonBlank(def.Label, def.ID),
+			Unit:    strings.TrimSpace(def.Unit),
+			Summary: summary,
+			Chart:   chart,
+		}
+	}
+	return out
+}
+
+func toAny(v any) (any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	err = json.Unmarshal(b, &out)
+	return out, err
+}

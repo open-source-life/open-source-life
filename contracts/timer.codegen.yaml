@@ -1,0 +1,8 @@
+package: app
+generate:
+  models: true
+output-options:
+  include-operation-ids: [startTimer]
+  exclude-schemas: [Item, Object, TimerResult]
+  prefer-skip-optional-pointer: true
+  name-normalizer: ToCamelCaseWithInitialisms

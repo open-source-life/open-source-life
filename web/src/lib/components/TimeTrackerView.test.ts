@@ -1,0 +1,404 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { FIXTURE_BOOTSTRAP, FIXTURE_STREAMS } from '../api/fixtures';
+import type { AuthoredItem, OperationResult, StreamDefinition } from '../api/types';
+import { appStore } from '../state/store.svelte';
+import { TIME_STREAM_ID } from '../time-tracking';
+import TimeTrackerView from './TimeTrackerView.svelte';
+import TimerBar from './TimerBar.svelte';
+import Toolbar from './Toolbar.svelte';
+
+const TIME_STREAM_DEF: StreamDefinition = {
+	id: TIME_STREAM_ID,
+	definition_version: 1,
+	revision: 'time-def-v1',
+	label: 'Time',
+	schema_ref: 'time_entry.v1',
+	origin: 'authored',
+	fields: [
+		{ path: 'title', label: 'Description', type: 'string', editable: true },
+		{ path: 'start_time', label: 'Start', type: 'datetime', editable: true, required: true },
+		{ path: 'end_time', label: 'End', type: 'datetime', editable: true },
+		{ path: 'project', label: 'Project', type: 'string', editable: true },
+		{ path: 'project_color', label: 'Project color', type: 'string', editable: true }
+	],
+	filters: ['text', 'deleted'],
+	capabilities: ['list', 'detail', 'history', 'search', 'create', 'update', 'delete', 'export'],
+	behaviors: [{ kind: 'document', version: 1 }],
+	display: { renderer: 'markdown', title_field: 'title', color: '#8957e5' }
+};
+
+let mounted: ReturnType<typeof mount>[] = [];
+let storedItems: AuthoredItem[] = [];
+
+function makeItem(id: string, fields: Record<string, unknown>, body = ''): AuthoredItem {
+	return {
+		id,
+		stream_id: TIME_STREAM_ID,
+		definition_version: 1,
+		definition_revision: 'time-def-v1',
+		revision: `rev-${id}-1`,
+		fields,
+		body,
+		created_at: String(fields.start_time || new Date().toISOString()),
+		updated_at: String(fields.end_time || fields.start_time || new Date().toISOString()),
+		deleted: false,
+		sync_status: 'synced',
+		source_owned: false,
+		protected: false
+	};
+}
+
+beforeEach(() => {
+	storedItems = [
+		makeItem('past-1', {
+			title: 'Design review',
+			start_time: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+			end_time: new Date(Date.now() - 3_600_000).toISOString(),
+			project: 'open-source-life',
+			project_color: '#0b57d0'
+		})
+	];
+
+	vi.stubGlobal(
+		'matchMedia',
+		vi.fn().mockImplementation((query: string) => ({
+			matches: query === '(prefers-reduced-motion: reduce)',
+			media: query,
+			addEventListener() {},
+			removeEventListener() {}
+		}))
+	);
+
+	appStore.streams = [...FIXTURE_STREAMS, TIME_STREAM_DEF];
+	appStore.registryVersion = FIXTURE_BOOTSTRAP.registry_version;
+	appStore.bootstrap = {
+		...FIXTURE_BOOTSTRAP,
+		owner: true,
+		capabilities: { ...FIXTURE_BOOTSTRAP.capabilities, edit: true }
+	};
+	appStore.timeTracker.entries = [];
+	appStore.timeTracker.savedProjects = [];
+	appStore.timeTracker.loaded = false;
+
+	vi.spyOn(appStore.api, 'getBootstrap').mockResolvedValue({
+		...FIXTURE_BOOTSTRAP,
+		owner: true,
+		capabilities: { ...FIXTURE_BOOTSTRAP.capabilities, edit: true }
+	});
+	vi.spyOn(appStore.api, 'getStreams').mockResolvedValue({
+		registry_version: FIXTURE_BOOTSTRAP.registry_version,
+		streams: [...FIXTURE_STREAMS, TIME_STREAM_DEF]
+	});
+
+	vi.spyOn(appStore.api, 'getCollectionItems').mockImplementation(async (streamId) => {
+		if (streamId === TIME_STREAM_ID) {
+			return { items: storedItems.filter((i) => !i.deleted), next_cursor: null };
+		}
+		return { items: [], next_cursor: null };
+	});
+
+	vi.spyOn(appStore.api, 'getPreferences').mockResolvedValue({
+		time_projects: {
+			revision: 'proj-rev-1',
+			value: { projects: [{ name: 'open-source-life', color: '#0b57d0' }] }
+		}
+	});
+
+	vi.spyOn(appStore.api, 'timer').mockImplementation(async (action, cmd) => {
+		const items: AuthoredItem[] = [];
+		storedItems = storedItems.map(item => {
+			if (item.fields.end_time || (action === 'stop' && cmd.id !== item.id)) return item;
+			const stopped = {...item, fields: {...item.fields, end_time: cmd.end_time ?? cmd.start_time}};
+			items.push(stopped);
+			return stopped;
+		});
+		if (action === 'start') {
+			const started = makeItem(cmd.id!, {...cmd, end_time: null}, cmd.body ?? '');
+			storedItems.unshift(started);
+			items.push(started);
+		}
+		return {items, today_completed_seconds: 0};
+	});
+
+	vi.spyOn(appStore.api, 'applyOperation').mockImplementation(async (op): Promise<OperationResult> => {
+		if (op.kind === 'item.create') {
+			const created = makeItem(
+				op.item_id,
+				(op.payload.fields as Record<string, unknown>) || {},
+				String(op.payload.body || '')
+			);
+			created.revision = op.id;
+			storedItems = [created, ...storedItems.filter((i) => i.id !== op.item_id)];
+			return { operation_id: op.id, status: 'accepted', revision: op.id, item: created };
+		}
+		if (op.kind === 'item.update') {
+			const existing = storedItems.find((i) => i.id === op.item_id)!;
+			const updated: AuthoredItem = {
+				...existing,
+				revision: op.id,
+				fields: { ...existing.fields, ...((op.payload.fields as Record<string, unknown>) || {}) },
+				body: op.payload.body !== undefined ? String(op.payload.body) : existing.body
+			};
+			storedItems = storedItems.map((i) => (i.id === op.item_id ? updated : i));
+			return { operation_id: op.id, status: 'accepted', revision: op.id, item: updated };
+		}
+		if (op.kind === 'item.delete') {
+			storedItems = storedItems.filter((i) => i.id !== op.item_id);
+			return { operation_id: op.id, status: 'accepted', revision: op.id };
+		}
+		return { operation_id: op.id, status: 'accepted', revision: op.id };
+	});
+});
+
+afterEach(async () => {
+	for (const c of mounted.splice(0)) {
+		await unmount(c);
+	}
+	appStore.timeTracker.destroy();
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+	document.body.replaceChildren();
+});
+
+describe('TimeTrackerView & TimerBar live stopwatch UX', () => {
+	it('keeps stopwatch controls out of Toolbar and drives start, continue, and stop from TimerBar', async () => {
+		const toolbarHost = document.createElement('div');
+		const dockHost = document.createElement('div');
+		const viewHost = document.createElement('div');
+		document.body.append(toolbarHost, dockHost, viewHost);
+
+		mounted.push(mount(Toolbar, { target: toolbarHost }));
+		mounted.push(mount(TimerBar, { target: dockHost }));
+		mounted.push(mount(TimeTrackerView, { target: viewHost }));
+		flushSync();
+
+		await vi.waitFor(() => expect(appStore.timeTracker.loaded).toBe(true));
+		flushSync();
+
+		// Topbar omits stopwatch controls; bottom TimerBar renders idle stopwatch launcher
+		expect(toolbarHost.querySelector('[aria-label="Time tracker"]')).toBeNull();
+		expect(toolbarHost.querySelector('[aria-label="Stop active timer"]')).toBeNull();
+		expect(dockHost.querySelector('[aria-label="Time tracker"]')).toBeTruthy();
+		expect(dockHost.querySelector('[aria-label="Start stopwatch"]')).toBeTruthy();
+		expect(viewHost.querySelector('[aria-label="Toggle billable"]')).toBeNull();
+		expect(viewHost.querySelector('[aria-label="Add tags"]')).toBeNull();
+
+		// Clicking the clock icon in TimerBar opens the Time Tracker sidebar
+		const openSidebar = vi.spyOn(appStore, 'openSidebar').mockImplementation(() => {});
+		dockHost.querySelector<HTMLButtonElement>('[aria-label="Time tracker"]')!.click();
+		expect(openSidebar).toHaveBeenCalledWith({ kind: 'collection', streamId: TIME_STREAM_ID });
+		openSidebar.mockRestore();
+
+		// Type a description and start timer from TimeTrackerView
+		const descInput = viewHost.querySelector<HTMLInputElement>('[aria-label="What are you working on?"]')!;
+		descInput.value = 'Implement Toggl sync';
+		descInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		viewHost.querySelector<HTMLButtonElement>('[aria-label="Start timer"]')!.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry?.description).toBe('Implement Toggl sync');
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+		flushSync();
+
+		// Bottom TimerBar displays the live running timer pill while Toolbar remains clean
+		expect(toolbarHost.querySelector('[aria-label="Stop active timer"]')).toBeNull();
+		const dockStop = dockHost.querySelector<HTMLButtonElement>('[aria-label="Stop active timer"]')!;
+		expect(dockStop).toBeTruthy();
+		expect(dockHost.textContent).toContain('Implement Toggl sync');
+
+		// Running timer is NOT duplicated inside the completed day list below
+		const listedTitles = Array.from(viewHost.querySelectorAll('.entry-desc')).map((el) => el.textContent?.trim());
+		expect(listedTitles).not.toContain('Implement Toggl sync');
+		expect(listedTitles).toContain('Design review');
+
+		// Clicking Continue on past entry auto-stops current timer and starts the continued entry!
+		const continueBtn = viewHost.querySelector<HTMLButtonElement>('[aria-label="Continue Design review"]')!;
+		continueBtn.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry?.description).toBe('Design review');
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+		expect(appStore.timeTracker.runningEntries).toHaveLength(1);
+		const stoppedPrev = appStore.timeTracker.entries.find((e) => e.description === 'Implement Toggl sync');
+		expect(stoppedPrev?.endMs).not.toBeNull();
+
+		// Stop directly from the bottom TimerBar pill!
+		flushSync();
+		dockHost.querySelector<HTMLButtonElement>('[aria-label="Stop active timer"]')!.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry).toBeNull();
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+		flushSync();
+		expect(dockHost.querySelector('[aria-label="Stop active timer"]')).toBeNull();
+
+		// Launch stopwatch directly from TimerBar input + Start stopwatch button
+		const dockInput = dockHost.querySelector<HTMLInputElement>('[aria-label="Stopwatch description"]')!;
+		dockInput.value = 'Quick deep work';
+		dockInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		dockHost.querySelector<HTMLButtonElement>('[aria-label="Start stopwatch"]')!.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry?.description).toBe('Quick deep work');
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+	});
+
+	it('creates manual entries and supports inline edit and 2-step delete', async () => {
+		mounted.push(mount(TimeTrackerView, { target: document.body }));
+		flushSync();
+		await vi.waitFor(() => expect(appStore.timeTracker.loaded).toBe(true));
+		flushSync();
+
+		// Open Manual composer and add a completed entry
+		const manualBtn = document.querySelector<HTMLButtonElement>('[aria-label="Add manual entry"]')!;
+		manualBtn.click();
+		flushSync();
+
+		const manualDesc = document.querySelector<HTMLInputElement>('[aria-label="Manual entry description"]')!;
+		manualDesc.value = 'Manual walk';
+		manualDesc.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		const addBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === 'Add entry'
+		)!;
+		addBtn.click();
+		await vi.waitFor(() =>
+			expect(appStore.timeTracker.entries.some((e) => e.description === 'Manual walk')).toBe(true)
+		);
+		flushSync();
+
+		// Open inline editor on the new entry and delete it with 2-step confirm
+		const entryBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.entry-main-btn')).find(
+			(b) => b.textContent?.includes('Manual walk')
+		)!;
+		entryBtn.click();
+		flushSync();
+
+		const editDesc = document.querySelector<HTMLInputElement>('[aria-label="Edit description"]')!;
+		expect(editDesc.value).toBe('Manual walk');
+
+		const deleteBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === 'Delete'
+		)!;
+		deleteBtn.click();
+		flushSync();
+		expect(deleteBtn.textContent?.trim()).toBe('Confirm delete');
+		deleteBtn.click();
+
+		await vi.waitFor(() =>
+			expect(appStore.timeTracker.entries.some((e) => e.description === 'Manual walk')).toBe(false)
+		);
+	});
+
+	it('syncs immediately when an SSE invalidation arrives from another device', async () => {
+		mounted.push(mount(TimeTrackerView, { target: document.body }));
+		flushSync();
+		await vi.waitFor(() => expect(appStore.timeTracker.loaded).toBe(true));
+
+		// Simulate another device (e.g. Android phone) starting a timer on the server
+		storedItems = [
+			makeItem('phone-running', {
+				title: 'Walking outside',
+				start_time: new Date(Date.now() - 120_000).toISOString(),
+				end_time: null,
+				project: 'Health',
+				project_color: '#146c2e'
+			}),
+			...storedItems
+		];
+
+		appStore.timeTracker.handleSSEInvalidation({
+			kind: 'item.create',
+			stream_id: TIME_STREAM_ID,
+			item_id: 'phone-running',
+			revision: 'rev-phone-running-1'
+		});
+
+		await vi.waitFor(() => expect(appStore.timeTracker.activeEntry?.id).toBe('phone-running'));
+		flushSync();
+
+		const descInput = document.querySelector<HTMLInputElement>('[aria-label="What are you working on?"]')!;
+		expect(descInput.value).toBe('Walking outside');
+	});
+
+	it('renders Summary report breakdown and filters back to Timer on project click', async () => {
+		mounted.push(mount(TimeTrackerView, { target: document.body }));
+		flushSync();
+		await vi.waitFor(() => expect(appStore.timeTracker.loaded).toBe(true));
+		flushSync();
+
+		const summaryTab = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === 'Summary'
+		)!;
+		summaryTab.click();
+		flushSync();
+
+		expect(document.body.textContent).toContain('Total tracked');
+		expect(document.body.textContent).toContain('By project');
+		expect(document.body.textContent).toContain('open-source-life');
+		expect(document.body.textContent).not.toContain('By tag');
+		expect(document.body.textContent).not.toContain('Billable');
+
+		// Clicking a project switches back to Timer filtered by that project
+		const projectRow = document.querySelector<HTMLButtonElement>('.breakdown-row')!;
+		projectRow.click();
+		flushSync();
+		expect(document.body.textContent).toContain('Project: open-source-life ×');
+	});
+
+	it('auto-focuses Title on open, carries TimerBar draft, and supports keyboard suggestions while idle and running', async () => {
+		const dockHost = document.createElement('div');
+		const viewHost = document.createElement('div');
+		document.body.append(dockHost, viewHost);
+
+		mounted.push(mount(TimerBar, { target: dockHost }));
+		await appStore.timeTracker.init();
+		flushSync();
+
+		// Type draft in TimerBar and click clock icon to open TimeTrackerView
+		const dockInput = dockHost.querySelector<HTMLInputElement>('[aria-label="Stopwatch description"]')!;
+		dockInput.value = 'Draft task';
+		dockInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		dockHost.querySelector<HTMLButtonElement>('[aria-label="Time tracker"]')!.click();
+		mounted.push(mount(TimeTrackerView, { target: viewHost }));
+		flushSync();
+
+		const descInput = viewHost.querySelector<HTMLInputElement>('[aria-label="What are you working on?"]')!;
+		await vi.waitFor(() => expect(document.activeElement).toBe(descInput));
+		expect(descInput.value).toBe('Draft task');
+
+		// Start an untitled timer, then trigger widget deep-link focus -> Title input receives focus
+		descInput.value = '';
+		descInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		await appStore.timeTracker.startTimer({ description: '' });
+		flushSync();
+
+		descInput.blur();
+		expect(document.activeElement).not.toBe(descInput);
+		appStore.navigatePath('/?view=collection&stream=time_entries&focus=title');
+		flushSync();
+		await vi.waitFor(() => expect(document.activeElement).toBe(descInput));
+
+		// While running, pressing ArrowDown + Enter applies a recent suggestion to the running timer without creating a second entry
+		const runningId = appStore.timeTracker.activeEntry!.id;
+		descInput.dispatchEvent(new FocusEvent('focus'));
+		flushSync();
+		descInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+		flushSync();
+		descInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry?.id).toBe(runningId);
+			expect(appStore.timeTracker.activeEntry?.description).toBe('Design review');
+			expect(appStore.timeTracker.activeEntry?.project).toBe('open-source-life');
+		});
+	});
+});

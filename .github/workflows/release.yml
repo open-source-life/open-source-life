@@ -1,0 +1,143 @@
+name: Verify and release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run check && npm run test && npm run build:embed
+        working-directory: web
+      - run: python3 -B -m unittest discover -s workers
+      - run: go test -race ./...
+      - name: Build standalone Linux binaries
+        run: |
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags '-s -w' -o "dist/open-source-life-linux-$arch" ./cmd/open-source-life
+          done
+          (cd dist && sha256sum open-source-life-linux-* > SHA256SUMS)
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: open-source-life-linux
+          path: |
+            dist/open-source-life*-linux-*
+            dist/SHA256SUMS
+
+  macos:
+    runs-on: macos-latest
+    env:
+      OSL_SIGN_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE_BASE64 }}
+      SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run build:embed
+        working-directory: web
+      - run: python3 -B -m unittest discover -s workers
+      - run: go test ./...
+      - name: Import configured signing identity
+        if: env.SIGNING_CERTIFICATE != ''
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/osl-signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          printf '%s' "$SIGNING_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$SIGNING_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            xcrun notarytool store-credentials osl-release --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --keychain "$keychain"
+            echo 'OSL_NOTARY_PROFILE=osl-release' >> "$GITHUB_ENV"
+          fi
+      - run: scripts/package-macos.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: open-source-life-macos
+          path: dist/open-source-life-macos.zip
+      - name: Remove temporary signing material
+        if: always() && env.SIGNING_CERTIFICATE != ''
+        run: |
+          security delete-keychain "$RUNNER_TEMP/osl-signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      OSL_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+      OSL_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      OSL_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run build:embed
+        working-directory: web
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Decode configured Android keystore
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        shell: bash
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "OSL_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - run: ./scripts/package-android.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: open-source-life-android
+          path: |
+            dist/open-source-life-android.apk
+            dist/open-source-life-android.apk.sha256
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "Open Source Life ${GITHUB_REF_NAME}" \
+            --generate-notes

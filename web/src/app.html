@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="apple-mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-title" content="OSL" />
+		<meta name="application-name" content="Open Source Life" />
+		<meta name="mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+		<meta name="format-detection" content="telephone=no" />
+		<meta name="color-scheme" content="light dark" />
+		<meta name="theme-color" content="#faf8ff" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#0d0e13" media="(prefers-color-scheme: dark)" />
+		<style>
+			html, body { background-color: #faf8ff; color: #1a1b21; color-scheme: light; }
+			html[data-theme='dark'], html[data-theme='dark'] body { background-color: #0d0e13; color: #e2e2e9; color-scheme: dark; }
+			@media (prefers-color-scheme: dark) {
+				html:not([data-theme='light']), html:not([data-theme='light']) body { background-color: #0d0e13; color: #e2e2e9; color-scheme: dark; }
+			}
+		</style>
+		<title>Open Source Life</title>
+		<link rel="manifest" href="%sveltekit.assets%/manifest.webmanifest" />
+		<link rel="icon" type="image/svg+xml" href="%sveltekit.assets%/icons/favicon.svg" />
+		<link rel="apple-touch-icon" sizes="180x180" href="%sveltekit.assets%/icons/apple-touch-icon.png" />
+		<script>
+			(function () {
+				try {
+					var mode = localStorage.getItem('osl:theme:v1');
+					if (mode !== 'light' && mode !== 'dark' && mode !== 'system') {
+						var raw = localStorage.getItem('osl:view:prefs:v1');
+						var p = raw ? JSON.parse(raw) : null;
+						mode = p && (p.theme === 'light' || p.theme === 'dark' || p.theme === 'system') ? p.theme : 'system';
+					}
+					var root = document.documentElement;
+					if (mode === 'light' || mode === 'dark') {
+						root.setAttribute('data-theme', mode);
+					} else {
+						root.removeAttribute('data-theme');
+					}
+					var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+					var resolved = isDark ? 'dark' : 'light';
+					var canvas = isDark ? '#0d0e13' : '#faf8ff';
+					var header = canvas;
+					var text = isDark ? '#e2e2e9' : '#1a1b21';
+					root.style.colorScheme = resolved;
+					root.style.backgroundColor = canvas;
+					root.style.color = text;
+					var cs = document.querySelector('meta[name="color-scheme"]');
+					if (cs) cs.setAttribute('content', mode === 'system' ? 'light dark' : mode);
+					var tcs = document.querySelectorAll('meta[name="theme-color"]');
+					for (var i = 0; i < tcs.length; i++) {
+						if (i === 0) {
+							tcs[i].removeAttribute('media');
+							tcs[i].setAttribute('content', header);
+						} else {
+							tcs[i].remove();
+						}
+					}
+					var syncNative = function () {
+						try {
+							var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.oslTheme;
+							if (h) h.postMessage({ mode: mode, resolved: resolved, canvas: canvas, header: header });
+						} catch (e) {}
+					};
+					window.__oslSyncTheme = syncNative;
+					syncNative();
+				} catch (e) {}
+			})();
+		</script>
+		%sveltekit.head%
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents">%sveltekit.body%</div>
+	</body>
+</html>

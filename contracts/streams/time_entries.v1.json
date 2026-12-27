@@ -1,0 +1,70 @@
+{
+  "id": "time_entries",
+  "definition_version": 1,
+  "label": "Time",
+  "schema_ref": "time_entry.v1",
+  "origin": "authored",
+  "fields": [
+    {
+      "path": "title",
+      "label": "Description",
+      "type": "string",
+      "editable": true,
+      "indexed": true
+    },
+    {
+      "path": "start_time",
+      "label": "Start",
+      "type": "datetime",
+      "time_role": "start",
+      "editable": true,
+      "required": true,
+      "indexed": true
+    },
+    {
+      "path": "end_time",
+      "label": "End",
+      "type": "datetime",
+      "time_role": "end",
+      "editable": true
+    },
+    {
+      "path": "project",
+      "label": "Project",
+      "type": "string",
+      "editable": true,
+      "indexed": true
+    },
+    {
+      "path": "project_color",
+      "label": "Project color",
+      "type": "string",
+      "editable": true
+    }
+  ],
+  "filters": [
+    "text",
+    "deleted"
+  ],
+  "capabilities": [
+    "list",
+    "detail",
+    "history",
+    "search",
+    "create",
+    "update",
+    "delete",
+    "export"
+  ],
+  "behaviors": [
+    {
+      "kind": "document",
+      "version": 1
+    }
+  ],
+  "display": {
+    "renderer": "markdown",
+    "title_field": "title",
+    "color": "#655688"
+  }
+}

@@ -1,0 +1,501 @@
+package mesh
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Start launches background real-time SSE + push workers for every configured peer.
+func (n *Node) Start(ctx context.Context, seedPeers ...string) {
+	n.mu.Lock()
+	n.runCtx = ctx
+	n.mu.Unlock()
+	for _, raw := range seedPeers {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				_, _ = n.AddPeer(ctx, part, "", "")
+			}
+		}
+	}
+	peers, err := n.Peers(ctx)
+	if err == nil {
+		for _, p := range peers {
+			n.ensurePeerWorker(p)
+		}
+	}
+	go n.pushLoop(ctx)
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			if err := n.ReplayPending(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("mesh projection: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+func (n *Node) ensurePeerWorker(p Peer) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.runCtx == nil {
+		return
+	}
+	if _, exists := n.peerCancel[p.ID]; exists {
+		return
+	}
+	pctx, cancel := context.WithCancel(n.runCtx)
+	n.peerCancel[p.ID] = cancel
+	go n.runPeer(pctx, p.ID, p.URL)
+}
+
+func (n *Node) triggerPush() {
+	select {
+	case n.pushWake <- struct{}{}:
+	default:
+	}
+}
+
+func (n *Node) pushLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-n.pushWake:
+			_ = n.SyncAll(ctx)
+		}
+	}
+}
+
+// SyncAll performs an immediate bidirectional catch-up with every known peer.
+func (n *Node) SyncAll(ctx context.Context) error {
+	peers, err := n.Peers(ctx)
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, p := range peers {
+		if err := n.SyncPeerOnce(ctx, p.ID, p.URL); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (n *Node) runPeer(ctx context.Context, peerID, peerURL string) {
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := n.SyncPeerOnce(ctx, peerID, peerURL)
+		if err == nil {
+			backoff = time.Second
+			n.streamPeerOnce(ctx, peerID, peerURL)
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if backoff < 15*time.Second {
+			backoff *= 2
+			if backoff > 15*time.Second {
+				backoff = 15 * time.Second
+			}
+		}
+	}
+}
+
+func (n *Node) updatePeerState(ctx context.Context, peerID, remoteNodeID string, lastSeq, pushedSeq *int64, status, lastErr string) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	updateSeen := lastSeq != nil || status == "connected"
+	_, _ = n.db.ExecContext(ctx,
+		`UPDATE mesh_peers SET
+			remote_node_id=CASE WHEN ?!='' THEN ? ELSE remote_node_id END,
+			last_seq=coalesce(?, last_seq),
+			pushed_seq=coalesce(?, pushed_seq),
+			last_seen=CASE WHEN ? THEN ? ELSE last_seen END,
+			status=?, last_error=?
+		WHERE id=?`,
+		remoteNodeID, remoteNodeID, lastSeq, pushedSeq, updateSeen, now, status, lastErr, peerID,
+	)
+}
+
+func (n *Node) updatePeerVerifiedHead(ctx context.Context, peerID, authorID, pubKey string, treeSize int64, root string) {
+	_, _ = n.db.ExecContext(ctx,
+		`UPDATE mesh_peers SET
+			remote_author_id=CASE WHEN ?!='' THEN ? ELSE remote_author_id END,
+			remote_pub_key=CASE WHEN ?!='' THEN ? ELSE remote_pub_key END,
+			verified_tree_size=CASE WHEN ? > verified_tree_size THEN ? ELSE verified_tree_size END,
+			verified_root=CASE WHEN ? >= verified_tree_size AND ?!='' THEN ? ELSE verified_root END
+		WHERE id=?`,
+		authorID, authorID, pubKey, pubKey, treeSize, treeSize, treeSize, root, root, peerID,
+	)
+}
+
+// verifyRemoteHead runs zero-trust cryptographic checks on a peer's Signed Tree Head:
+// valid Ed25519 signature (pinned to local verified identity when known), valid
+// witness signatures, and monotonicity / anti-equivocation against previously
+// verified heads from the same peer.
+func (n *Node) verifyRemoteHead(ctx context.Context, head TreeHead, expectedAuthor string, requireLocalKey bool, prevSize int64, prevRoot string) error {
+	if expectedAuthor != "" && head.Author != expectedAuthor {
+		return fmt.Errorf("peer tree head author mismatch: got %s want %s", head.Author, expectedAuthor)
+	}
+	if head.TreeSize < 0 {
+		return errors.New("peer tree head has negative tree_size")
+	}
+	if _, err := parseDigest(head.Root); err != nil {
+		return fmt.Errorf("peer tree head has invalid root: %w", err)
+	}
+	var pinnedPub ed25519.PublicKey
+	if known, err := n.authorPublicKey(ctx, head.Author); err == nil {
+		pinnedPub = known
+		if head.PublicKey != "" && head.PublicKey != FormatPublicKey(known) {
+			return fmt.Errorf("peer tree head public key does not match verified identity %s", head.Author)
+		}
+	} else if requireLocalKey {
+		return fmt.Errorf("peer identity %s not verified in local log: %w", head.Author, err)
+	}
+	if err := VerifyTreeHead(head, pinnedPub); err != nil {
+		return fmt.Errorf("peer tree head signature invalid: %w", err)
+	}
+	for _, w := range head.Witnesses {
+		if err := VerifyWitness(head.TreeSize, head.Root, w); err != nil {
+			return fmt.Errorf("peer witness %s signature invalid: %w", w.Author, err)
+		}
+		if known, err := n.authorPublicKey(ctx, w.Author); err == nil && FormatPublicKey(known) != w.PublicKey {
+			return fmt.Errorf("peer witness %s public key does not match verified identity", w.Author)
+		}
+	}
+	if prevSize > 0 {
+		if head.TreeSize < prevSize {
+			return fmt.Errorf("peer tree rollback detected: size %d < previously verified %d", head.TreeSize, prevSize)
+		}
+		if head.TreeSize == prevSize && prevRoot != "" && head.Root != prevRoot {
+			return fmt.Errorf("peer split-view equivocation detected at tree_size %d", head.TreeSize)
+		}
+	}
+	return nil
+}
+
+func (n *Node) verifyAndExchangeWitness(ctx context.Context, peerURL, expectedAuthor string, prevSize int64, prevRoot string) (*TreeHead, error) {
+	var remoteHead TreeHead
+	if err := n.doJSON(ctx, http.MethodGet, peerURL+"/api/v1/log/head", nil, &remoteHead); err != nil {
+		return nil, fmt.Errorf("verify peer log head: %w", err)
+	}
+	if err := n.verifyRemoteHead(ctx, remoteHead, expectedAuthor, true, prevSize, prevRoot); err != nil {
+		return nil, err
+	}
+	localHead, err := n.TreeHead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if remoteHead.TreeSize == localHead.TreeSize && remoteHead.Root != localHead.Root {
+		return nil, fmt.Errorf("peer log root mismatch at tree_size %d (remote=%s local=%s)", localHead.TreeSize, remoteHead.Root, localHead.Root)
+	}
+	if remoteHead.TreeSize == localHead.TreeSize && remoteHead.Root == localHead.Root {
+		// Record peer's verified tree head signature as our local witness cosignature.
+		_ = n.AddWitness(ctx, localHead.TreeSize, localHead.Root, WitnessSig{
+			Author:    remoteHead.Author,
+			PublicKey: remoteHead.PublicKey,
+			Timestamp: remoteHead.Timestamp,
+			Sig:       remoteHead.Sig,
+		})
+		for _, w := range remoteHead.Witnesses {
+			_ = n.AddWitness(ctx, localHead.TreeSize, localHead.Root, w)
+		}
+		// Cosign the shared Merkle root for the peer as well.
+		n.writeMu.Lock()
+		w := SignWitness(n.privKey, n.pubKey, n.authorID, localHead.TreeSize, localHead.Root, time.Now().UTC().Format(time.RFC3339Nano))
+		n.writeMu.Unlock()
+		_ = n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/witness", map[string]any{
+			"tree_size": localHead.TreeSize,
+			"root":      localHead.Root,
+			"witness":   w,
+		}, nil)
+	}
+	return &remoteHead, nil
+}
+
+func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
+	var info Info
+	if err := n.doJSON(ctx, http.MethodGet, peerURL+"/api/v1/mesh/info", nil, &info); err != nil {
+		n.updatePeerState(ctx, peerID, "", nil, nil, "offline", err.Error())
+		return err
+	}
+	if info.NodeID == n.nodeID {
+		n.updatePeerState(ctx, peerID, info.NodeID, nil, nil, "self", "points to this node")
+		return nil
+	}
+	if info.NodeID == "" || info.AuthorID == "" || info.PublicKey == "" || info.Head == nil {
+		err := errors.New("peer info missing required cryptographic identity or signed tree head")
+		n.updatePeerState(ctx, peerID, info.NodeID, nil, nil, "error", err.Error())
+		return err
+	}
+	if info.Head.Author != info.AuthorID || (info.Head.PublicKey != "" && info.Head.PublicKey != info.PublicKey) {
+		err := errors.New("peer info identity does not match signed tree head")
+		n.updatePeerState(ctx, peerID, info.NodeID, nil, nil, "error", err.Error())
+		return err
+	}
+
+	var lastSeq, pushedSeq, prevVerifiedSize int64
+	var prevRemoteNode, prevRemoteAuthor, prevRemotePub, prevVerifiedRoot string
+	_ = n.db.QueryRowContext(ctx,
+		"SELECT last_seq, pushed_seq, remote_node_id, remote_author_id, remote_pub_key, verified_tree_size, verified_root FROM mesh_peers WHERE id=?",
+		peerID,
+	).Scan(&lastSeq, &pushedSeq, &prevRemoteNode, &prevRemoteAuthor, &prevRemotePub, &prevVerifiedSize, &prevVerifiedRoot)
+
+	// Zero-trust identity pinning: once a peer URL is bound to an Ed25519 author identity,
+	// reject unexpected identity replacement (prevents silent MITM / server swap).
+	if prevRemoteAuthor != "" && prevRemoteAuthor != info.AuthorID {
+		err := fmt.Errorf("peer identity changed unexpectedly (pinned %s, got %s)", prevRemoteAuthor, info.AuthorID)
+		n.updatePeerState(ctx, peerID, info.NodeID, nil, nil, "error", err.Error())
+		return err
+	}
+	if err := n.verifyRemoteHead(ctx, *info.Head, info.AuthorID, false, prevVerifiedSize, prevVerifiedRoot); err != nil {
+		n.updatePeerState(ctx, peerID, info.NodeID, nil, nil, "error", err.Error())
+		return err
+	}
+
+	if info.NodeName != "" {
+		_, _ = n.db.ExecContext(ctx, "UPDATE mesh_peers SET name=? WHERE id=? AND name=''", info.NodeName, peerID)
+	}
+	n.mu.Lock()
+	n.peerPublic[peerID] = info.Public
+	n.mu.Unlock()
+	// Auto-discover peers gossiped by this verified cluster member.
+	for _, gossipURL := range info.PeerURLs {
+		norm := normalizePeerURL(gossipURL)
+		if norm == "" || norm == peerURL || (n.selfURL != "" && norm == n.selfURL) {
+			continue
+		}
+		var exists int
+		if n.db.QueryRowContext(ctx, "SELECT count(*) FROM mesh_peers WHERE url=?", norm).Scan(&exists) == nil && exists == 0 {
+			_, _ = n.AddPeer(ctx, norm, "", "")
+		}
+	}
+
+	if info.HeadSeq < lastSeq || (prevRemoteNode != "" && prevRemoteNode != info.NodeID) {
+		lastSeq = 0
+	}
+	// If the peer started fresh (only its own genesis identity), backfill from 0.
+	if info.OpCount <= 1 || (prevRemoteNode != "" && prevRemoteNode != info.NodeID) {
+		pushedSeq = 0
+	}
+
+	const syncBatchSize = 500
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var resp struct {
+			Ops []Op `json:"ops"`
+		}
+		if err := n.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/mesh/ops?after=%d&limit=%d", peerURL, lastSeq, syncBatchSize), nil, &resp); err != nil {
+			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "offline", err.Error())
+			return err
+		}
+		if len(resp.Ops) == 0 {
+			break
+		}
+		if _, err := n.Receive(ctx, resp.Ops, peerURL); err != nil {
+			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
+			return err
+		}
+		for _, op := range resp.Ops {
+			if op.Seq > lastSeq {
+				lastSeq = op.Seq
+			}
+		}
+		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "syncing", "")
+		if len(resp.Ops) < syncBatchSize {
+			break
+		}
+	}
+
+	// Post-pull zero-trust identity pin check: the peer's advertised author & public key
+	// must now match its cryptographically verified genesis/rebind chain in our local log.
+	verifiedPub, err := n.authorPublicKey(ctx, info.AuthorID)
+	if err != nil {
+		err = fmt.Errorf("peer failed to provide verifiable genesis identity %s: %w", info.AuthorID, err)
+		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
+		return err
+	}
+	if FormatPublicKey(verifiedPub) != info.PublicKey {
+		err = fmt.Errorf("peer public key mismatch after sync for author %s", info.AuthorID)
+		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
+		return err
+	}
+	if err := VerifyTreeHead(*info.Head, verifiedPub); err != nil {
+		err = fmt.Errorf("peer info head failed pinned key verification: %w", err)
+		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
+		return err
+	}
+
+	// Push only new local ops since pushedSeq in bounded batches.
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		localOps, err := n.OpsAfter(ctx, pushedSeq, syncBatchSize)
+		if err != nil {
+			return err
+		}
+		if len(localOps) == 0 {
+			break
+		}
+		var ack struct {
+			Applied int `json:"applied"`
+		}
+		if err := n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/ops", map[string]any{"ops": localOps, "from_url": n.selfURL}, &ack); err != nil {
+			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "offline", err.Error())
+			return err
+		}
+		pushedSeq = localOps[len(localOps)-1].Seq
+		if len(localOps) < syncBatchSize {
+			break
+		}
+	}
+
+	// Zero-trust convergence & witness check against peer's current /api/v1/log/head.
+	finalHead, err := n.verifyAndExchangeWitness(ctx, peerURL, info.AuthorID, prevVerifiedSize, prevVerifiedRoot)
+	if err != nil {
+		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "error", err.Error())
+		return err
+	}
+	n.updatePeerVerifiedHead(ctx, peerID, info.AuthorID, info.PublicKey, finalHead.TreeSize, finalHead.Root)
+	n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "connected", "")
+	return nil
+}
+
+func (n *Node) streamPeerOnce(ctx context.Context, peerID, peerURL string) {
+	var lastSeq int64
+	_ = n.db.QueryRowContext(ctx, "SELECT last_seq FROM mesh_peers WHERE id=?", peerID).Scan(&lastSeq)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/mesh/stream?after=%d", peerURL, lastSeq), nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+n.ClusterKey())
+	req.Header.Set("Accept", "text/event-stream")
+	streamClient := *n.http
+	streamClient.Timeout = 0
+	streamClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := streamClient.Do(req)
+	if err != nil {
+		n.updatePeerState(ctx, peerID, "", nil, nil, "offline", err.Error())
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		n.updatePeerState(ctx, peerID, "", nil, nil, "offline", fmt.Sprintf("HTTP %d", res.StatusCode))
+		return
+	}
+	n.updatePeerState(ctx, peerID, "", nil, nil, "connected", "")
+	scanner := bufio.NewScanner(res.Body)
+	scanner.Buffer(make([]byte, 4096), 8<<20)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if raw == "" {
+			continue
+		}
+		var op Op
+		if err := json.Unmarshal([]byte(raw), &op); err != nil || op.ID == "" {
+			n.updatePeerState(ctx, peerID, "", nil, nil, "error", "malformed op frame on peer SSE stream")
+			return
+		}
+		if _, err := n.Receive(ctx, []Op{op}, peerURL); err != nil {
+			n.updatePeerState(ctx, peerID, "", nil, nil, "error", err.Error())
+			return
+		}
+		if op.Seq > lastSeq {
+			lastSeq = op.Seq
+			n.updatePeerState(ctx, peerID, "", &lastSeq, nil, "connected", "")
+		}
+	}
+}
+
+func (n *Node) boundedHTTP() *http.Client {
+	c := *n.http
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if c.Timeout == 0 {
+		c.Timeout = 30 * time.Second
+	}
+	return &c
+}
+
+func (n *Node) doJSON(ctx context.Context, method, endpoint string, in, out any) error {
+	var body io.Reader
+	compressedReq := false
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		if len(b) >= 1024 {
+			var zbuf bytes.Buffer
+			gw := gzip.NewWriter(&zbuf)
+			if _, werr := gw.Write(b); werr == nil && gw.Close() == nil && zbuf.Len() < len(b) {
+				body = bytes.NewReader(zbuf.Bytes())
+				compressedReq = true
+			}
+		}
+		if body == nil {
+			body = bytes.NewReader(b)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+n.ClusterKey())
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Encoding", "gzip")
+	if compressedReq {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	res, err := n.boundedHTTP().Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return fmt.Errorf("mesh HTTP %d", res.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	var reader io.Reader = io.LimitReader(res.Body, 32<<20)
+	if strings.EqualFold(res.Header.Get("Content-Encoding"), "gzip") {
+		gr, err := gzip.NewReader(reader)
+		if err != nil {
+			return err
+		}
+		defer gr.Close()
+		reader = io.LimitReader(gr, 32<<20)
+	}
+	return json.NewDecoder(reader).Decode(out)
+}

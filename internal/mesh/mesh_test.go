@@ -1,0 +1,779 @@
+package mesh
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/open-source-life/open-source-life/internal/storage"
+)
+
+type testState struct {
+	mu    sync.Mutex
+	items map[string]struct {
+		hlc  string
+		body string
+	}
+	blobs map[string][]byte
+}
+
+func newTestNode(t *testing.T, id, clusterKey string) (*Node, *httptest.Server, *testState) {
+	t.Helper()
+	store, err := storage.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	st := &testState{
+		items: map[string]struct {
+			hlc  string
+			body string
+		}{},
+		blobs: map[string][]byte{},
+	}
+	node, err := New(Config{
+		DB:         store.DB,
+		KeyDir:     t.TempDir(),
+		NodeID:     id,
+		ClusterKey: clusterKey,
+		ApplyOp: func(ctx context.Context, op Op) error {
+			if op.Kind != KindItemPut {
+				return nil
+			}
+			var doc struct {
+				Body string `json:"body"`
+			}
+			if err := json.Unmarshal(op.Payload, &doc); err != nil {
+				return err
+			}
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			cur := st.items[op.EntityID]
+			if op.HLC > cur.hlc {
+				st.items[op.EntityID] = struct {
+					hlc  string
+					body string
+				}{hlc: op.HLC, body: doc.Body}
+			}
+			return nil
+		},
+		HasBlob: func(sha string) bool {
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			_, ok := st.blobs[sha]
+			return ok
+		},
+		SaveBlob: func(ctx context.Context, sha string, body io.Reader) error {
+			b, err := io.ReadAll(body)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(b)
+			if sha != "" && hex.EncodeToString(sum[:]) != sha {
+				t.Fatalf("blob hash mismatch")
+			}
+			st.mu.Lock()
+			st.blobs[sha] = b
+			st.mu.Unlock()
+			return nil
+		},
+		OpenBlob: func(ctx context.Context, sha string) (io.ReadCloser, error) {
+			st.mu.Lock()
+			b, ok := st.blobs[sha]
+			st.mu.Unlock()
+			if !ok {
+				return nil, io.EOF
+			}
+			return io.NopCloser(strings.NewReader(string(b))), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	node.RegisterHTTP(mux, func(r *http.Request) bool { return true })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	node.selfURL = srv.URL
+	return node, srv, st
+}
+
+func TestOpSignatureAndTamperRejection(t *testing.T) {
+	pub, priv, err := GenerateIdentityKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _, err := GenerateIdentityKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewClock("node-a")
+	genesis, err := Finalize(Op{
+		HLC:      c.Next(),
+		NodeID:   "node-a",
+		Kind:     KindIdentity,
+		EntityID: "node-a",
+		Payload:  json.RawMessage(`{"node_id":"node-a","public_key":"` + FormatPublicKey(pub) + `"}`),
+	}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(genesis.ID, "sha256:") || !strings.HasPrefix(genesis.Sig, "ed25519:") {
+		t.Fatalf("expected tagged sha256 id and ed25519 sig, got id=%q sig=%q", genesis.ID, genesis.Sig)
+	}
+	if err := VerifyOp(genesis, nil); err != nil {
+		t.Fatalf("expected valid genesis op: %v", err)
+	}
+
+	op, err := Finalize(Op{
+		Author:   genesis.Author,
+		Prev:     genesis.ID,
+		HLC:      c.Next(),
+		NodeID:   "node-a",
+		Kind:     KindItemPut,
+		EntityID: "note-1",
+		Payload:  json.RawMessage(`{"b":2,"a":1}`),
+	}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(op.Payload) != `{"a":1,"b":2}` {
+		t.Fatalf("expected canonical sorted JSON payload, got %s", op.Payload)
+	}
+	if err := VerifyOp(op, pub); err != nil {
+		t.Fatalf("expected valid op: %v", err)
+	}
+	if err := VerifyOp(op, otherPub); err == nil {
+		t.Fatal("expected wrong public key to fail")
+	}
+	tampered := op
+	tampered.Payload = json.RawMessage(`{"a":1,"b":999}`)
+	if err := VerifyOp(tampered, pub); err == nil {
+		t.Fatal("expected tampered payload to fail")
+	}
+}
+
+func TestThreeNodeRealTimeMeshConvergenceAndMediaPull(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	key := GenerateKey()
+
+	nodeA, srvA, stateA := newTestNode(t, "node-a", key)
+	nodeB, srvB, stateB := newTestNode(t, "node-b", key)
+	nodeC, _, stateC := newTestNode(t, "node-c", key)
+
+	// Topology: A <-> B <-> C (multi-hop mesh without direct A<->C link)
+	nodeA.Start(ctx)
+	nodeB.Start(ctx, srvA.URL)
+	nodeC.Start(ctx, srvB.URL)
+
+	// Seed a wiki blob on node A and record its wiki.file + item.put ops.
+	blob := []byte("mesh-wiki-content")
+	sum := sha256.Sum256(blob)
+	shaHex := hex.EncodeToString(sum[:])
+	stateA.mu.Lock()
+	stateA.blobs[shaHex] = blob
+	stateA.mu.Unlock()
+	if _, err := nodeA.RecordLocal(ctx, KindWikiFile, "media/clip.bin", map[string]any{
+		"path": "media/clip.bin", "sha256": shaHex, "size": len(blob), "mime": "application/octet-stream", "recorded_at": time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeA.RecordLocal(ctx, KindItemPut, "item-1", map[string]string{"body": "from A"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for real-time propagation A -> B -> C via SSE!
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stateC.mu.Lock()
+		gotBody := stateC.items["item-1"].body
+		gotBlob := string(stateC.blobs[shaHex])
+		stateC.mu.Unlock()
+		if gotBody == "from A" && gotBlob == "mesh-wiki-content" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	stateB.mu.Lock()
+	bodyB := stateB.items["item-1"].body
+	stateB.mu.Unlock()
+	stateC.mu.Lock()
+	bodyC := stateC.items["item-1"].body
+	blobC := string(stateC.blobs[shaHex])
+	stateC.mu.Unlock()
+	if bodyB != "from A" || bodyC != "from A" {
+		t.Fatalf("expected multi-hop real-time convergence, got B=%q C=%q", bodyB, bodyC)
+	}
+	if blobC != "mesh-wiki-content" {
+		t.Fatalf("expected wiki blob to propagate to C, got %q", blobC)
+	}
+
+	// Concurrent offline/mesh writes on A and C must converge identically on all 3 nodes.
+	if _, err := nodeA.RecordLocal(ctx, KindItemPut, "shared", map[string]string{"body": "write-A"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeC.RecordLocal(ctx, KindItemPut, "shared", map[string]string{"body": "write-C"}); err != nil {
+		t.Fatal(err)
+	}
+	// Apply locally on originators too (mirrors app.App write path).
+	opsA, _ := nodeA.OpsAfter(ctx, 0, 50)
+	for _, op := range opsA {
+		_ = nodeA.applyOp(ctx, op)
+	}
+	opsC, _ := nodeC.OpsAfter(ctx, 0, 50)
+	for _, op := range opsC {
+		_ = nodeC.applyOp(ctx, op)
+	}
+	_ = nodeB.SyncAll(ctx)
+	_ = nodeC.SyncAll(ctx)
+	_ = nodeB.SyncAll(ctx)
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		stateA.mu.Lock()
+		aVal := stateA.items["shared"].body
+		stateA.mu.Unlock()
+		stateB.mu.Lock()
+		bVal := stateB.items["shared"].body
+		stateB.mu.Unlock()
+		stateC.mu.Lock()
+		cVal := stateC.items["shared"].body
+		stateC.mu.Unlock()
+		if aVal != "" && aVal == bVal && bVal == cVal {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("nodes did not converge identically: A=%q B=%q C=%q",
+		stateA.items["shared"].body, stateB.items["shared"].body, stateC.items["shared"].body)
+}
+
+func TestDeltaPushCursorAndPeerGossip(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	key := GenerateKey()
+
+	nodeA, srvA, stateA := newTestNode(t, "node-a", key)
+	nodeA.nodeName = "MacBook"
+	nodeB, srvB, stateB := newTestNode(t, "node-b", key)
+	nodeB.nodeName = "HomeServer"
+	nodeC, _, stateC := newTestNode(t, "node-c", key)
+	nodeC.nodeName = "BackupVPS"
+
+	// B connects to A; C only knows B.
+	if _, err := nodeB.AddPeer(ctx, srvA.URL, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeC.AddPeer(ctx, srvB.URL, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Batch publish on A and sync B -> A.
+	n, err := nodeA.RecordLocalBatch(ctx, []LocalOp{
+		{Kind: KindItemPut, EntityID: "batch-1", Payload: map[string]string{"body": "one"}},
+		{Kind: KindItemPut, EntityID: "batch-2", Payload: map[string]string{"body": "two"}},
+	})
+	if err != nil || n != 2 {
+		t.Fatalf("RecordLocalBatch: n=%d err=%v", n, err)
+	}
+
+	if err := nodeB.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Verify peer name auto-populated and pushed_seq advanced.
+	peersB, err := nodeB.Peers(ctx)
+	if err != nil || len(peersB) != 1 {
+		t.Fatalf("expected 1 peer on B, got %+v err=%v", peersB, err)
+	}
+	if peersB[0].Name != "MacBook" {
+		t.Fatalf("expected remote node name MacBook, got %q", peersB[0].Name)
+	}
+	if peersB[0].PushedSeq < 3 {
+		t.Fatalf("expected pushed_seq>=3 after sync (including genesis identity), got %d", peersB[0].PushedSeq)
+	}
+
+	// C syncs with B: C should both receive ops AND auto-discover A via peer gossip!
+	if err := nodeC.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	peersC, err := nodeC.Peers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundA := false
+	for _, p := range peersC {
+		if p.URL == srvA.URL {
+			foundA = true
+		}
+	}
+	if !foundA {
+		t.Fatalf("expected C to discover A (%s) via peer gossip, got %+v", srvA.URL, peersC)
+	}
+
+	// Verify state converged across all 3 nodes.
+	stateB.mu.Lock()
+	b2 := stateB.items["batch-2"].body
+	stateB.mu.Unlock()
+	stateC.mu.Lock()
+	c2 := stateC.items["batch-2"].body
+	stateC.mu.Unlock()
+	if b2 != "two" || c2 != "two" {
+		t.Fatalf("expected batch-2='two' on B and C, got B=%q C=%q", b2, c2)
+	}
+
+	// Write on C and verify delta push advances cursor and propagates back to A.
+	if _, err := nodeC.RecordLocal(ctx, KindItemPut, "from-c", map[string]string{"body": "hello-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeC.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stateA.mu.Lock()
+	aGot := stateA.items["from-c"].body
+	stateA.mu.Unlock()
+	if aGot != "hello-a" {
+		t.Fatalf("expected A to receive C's write via gossiped direct peer link, got %q", aGot)
+	}
+}
+
+func TestTrustProtocolHashChainKeyRebindAndEquivocationRejection(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+	nodeA, _, _ := newTestNode(t, "node-a", key)
+	nodeB, _, _ := newTestNode(t, "node-b", key)
+
+	op1, err := nodeA.RecordLocal(ctx, KindItemPut, "note-1", map[string]string{"body": "before rotation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op1.Author != nodeA.AuthorID() || op1.Prev != nodeA.AuthorID() {
+		t.Fatalf("expected op1 to chain from genesis author %s, got author=%s prev=%s", nodeA.AuthorID(), op1.Author, op1.Prev)
+	}
+
+	// Rotate identity key via signed rebind entry, then append another op under the new key.
+	rebind, err := nodeA.RebindIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebind.Prev != op1.ID || rebind.Author != nodeA.AuthorID() {
+		t.Fatalf("expected rebind chained from op1, got prev=%s author=%s", rebind.Prev, rebind.Author)
+	}
+	op2, err := nodeA.RecordLocal(ctx, KindItemPut, "note-2", map[string]string{"body": "after rotation"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op2.Prev != rebind.ID {
+		t.Fatalf("expected op2 chained from rebind, got prev=%s", op2.Prev)
+	}
+
+	// Verify full chain locally across key rotation.
+	report, err := nodeA.Verify(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.OK || !report.Checks.Signatures || !report.Checks.Chain || !report.Checks.Inclusion {
+		t.Fatalf("expected valid verification across key rebind, got %+v", report)
+	}
+
+	// Replicate to nodeB and confirm nodeB verifies the rotated chain.
+	opsA, err := nodeA.OpsAfter(ctx, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeB.Receive(ctx, opsA, ""); err != nil {
+		t.Fatalf("nodeB failed to accept key-rebound chain: %v", err)
+	}
+
+	// Equivocation test: craft a conflicting entry with the same (author, prev) as op2.
+	forked, err := Finalize(Op{
+		Author:   nodeA.AuthorID(),
+		Prev:     rebind.ID,
+		HLC:      nodeA.NextHLC(),
+		NodeID:   "node-a",
+		Kind:     KindItemPut,
+		EntityID: "note-fork",
+		Payload:  json.RawMessage(`{"body":"split view"}`),
+	}, nodeA.privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeB.Receive(ctx, []Op{forked}, ""); err == nil {
+		t.Fatal("expected nodeB to reject equivocation fork")
+	}
+
+	// Also confirm stateless VerifyLog catches a fork in an arbitrary entry slice.
+	entries, _ := nodeA.AllPublicOps(ctx)
+	badReport := VerifyLog(append(entries, forked), nil)
+	if badReport.OK || badReport.Checks.Chain {
+		t.Fatalf("expected VerifyLog to flag equivocation fork, got %+v", badReport)
+	}
+}
+
+func TestMerkleProofsPeerWitnessingAndPublicLogIsolation(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+	nodeA, srvA, _ := newTestNode(t, "node-a", key)
+	nodeB, srvB, _ := newTestNode(t, "node-b", key)
+
+	if _, err := nodeB.AddPeer(ctx, srvA.URL, "Node A", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeA.AddPeer(ctx, srvB.URL, "Node B", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	pubOp, err := nodeA.RecordLocal(ctx, KindItemPut, "public-1", map[string]string{"body": "open record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretOp, err := nodeA.RecordLocal(ctx, KindCollectorSecret, "gmail", map[string]string{"ciphertext": "v1:SUPER_SECRET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefOp, err := nodeA.RecordLocal(ctx, KindPrefPut, "collectors", map[string]string{"private_pref": "SECRET_PREF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bidirectional sync converges both nodes to the identical Merkle root and exchanges witness cosignatures.
+	if err := nodeB.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeA.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	headA, err := nodeA.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headB, err := nodeB.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headA.Root != headB.Root || headA.TreeSize != headB.TreeSize {
+		t.Fatalf("expected identical Merkle roots after sync: A=(%d,%s) B=(%d,%s)", headA.TreeSize, headA.Root, headB.TreeSize, headB.Root)
+	}
+	if len(headA.Witnesses) == 0 || len(headB.Witnesses) == 0 {
+		t.Fatalf("expected automatic peer witness cosignatures on both nodes: A=%d B=%d", len(headA.Witnesses), len(headB.Witnesses))
+	}
+
+	// Independent remote verification over HTTP without cluster key!
+	remoteReport, err := VerifyRemoteLog(ctx, srvA.Client(), srvA.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !remoteReport.OK || remoteReport.Witnesses < 1 || remoteReport.Authors != 2 {
+		t.Fatalf("expected remote verification OK with >=1 witness and 2 authors, got %+v", remoteReport)
+	}
+
+	// Inclusion proof for public op must verify cleanly.
+	res, err := srvA.Client().Get(srvA.URL + "/api/v1/log/proof/" + pubOp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for public entry proof, got %d", res.StatusCode)
+	}
+	var ep EntryProof
+	if err := json.NewDecoder(res.Body).Decode(&ep); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyEntryProof(ep, nodeA.pubKey); err != nil {
+		t.Fatalf("expected valid Merkle inclusion proof: %v", err)
+	}
+	// Tampering with proof root must fail.
+	badEP := ep
+	badEP.Head.Root = HashBytes([]byte("tampered"))
+	if err := VerifyEntryProof(badEP, nodeA.pubKey); err == nil {
+		t.Fatal("expected tampered Merkle root to fail proof verification")
+	}
+
+	// Privacy check: operational/private ops must NEVER appear in public /api/v1/log/* endpoints.
+	entriesRes, err := srvA.Client().Get(srvA.URL + "/api/v1/log/entries?after=0&limit=100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer entriesRes.Body.Close()
+	bodyBytes, _ := io.ReadAll(entriesRes.Body)
+	bodyText := string(bodyBytes)
+	if strings.Contains(bodyText, "SUPER_SECRET") || strings.Contains(bodyText, "SECRET_PREF") ||
+		strings.Contains(bodyText, secretOp.ID) || strings.Contains(bodyText, prefOp.ID) {
+		t.Fatalf("private operational ops leaked into public log: %s", bodyText)
+	}
+	for _, privID := range []string{secretOp.ID, prefOp.ID} {
+		r, err := srvA.Client().Get(srvA.URL + "/api/v1/log/proof/" + privID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for private op proof %s, got %d", privID, r.StatusCode)
+		}
+	}
+}
+
+func TestPayloadCompressionAndCompactStoragePreservesMerkleRoot(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := storage.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	node, err := New(Config{
+		DB:         store.DB,
+		KeyDir:     t.TempDir(),
+		NodeID:     "node-compact",
+		ClusterKey: GenerateKey(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	largeBody := strings.Repeat("open-source-life verifiable archive payload ", 40)
+	op1, err := node.RecordLocal(ctx, KindItemPut, "doc-1", map[string]string{"body": largeBody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify newly written large payload was stored compressed as BLOB.
+	var storedType string
+	if err := store.DB.QueryRowContext(ctx, "SELECT typeof(payload) FROM mesh_ops WHERE id=?", op1.ID).Scan(&storedType); err != nil || storedType != "blob" {
+		t.Fatalf("expected compressed payload stored as blob, got %q err=%v", storedType, err)
+	}
+
+	// Simulate a legacy uncompressed TEXT row in mesh_ops and verify CompactStorage compacts it losslessly.
+	op2, err := node.RecordLocal(ctx, KindItemPut, "doc-2", map[string]string{"body": largeBody + " v2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.ExecContext(ctx, "UPDATE mesh_ops SET payload = ? WHERE id = ?", string(op2.Payload), op2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	headBefore, err := node.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := node.CompactStorage(ctx, dir+"/open-source-life.sqlite")
+	if err != nil {
+		t.Fatalf("CompactStorage failed: %v", err)
+	}
+	if report.CompressedOps != 1 {
+		t.Fatalf("expected 1 legacy op compressed, got %+v", report)
+	}
+
+	headAfter, err := node.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headAfter.Root != headBefore.Root || headAfter.TreeSize != headBefore.TreeSize {
+		t.Fatalf("compaction changed tree head: before=(%d,%s) after=(%d,%s)", headBefore.TreeSize, headBefore.Root, headAfter.TreeSize, headAfter.Root)
+	}
+	verifyReport, err := node.Verify(ctx)
+	if err != nil || !verifyReport.OK {
+		t.Fatalf("expected Verify OK after compaction, got %+v err=%v", verifyReport, err)
+	}
+}
+
+func TestZeroTrustReceiveRejectsOrphansGapsAndDuplicateGenesis(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+	nodeA, _, _ := newTestNode(t, "node-a", key)
+	nodeB, _, _ := newTestNode(t, "node-b", key)
+
+	// Replicate nodeA's genesis identity to nodeB.
+	opsA, err := nodeA.OpsAfter(ctx, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeB.Receive(ctx, opsA, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Reject non-genesis public op with empty prev (orphan).
+	orphan, err := Finalize(Op{
+		Author:   nodeA.AuthorID(),
+		Prev:     "",
+		HLC:      nodeA.NextHLC(),
+		NodeID:   "node-a",
+		Kind:     KindItemPut,
+		EntityID: "orphan-1",
+		Payload:  json.RawMessage(`{"body":"orphan"}`),
+	}, nodeA.privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeB.Receive(ctx, []Op{orphan}, ""); err == nil || !strings.Contains(err.Error(), "missing prev") {
+		t.Fatalf("expected orphan public op rejection, got %v", err)
+	}
+
+	// 2. Reject public op whose prev does not exist in local log (omission/gap).
+	gapped, err := Finalize(Op{
+		Author:   nodeA.AuthorID(),
+		Prev:     HashBytes([]byte("non-existent-parent")),
+		HLC:      nodeA.NextHLC(),
+		NodeID:   "node-a",
+		Kind:     KindItemPut,
+		EntityID: "gap-1",
+		Payload:  json.RawMessage(`{"body":"gapped"}`),
+	}, nodeA.privKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeB.Receive(ctx, []Op{gapped}, ""); err == nil || !strings.Contains(err.Error(), "chain discontinuity") {
+		t.Fatalf("expected chain discontinuity rejection, got %v", err)
+	}
+
+	// 3. Reject witness equivocation (same witness signing two different roots at same tree_size).
+	root1 := HashBytes([]byte("root-1"))
+	root2 := HashBytes([]byte("root-2"))
+	w1 := SignWitness(nodeA.privKey, nodeA.pubKey, nodeA.AuthorID(), 5, root1, time.Now().UTC().Format(time.RFC3339Nano))
+	w2 := SignWitness(nodeA.privKey, nodeA.pubKey, nodeA.AuthorID(), 5, root2, time.Now().UTC().Format(time.RFC3339Nano))
+	if err := nodeB.AddWitness(ctx, 5, root1, w1); err != nil {
+		t.Fatalf("expected first witness accepted: %v", err)
+	}
+	if err := nodeB.AddWitness(ctx, 5, root2, w2); err == nil || !strings.Contains(err.Error(), "witness equivocation") {
+		t.Fatalf("expected witness equivocation rejection, got %v", err)
+	}
+}
+
+func TestZeroTrustSyncRejectsTamperedHeadRollbackSplitViewAndBadBlob(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+
+	// Part 1: Tampered signed tree head on /api/v1/mesh/info must be rejected.
+	nodeGood, _, _ := newTestNode(t, "node-good", key)
+	badInfo, err := nodeGood.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamperedInfo := badInfo
+	tamperedHead := *badInfo.Head
+	tamperedHead.Root = HashBytes([]byte("forged-root"))
+	tamperedInfo.Head = &tamperedHead
+
+	var mode string
+	var mu sync.Mutex
+	setMode := func(m string) { mu.Lock(); mode = m; mu.Unlock() }
+	getMode := func() string { mu.Lock(); defer mu.Unlock(); return mode }
+
+	// Malicious peer server that can switch between valid, tampered head, rollback, split-view, identity swap, and bad blob.
+	nodePeer, _, _ := newTestNode(t, "node-peer", key)
+	nodeImpostor, _, _ := newTestNode(t, "node-impostor", key)
+	peerMux := http.NewServeMux()
+	nodePeer.RegisterHTTP(peerMux, func(r *http.Request) bool { return true })
+
+	maliciousSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := getMode()
+		if r.URL.Path == "/api/v1/mesh/info" {
+			switch m {
+			case "tampered_head":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(tamperedInfo)
+				return
+			case "impostor":
+				impInfo, _ := nodeImpostor.Info(r.Context())
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(impInfo)
+				return
+			case "rollback":
+				cur, _ := nodePeer.Info(r.Context())
+				rolled := *cur.Head
+				rolled.TreeSize = 1
+				rolled.Witnesses = nil
+				rolled = SignTreeHead(nodePeer.privKey, rolled)
+				cur.Head = &rolled
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(cur)
+				return
+			case "split_view":
+				cur, _ := nodePeer.Info(r.Context())
+				split := *cur.Head
+				split.Root = HashBytes([]byte("split-view-root"))
+				split.Witnesses = nil
+				split = SignTreeHead(nodePeer.privKey, split)
+				cur.Head = &split
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(cur)
+				return
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/mesh/blobs/") && m == "bad_blob" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("CORRUPTED-MALICIOUS-BYTES"))
+			return
+		}
+		peerMux.ServeHTTP(w, r)
+	}))
+	defer maliciousSrv.Close()
+
+	nodeClient, _, _ := newTestNode(t, "node-client", key)
+	peer, err := nodeClient.AddPeer(ctx, maliciousSrv.URL, "Peer", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Tampered head signature must be rejected.
+	setMode("tampered_head")
+	if err := nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL); err == nil || !strings.Contains(err.Error(), "signature invalid") {
+		t.Fatalf("expected tampered tree head rejection, got %v", err)
+	}
+
+	// Normal sync pins peer's identity and verified (tree_size, root).
+	setMode("normal")
+	if _, err := nodePeer.RecordLocal(ctx, KindItemPut, "k1", map[string]string{"body": "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL); err != nil {
+		t.Fatalf("expected valid sync to succeed: %v", err)
+	}
+	peers, _ := nodeClient.Peers(ctx)
+	if len(peers) != 1 || peers[0].RemoteAuthorID != nodePeer.AuthorID() || peers[0].VerifiedTreeSize < 3 {
+		t.Fatalf("expected pinned author and verified tree_size>=3, got %+v", peers)
+	}
+
+	// Rollback (advertising smaller tree_size) must be rejected.
+	setMode("rollback")
+	if err := nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL); err == nil || !strings.Contains(err.Error(), "rollback") {
+		t.Fatalf("expected rollback rejection, got %v", err)
+	}
+
+	// Split-view (advertising conflicting root at same tree_size) must be rejected.
+	setMode("split_view")
+	if err := nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL); err == nil || !strings.Contains(err.Error(), "equivocation") {
+		t.Fatalf("expected split-view equivocation rejection, got %v", err)
+	}
+
+	// Silent server identity swap behind pinned peer URL must be rejected.
+	setMode("impostor")
+	if err := nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL); err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("expected unexpected identity swap rejection, got %v", err)
+	}
+
+	// Tampered wiki blob bytes (SHA-256 mismatch) must be rejected.
+	setMode("bad_blob")
+	goodBytes := []byte("authentic-wiki-content")
+	sum := sha256.Sum256(goodBytes)
+	wantHex := hex.EncodeToString(sum[:])
+	if _, err := nodePeer.RecordLocal(ctx, KindWikiFile, "doc.md", map[string]any{
+		"path": "doc.md", "sha256": wantHex, "size": len(goodBytes), "mime": "text/markdown",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL); err == nil || !strings.Contains(err.Error(), "blob hash mismatch") {
+		t.Fatalf("expected tampered blob SHA-256 rejection, got %v", err)
+	}
+}

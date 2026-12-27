@@ -1,0 +1,1374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Open Source Life</title>
+  <meta name="description" content="Local-first, self-hosted weekly hypothesis lab, unified timeline, and private archive.">
+  <link rel="canonical" href="https://open-source-life.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://open-source-life.com/">
+  <meta property="og:title" content="Open Source Life">
+  <meta property="og:description" content="Self-hosted weekly experiments, personal archive, and unified timeline across any platforms.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cstyle%3Epath%7Bfill:%230056d2%7D@media(prefers-color-scheme:dark)%7Bpath%7Bfill:%23b2c5ff%7D%7D%3C/style%3E%3Cpath d='M16 1.5A29 29 0 0 1 21.63 5.74A7.05 7.05 0 0 1 10.37 5.74A29 29 0 0 1 16 1.5ZM7.71 8.69A10.97 10.97 0 0 0 24.29 8.69A29 29 0 0 1 28.04 14.92A18.03 18.03 0 0 1 3.96 14.92A29 29 0 0 1 7.71 8.69ZM2.56 18.85A21.95 21.95 0 0 0 29.44 18.85A29 29 0 0 1 30.5 26.61A29 29 0 0 1 1.5 26.61A29 29 0 0 1 2.56 18.85Z'/%3E%3C/svg%3E">
+  <style>
+    @font-face {
+      font-family: "Google Sans Flex";
+      src: url("fonts/google-sans-flex.woff2") format("woff2");
+      font-weight: 100 900;
+      font-display: swap;
+    }
+
+    /* Official Material 3 Expressive color roles (HCT seed #0B57D0) */
+    :root {
+      --md-sys-color-primary: #0056d2;
+      --md-sys-color-on-primary: #ffffff;
+      --md-sys-color-primary-container: #dae2ff;
+      --md-sys-color-on-primary-container: #0040a1;
+
+      --md-sys-color-secondary: #5b5b7e;
+      --md-sys-color-on-secondary: #ffffff;
+      --md-sys-color-secondary-container: #e1dfff;
+      --md-sys-color-on-secondary-container: #434465;
+
+      --md-sys-color-tertiary: #655688;
+      --md-sys-color-on-tertiary: #ffffff;
+      --md-sys-color-tertiary-container: #e9ddff;
+      --md-sys-color-on-tertiary-container: #4d3f6f;
+
+      --md-ext-teal: #006971;
+      --md-ext-teal-container: #a3eff8;
+      --md-ext-on-teal-container: #002023;
+
+      --md-sys-color-surface: #faf8ff;
+      --md-sys-color-surface-container-lowest: #ffffff;
+      --md-sys-color-surface-container-low: #f4f3fa;
+      --md-sys-color-surface-container: #eeedf4;
+      --md-sys-color-surface-container-high: #e8e7ef;
+      --md-sys-color-surface-container-highest: #e2e2e9;
+
+      --md-sys-color-on-surface: #1a1b21;
+      --md-sys-color-on-surface-variant: #45464f;
+      --md-sys-color-outline: #757780;
+      --md-sys-color-outline-variant: #c5c6d0;
+
+      /* Material 3 Expressive shape scale */
+      --md-sys-shape-xs: 8px;
+      --md-sys-shape-sm: 12px;
+      --md-sys-shape-md: 16px;
+      --md-sys-shape-lg: 24px;
+      --md-sys-shape-xl: 28px;
+      --md-sys-shape-2xl: 36px;
+
+      /* Material 3 Expressive motion tokens (zero overshoot on border-radius) */
+      --md-sys-motion-effect: 120ms cubic-bezier(0.2, 0, 0, 1);
+      --md-sys-motion-shape: 180ms cubic-bezier(0.2, 0, 0, 1);
+
+      /* Semantic layout surfaces */
+      --page-pad: clamp(16px, 4vw, 48px);
+      --section-gap: clamp(32px, 5vw, 56px);
+      --card-bg: var(--md-sys-color-surface-container-low);
+      --card-inner-bg: var(--md-sys-color-surface-container-lowest);
+      --code-bg: var(--md-sys-color-surface-container);
+
+      color-scheme: light dark;
+      background: var(--md-sys-color-surface);
+      color: var(--md-sys-color-on-surface);
+      font: 100%/1.5 "Google Sans Flex", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --md-sys-color-primary: #b2c5ff;
+        --md-sys-color-on-primary: #002b72;
+        --md-sys-color-primary-container: #304578;
+        --md-sys-color-on-primary-container: #dae2ff;
+
+        --md-sys-color-secondary: #c4c3eb;
+        --md-sys-color-on-secondary: #2d2d4d;
+        --md-sys-color-secondary-container: #434465;
+        --md-sys-color-on-secondary-container: #e1dfff;
+
+        --md-sys-color-tertiary: #d0bef6;
+        --md-sys-color-on-tertiary: #362856;
+        --md-sys-color-tertiary-container: #4d3f6f;
+        --md-sys-color-on-tertiary-container: #e9ddff;
+
+        --md-ext-teal: #85d3dc;
+        --md-ext-teal-container: #004f55;
+        --md-ext-on-teal-container: #a3eff8;
+
+        --md-sys-color-surface: #121318;
+        --md-sys-color-surface-container-lowest: #0d0e13;
+        --md-sys-color-surface-container-low: #1a1b21;
+        --md-sys-color-surface-container: #1e1f25;
+        --md-sys-color-surface-container-high: #282a2f;
+        --md-sys-color-surface-container-highest: #33343a;
+
+        --md-sys-color-on-surface: #e2e2e9;
+        --md-sys-color-on-surface-variant: #c5c6d0;
+        --md-sys-color-outline: #8f909a;
+        --md-sys-color-outline-variant: #45464f;
+
+        --card-bg: var(--md-sys-color-surface-container);
+        --card-inner-bg: var(--md-sys-color-surface-container-high);
+        --code-bg: var(--md-sys-color-surface-container-lowest);
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    h1, h2, h3, p, figure, pre {
+      margin: 0;
+    }
+
+    /* Zero text-decorated links anywhere */
+    a, a:hover, a:focus, a:active, a:visited {
+      text-decoration: none;
+    }
+
+    body {
+      max-width: calc(1120px + 2 * var(--page-pad));
+      margin: 0 auto;
+      padding:
+        calc(20px + env(safe-area-inset-top))
+        max(var(--page-pad), env(safe-area-inset-left), env(safe-area-inset-right))
+        calc(40px + env(safe-area-inset-bottom));
+      overflow-wrap: anywhere;
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      gap: var(--section-gap);
+      margin-top: clamp(20px, 3vw, 32px);
+    }
+
+    /* ============================================================
+       Material 3 Expressive Icons & Buttons
+       ============================================================ */
+
+    .icon-sprite {
+      position: absolute;
+      width: 0;
+      height: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .ic {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .ic--sm {
+      width: 18px;
+      height: 18px;
+    }
+
+    .ic--lg {
+      width: 24px;
+      height: 24px;
+    }
+
+    .m3-btn {
+      --btn-h: 48px;
+      --btn-pill: calc(var(--btn-h) / 2);
+      --btn-r-start: var(--btn-pill);
+      --btn-r-end: var(--btn-pill);
+      --btn-r-active: var(--md-sys-shape-sm);
+      --btn-bg: var(--md-sys-color-primary-container);
+      --btn-fg: var(--md-sys-color-on-primary-container);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: var(--btn-h);
+      padding: 0 22px;
+      border: 0;
+      border-radius: var(--btn-r-start) var(--btn-r-end) var(--btn-r-end) var(--btn-r-start);
+      background: var(--btn-bg);
+      color: var(--btn-fg);
+      font-family: inherit;
+      font-size: 0.96875rem;
+      font-weight: 580;
+      line-height: 1.25;
+      letter-spacing: 0.005em;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .m3-btn--lg {
+      --btn-h: 56px;
+      --btn-r-active: var(--md-sys-shape-md);
+      padding: 0 28px;
+      gap: 12px;
+      font-size: 1.0625rem;
+      font-weight: 600;
+    }
+
+    .m3-btn--sm {
+      --btn-h: 40px;
+      --btn-r-active: 10px;
+      padding: 0 16px;
+      gap: 8px;
+      font-size: 0.90625rem;
+    }
+
+    .m3-btn--filled {
+      --btn-bg: var(--md-sys-color-primary);
+      --btn-fg: var(--md-sys-color-on-primary);
+    }
+
+    .m3-btn--tonal {
+      --btn-bg: var(--md-sys-color-primary-container);
+      --btn-fg: var(--md-sys-color-on-primary-container);
+    }
+
+    .m3-btn--surface {
+      --btn-bg: var(--md-sys-color-surface-container-high);
+      --btn-fg: var(--md-sys-color-on-surface);
+    }
+
+    .m3-btn--brand {
+      --btn-bg: var(--card-bg);
+      --btn-fg: var(--md-sys-color-on-surface);
+      padding: 0 20px 0 14px;
+      font-size: 1.0625rem;
+      font-weight: 640;
+      letter-spacing: -0.02em;
+    }
+
+    /* Material 3 Expressive Connected Segmented Group (reuses .m3-btn) */
+    .m3-seg-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      max-width: 100%;
+    }
+
+    .m3-seg-group > .m3-btn {
+      --btn-h: 46px;
+      --btn-r-start: var(--md-sys-shape-xs);
+      --btn-r-end: var(--md-sys-shape-xs);
+      --btn-bg: var(--md-sys-color-surface-container-high);
+      --btn-fg: var(--md-sys-color-on-surface-variant);
+      padding: 0 20px;
+      gap: 8px;
+      font-size: 0.9375rem;
+    }
+
+    .m3-seg-group > .m3-btn:first-child {
+      --btn-r-start: var(--btn-pill);
+    }
+
+    .m3-seg-group > .m3-btn:last-child {
+      --btn-r-end: var(--btn-pill);
+    }
+
+    .m3-seg-group > .m3-btn[aria-selected="true"] {
+      --btn-bg: var(--md-sys-color-primary-container);
+      --btn-fg: var(--md-sys-color-on-primary-container);
+      --btn-r-start: var(--btn-pill);
+      --btn-r-end: var(--btn-pill);
+      font-weight: 630;
+    }
+
+    .m3-btn:focus-visible {
+      outline: 3px solid var(--md-sys-color-primary);
+      outline-offset: 3px;
+    }
+
+    .m3-btn:disabled,
+    .m3-btn[aria-disabled="true"] {
+      --btn-bg: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+      --btn-fg: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+      cursor: not-allowed;
+    }
+
+    @media (hover: hover) {
+      .m3-btn:not(:disabled):not([aria-disabled="true"]):hover {
+        background: color-mix(in srgb, var(--btn-fg) 8%, var(--btn-bg));
+      }
+    }
+
+    .m3-btn:not(:disabled):not([aria-disabled="true"]):active {
+      border-radius: var(--btn-r-active);
+      background: color-mix(in srgb, var(--btn-fg) 12%, var(--btn-bg));
+      transform: scale(0.97);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .m3-btn {
+        transition:
+          background-color var(--md-sys-motion-effect),
+          color var(--md-sys-motion-effect),
+          border-radius var(--md-sys-motion-shape),
+          transform var(--md-sys-motion-shape);
+      }
+    }
+
+    /* ============================================================
+       Minimal Top Bar
+       ============================================================ */
+
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    /* ============================================================
+       Expressive Typography
+       ============================================================ */
+
+    h1 {
+      font-size: clamp(2.5rem, 5.4vw, 4.25rem);
+      font-weight: 680;
+      line-height: 1.05;
+      letter-spacing: -0.036em;
+      text-wrap: balance;
+      color: var(--md-sys-color-on-surface);
+    }
+
+    h2 {
+      font-size: clamp(1.75rem, 3vw, 2.25rem);
+      font-weight: 650;
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      text-wrap: balance;
+      color: var(--md-sys-color-on-surface);
+    }
+
+    h3 {
+      font-size: 1.1875rem;
+      font-weight: 620;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      color: var(--md-sys-color-on-surface);
+    }
+
+    .lead {
+      max-width: 46ch;
+      font-size: clamp(1.0625rem, 1.45vw, 1.21875rem);
+      line-height: 1.58;
+      letter-spacing: -0.008em;
+      color: var(--md-sys-color-on-surface-variant);
+      text-wrap: pretty;
+    }
+
+    .lead strong {
+      color: var(--md-sys-color-on-surface);
+      font-weight: 620;
+    }
+
+    /* ============================================================
+       Hero Section
+       ============================================================ */
+
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+      align-items: center;
+      gap: clamp(28px, 4.5vw, 56px);
+      padding: clamp(28px, 4.5vw, 52px);
+      border-radius: var(--md-sys-shape-2xl);
+      background: var(--card-bg);
+    }
+
+    .hero-copy {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 10px;
+    }
+
+    figure {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) max-content;
+      align-items: center;
+      gap: 16px;
+      width: 100%;
+      max-width: 500px;
+      min-width: 0;
+      margin-inline: auto;
+      container-type: inline-size;
+    }
+
+    figure svg {
+      display: block;
+      width: 100%;
+      color: var(--md-sys-color-primary);
+    }
+
+    .pyr-top {
+      fill: color-mix(in srgb, currentColor 5%, var(--card-bg));
+    }
+
+    .pyr-front {
+      fill: color-mix(in srgb, currentColor 14%, var(--card-bg));
+    }
+
+    .pyr-side {
+      fill: color-mix(in srgb, currentColor 28%, var(--card-bg));
+    }
+
+    .pyr-guides circle {
+      stroke: var(--card-bg);
+      stroke-width: 1.5;
+    }
+
+    figcaption {
+      display: grid;
+      grid-template-rows: repeat(3, 1fr);
+      padding-block: 5%;
+      align-items: center;
+      line-height: 1.25;
+      row-gap: 6px;
+      height: 100%;
+      color: var(--md-sys-color-on-surface-variant);
+      font-size: clamp(0.8125rem, 3.6cqi, 1.0625rem);
+    }
+
+    figcaption strong {
+      display: block;
+      color: var(--md-sys-color-on-surface);
+      letter-spacing: -0.02em;
+      font-size: 1.32em;
+      font-weight: 630;
+    }
+
+    /* ============================================================
+       Sections & Unified Expressive Download Hub
+       ============================================================ */
+
+    .m3-section {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px 24px;
+      padding-inline: 4px;
+    }
+
+    .section-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-width: 56ch;
+    }
+
+    .section-sub {
+      font-size: clamp(1rem, 1.3vw, 1.125rem);
+      line-height: 1.5;
+      color: var(--md-sys-color-on-surface-variant);
+      text-wrap: pretty;
+    }
+
+    .download-hub {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      padding: clamp(24px, 3.2vw, 36px);
+      border-radius: var(--md-sys-shape-2xl);
+      background: var(--card-bg);
+      min-width: 0;
+    }
+
+    .download-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px 16px;
+    }
+
+    .platform-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      padding: clamp(22px, 3vw, 32px);
+      border-radius: var(--md-sys-shape-xl);
+      background: var(--card-inner-bg);
+      min-width: 0;
+    }
+
+    .platform-panel[hidden] {
+      display: none;
+    }
+
+    .platform-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 20px 32px;
+    }
+
+    .platform-info {
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
+      max-width: 54ch;
+      min-width: 0;
+    }
+
+    .platform-text {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .platform-meta {
+      font-size: 0.875rem;
+      font-weight: 560;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+
+    .platform-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .code-panel {
+      margin: 0;
+      padding: 18px 20px;
+      border-radius: var(--md-sys-shape-lg);
+      background: var(--code-bg);
+      color: var(--md-sys-color-on-surface);
+      font: 0.84375rem/1.62 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      overflow-x: auto;
+      max-width: 100%;
+    }
+
+    /* ============================================================
+       What's Inside — Clean 2x2 Expressive Cards
+       ============================================================ */
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .m3-card {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      padding: clamp(22px, 2.5vw, 28px);
+      border-radius: var(--md-sys-shape-xl);
+      background: var(--card-bg);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .icon-tile {
+      width: 46px;
+      height: 46px;
+      border-radius: var(--md-sys-shape-md);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .icon-tile--primary {
+      background: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+    }
+
+    .icon-tile--teal {
+      background: var(--md-ext-teal-container);
+      color: var(--md-ext-on-teal-container);
+    }
+
+    .icon-tile--tertiary {
+      background: var(--md-sys-color-tertiary-container);
+      color: var(--md-sys-color-on-tertiary-container);
+    }
+
+    .icon-tile--secondary {
+      background: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+
+    .card-desc {
+      font-size: 0.9875rem;
+      line-height: 1.58;
+      color: var(--md-sys-color-on-surface-variant);
+      text-wrap: pretty;
+    }
+
+    .card-desc code {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: var(--md-sys-shape-xs);
+      background: var(--md-sys-color-surface-container-high);
+      color: var(--md-sys-color-on-surface);
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 0.875em;
+      font-weight: 520;
+    }
+
+    /* ============================================================
+       Examples — Live Embeddable Node Card Widgets
+       ============================================================ */
+
+    .examples-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+
+    .node-widget-fallback {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      width: 100%;
+      min-width: 0;
+      padding: clamp(20px, 2.5vw, 28px);
+      border-radius: var(--md-sys-shape-xl);
+      background: var(--card-bg);
+      color: var(--md-sys-color-on-surface);
+    }
+
+    @media (hover: hover) {
+      .node-widget-fallback:hover {
+        background: color-mix(in srgb, var(--md-sys-color-on-surface) 4%, var(--card-bg));
+      }
+    }
+
+    .node-widget-fallback:active {
+      background: color-mix(in srgb, var(--md-sys-color-on-surface) 7%, var(--card-bg));
+      transform: scale(0.992);
+    }
+
+    .node-widget-fallback:focus-visible {
+      outline: 3px solid var(--md-sys-color-primary);
+      outline-offset: 3px;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .node-widget-fallback {
+        transition:
+          background-color var(--md-sys-motion-effect),
+          transform var(--md-sys-motion-shape);
+      }
+    }
+
+    .node-widget-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .node-widget-identity {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .node-widget-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+
+    .node-widget-host {
+      font-size: 1.0625rem;
+      font-weight: 640;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      color: var(--md-sys-color-on-surface);
+    }
+
+    .node-widget-author {
+      font-size: 0.875rem;
+      line-height: 1.3;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+
+    .node-widget-pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 32px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .node-widget-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      padding-top: 2px;
+      font-size: 0.84375rem;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+
+    .node-widget-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--md-sys-color-primary);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    /* ============================================================
+       Minimal Tonal Footer
+       ============================================================ */
+
+    footer {
+      margin-top: var(--section-gap);
+      padding: 16px 20px;
+      border-radius: var(--md-sys-shape-xl);
+      background: var(--card-bg);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px 20px;
+    }
+
+    .footer-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--md-sys-color-on-surface-variant);
+      font-size: 0.9375rem;
+      font-weight: 520;
+    }
+
+    .footer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* ============================================================
+       Responsive Breakpoints
+       ============================================================ */
+
+    @media (max-width: 960px) {
+      .hero {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      figure {
+        max-width: 460px;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .feature-grid,
+      .examples-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .hero,
+      .download-hub {
+        border-radius: var(--md-sys-shape-xl);
+      }
+      .platform-panel {
+        border-radius: var(--md-sys-shape-lg);
+      }
+      .section-head {
+        align-items: flex-start;
+      }
+    }
+
+    @media (max-width: 820px) {
+      .m3-seg-group {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        width: 100%;
+        gap: 6px;
+      }
+      .m3-seg-group > .m3-btn,
+      .m3-seg-group > .m3-btn:first-child,
+      .m3-seg-group > .m3-btn:last-child {
+        --btn-r-start: var(--md-sys-shape-md);
+        --btn-r-end: var(--md-sys-shape-md);
+        padding: 0 14px;
+      }
+      .m3-seg-group > .m3-btn[aria-selected="true"] {
+        --btn-r-start: var(--btn-pill);
+        --btn-r-end: var(--btn-pill);
+      }
+    }
+
+    @media (max-width: 580px) {
+      .m3-seg-group {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .m3-btn--lg {
+        --btn-h: 52px;
+        padding: 0 22px;
+        font-size: 1rem;
+      }
+    }
+  </style>
+  <noscript>
+    <style>
+      .platform-panel[hidden] { display: flex !important; }
+    </style>
+  </noscript>
+</head>
+<body>
+  <!-- Reusable Material 3 Rounded Icon Sprite -->
+  <svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="ic-brand" viewBox="0 0 32 32">
+        <path fill="var(--md-sys-color-primary)" d="M16 1.5A29 29 0 0 1 21.63 5.74A7.05 7.05 0 0 1 10.37 5.74A29 29 0 0 1 16 1.5ZM7.71 8.69A10.97 10.97 0 0 0 24.29 8.69A29 29 0 0 1 28.04 14.92A18.03 18.03 0 0 1 3.96 14.92A29 29 0 0 1 7.71 8.69ZM2.56 18.85A21.95 21.95 0 0 0 29.44 18.85A29 29 0 0 1 30.5 26.61A29 29 0 0 1 1.5 26.61A29 29 0 0 1 2.56 18.85Z"/>
+      </symbol>
+      <symbol id="ic-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5"/>
+        <path d="M5 17v1.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V17"/>
+      </symbol>
+      <symbol id="ic-github" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.95 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03a9.56 9.56 0 0 1 5 0c1.91-1.3 2.75-1.03 2.75-1.03.55 1.38.2 2.4.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.85-2.34 4.7-4.57 4.95.36.31.68.92.68 1.85v2.75c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/>
+      </symbol>
+      <symbol id="ic-tag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3.8 11.4V5.3A1.5 1.5 0 0 1 5.3 3.8h6.1a1.5 1.5 0 0 1 1.06.44l7.3 7.3a1.5 1.5 0 0 1 0 2.12l-6.1 6.1a1.5 1.5 0 0 1-2.12 0l-7.3-7.3a1.5 1.5 0 0 1-.44-1.06Z"/>
+        <circle cx="8.25" cy="8.25" r="1.25" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ic-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.2 5 6.2v5.4c0 4.6 3 8.4 7 9.6 4-1.2 7-5 7-9.6V6.2l-7-3Z"/>
+        <path d="m9 12.2 2 2 4.2-4.2"/>
+      </symbol>
+      <symbol id="ic-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 7.5v13"/>
+        <path d="M4 4h4.5A3.5 3.5 0 0 1 12 7.5 3.5 3.5 0 0 1 15.5 4H20a1 1 0 0 1 1 1v11.5a1 1 0 0 1-1 1h-5a3 3 0 0 0-3 3 3 3 0 0 0-3-3H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"/>
+      </symbol>
+      <symbol id="ic-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="9" y="9" width="11" height="11" rx="2.5"/>
+        <path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9"/>
+      </symbol>
+      <symbol id="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m5 12.5 4.5 4.5L19 7.5"/>
+      </symbol>
+      <symbol id="ic-docs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M7 3.5h7.2L19 8.3V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V5A1.5 1.5 0 0 1 6.5 3.5Z"/>
+        <path d="M14 3.5V8.5h5"/>
+        <path d="M8.5 12.5h7M8.5 16h5"/>
+      </symbol>
+      <symbol id="ic-license" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4v16M7 20h10M5 8h14"/>
+        <path d="m5 8-2.5 5.5a3 3 0 0 0 5 0L5 8Zm14 0-2.5 5.5a3 3 0 0 0 5 0L19 8Z"/>
+      </symbol>
+      <symbol id="ic-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="5" width="16" height="11" rx="2"/>
+        <path d="M2.5 19h19"/>
+      </symbol>
+      <symbol id="ic-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4.5" width="18" height="12" rx="2"/>
+        <path d="M8.5 20h7M12 16.5V20"/>
+      </symbol>
+      <symbol id="ic-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6.5" y="3" width="11" height="18" rx="2.5"/>
+        <path d="M10.5 17.5h3"/>
+      </symbol>
+      <symbol id="ic-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3.5" y="4.5" width="17" height="6" rx="2"/>
+        <rect x="3.5" y="13.5" width="17" height="6" rx="2"/>
+        <circle cx="7.5" cy="7.5" r=".9" fill="currentColor" stroke="none"/>
+        <circle cx="7.5" cy="16.5" r=".9" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ic-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.5 5.5l-3 13"/>
+      </symbol>
+      <symbol id="ic-paper" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="4" width="16" height="16" rx="3"/>
+        <path d="M8 9h8M8 13h8M8 17h5"/>
+      </symbol>
+      <symbol id="ic-timeline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 17 9 12l4 3.5L20 7"/>
+        <circle cx="9" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+        <circle cx="13" cy="15.5" r="1.5" fill="currentColor" stroke="none"/>
+        <circle cx="20" cy="7" r="1.5" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ic-database" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <ellipse cx="12" cy="6.5" rx="7.5" ry="3"/>
+        <path d="M4.5 6.5v11c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-11"/>
+        <path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3"/>
+      </symbol>
+      <symbol id="ic-sync" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 11a8 8 0 0 0-14.2-4.8L4.5 7.5"/>
+        <path d="M4.5 4v3.5H8"/>
+        <path d="M4 13a8 8 0 0 0 14.2 4.8l1.3-1.3"/>
+        <path d="M19.5 20v-3.5H16"/>
+      </symbol>
+      <symbol id="ic-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M7 17 17 7M9 7h8v8"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <header class="top-bar">
+    <a class="m3-btn m3-btn--brand" href="https://github.com/open-source-life/open-source-life" rel="noopener">
+      <svg class="ic ic--lg" aria-hidden="true"><use href="#ic-brand"/></svg>
+      Open Source Life
+    </a>
+    <a class="m3-btn m3-btn--tonal" href="https://github.com/open-source-life/open-source-life" rel="noopener">
+      <svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>
+      GitHub
+    </a>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-copy">
+        <h1 id="title">Open Source Life</h1>
+        <p class="lead">Treat routines like open-source code: test one change each week and publish your methods and results.</p>
+        <p class="lead">Local-first, self-hosted weekly lab, timeline, and private archive.</p>
+        <div class="hero-actions">
+          <a class="m3-btn m3-btn--lg m3-btn--filled" href="#download">
+            <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+            Download
+          </a>
+        </div>
+      </div>
+
+      <figure>
+        <svg viewBox="0 0 328 310" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+          <g stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+            <path class="pyr-top" d="M142 25A260 260 0 0 1 192.5 63A63.2 63.2 0 0 1 91.5 63A260 260 0 0 1 142 25Z"/>
+            <path class="pyr-front" d="M67.6 89.4A98.4 98.4 0 0 0 216.4 89.4A260 260 0 0 1 249.9 145.3A161.6 161.6 0 0 1 34.1 145.3A260 260 0 0 1 67.6 89.4Z"/>
+            <path class="pyr-side" d="M21.5 180.5A196.8 196.8 0 0 0 262.5 180.5A260 260 0 0 1 272 250.2A260 260 0 0 1 12 250.2A260 260 0 0 1 21.5 180.5Z"/>
+          </g>
+          <g class="pyr-guides" fill="currentColor">
+            <path d="M160 62H326M190 155H326M216 248H326" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 4"/>
+            <circle cx="160" cy="62" r="3.8"/>
+            <circle cx="190" cy="155" r="3.8"/>
+            <circle cx="216" cy="248" r="3.8"/>
+          </g>
+        </svg>
+        <figcaption>
+          <span><strong>Open</strong>Public data</span>
+          <span><strong>Source</strong>Experiments</span>
+          <span><strong>Life</strong>Purpose &amp; integrity</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="download" class="m3-section" aria-labelledby="download-heading">
+      <div class="section-head">
+        <div class="section-head-copy">
+          <h2 id="download-heading">Download</h2>
+        </div>
+        <a id="release-link" class="m3-btn m3-btn--sm m3-btn--surface" href="https://github.com/open-source-life/open-source-life/releases" rel="noopener">
+          <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-tag"/></svg>
+          <span id="release-label">All releases</span>
+        </a>
+      </div>
+
+      <div class="download-hub">
+        <div class="download-toolbar">
+          <div class="m3-seg-group" role="tablist" aria-label="Choose platform">
+            <button id="tab-macos" class="m3-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-macos" data-platform="macos">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-laptop"/></svg>
+              macOS
+            </button>
+            <button id="tab-windows" class="m3-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-windows" data-platform="windows" tabindex="-1">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-monitor"/></svg>
+              Windows
+            </button>
+            <button id="tab-linux" class="m3-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-linux" data-platform="linux" tabindex="-1">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-server"/></svg>
+              Linux
+            </button>
+            <button id="tab-android" class="m3-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-android" data-platform="android" tabindex="-1">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-phone"/></svg>
+              Android
+            </button>
+            <button id="tab-ios" class="m3-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-ios" data-platform="ios" tabindex="-1">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-phone"/></svg>
+              iOS
+            </button>
+            <button id="tab-source" class="m3-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-source" data-platform="source" tabindex="-1">
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-code"/></svg>
+              Source
+            </button>
+          </div>
+        </div>
+
+        <div id="panel-macos" class="platform-panel" role="tabpanel" aria-labelledby="tab-macos">
+          <div class="platform-row">
+            <div class="platform-info">
+              <div class="icon-tile icon-tile--primary" aria-hidden="true">
+                <svg class="ic ic--lg"><use href="#ic-laptop"/></svg>
+              </div>
+              <div class="platform-text">
+                <h3>macOS</h3>
+                <span class="platform-meta">macOS 13+</span>
+                <p class="card-desc">Native app with a background node that keeps syncing when closed.</p>
+              </div>
+            </div>
+            <div class="platform-actions">
+              <a class="m3-btn m3-btn--filled" data-asset="open-source-life-macos.zip" href="https://github.com/open-source-life/open-source-life/releases/latest/download/open-source-life-macos.zip">
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                Download
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div id="panel-windows" class="platform-panel" role="tabpanel" aria-labelledby="tab-windows" hidden>
+          <div class="platform-row">
+            <div class="platform-info">
+              <div class="icon-tile icon-tile--secondary" aria-hidden="true">
+                <svg class="ic ic--lg"><use href="#ic-monitor"/></svg>
+              </div>
+              <div class="platform-text">
+                <h3>Windows</h3>
+                <span class="platform-meta">Not supported yet</span>
+                <p class="card-desc">Use the web app &amp; PWA in your browser or self-host on Linux.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="panel-linux" class="platform-panel" role="tabpanel" aria-labelledby="tab-linux" hidden>
+          <div class="platform-row">
+            <div class="platform-info">
+              <div class="icon-tile icon-tile--tertiary" aria-hidden="true">
+                <svg class="ic ic--lg"><use href="#ic-server"/></svg>
+              </div>
+              <div class="platform-text">
+                <h3>Linux</h3>
+                <span class="platform-meta">Single binary · Embedded web app &amp; PWA</span>
+                <p class="card-desc">Self-host with systemd or Docker.</p>
+              </div>
+            </div>
+            <div class="platform-actions">
+              <a class="m3-btn m3-btn--filled" data-asset="open-source-life-linux-amd64" href="https://github.com/open-source-life/open-source-life/releases/latest/download/open-source-life-linux-amd64">
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                amd64
+              </a>
+              <a class="m3-btn m3-btn--tonal" data-asset="open-source-life-linux-arm64" href="https://github.com/open-source-life/open-source-life/releases/latest/download/open-source-life-linux-arm64">
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                arm64
+              </a>
+              <a class="m3-btn m3-btn--surface" data-asset="SHA256SUMS" href="https://github.com/open-source-life/open-source-life/releases/latest/download/SHA256SUMS">
+                <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-shield"/></svg>
+                SHA256SUMS
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div id="panel-android" class="platform-panel" role="tabpanel" aria-labelledby="tab-android" hidden>
+          <div class="platform-row">
+            <div class="platform-info">
+              <div class="icon-tile icon-tile--teal" aria-hidden="true">
+                <svg class="ic ic--lg"><use href="#ic-phone"/></svg>
+              </div>
+              <div class="platform-text">
+                <h3>Android</h3>
+                <span class="platform-meta">Android 8+</span>
+                <p class="card-desc">Offline-first local node with launcher, widgets, and real-time mesh sync.</p>
+              </div>
+            </div>
+            <div class="platform-actions">
+              <a class="m3-btn m3-btn--filled" data-asset="open-source-life-android.apk" href="https://github.com/open-source-life/open-source-life/releases/latest/download/open-source-life-android.apk">
+                <svg class="ic" aria-hidden="true"><use href="#ic-download"/></svg>
+                Download APK
+              </a>
+              <a class="m3-btn m3-btn--surface" data-asset="open-source-life-android.apk.sha256" href="https://github.com/open-source-life/open-source-life/releases/latest/download/open-source-life-android.apk.sha256">
+                <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-shield"/></svg>
+                SHA-256
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div id="panel-ios" class="platform-panel" role="tabpanel" aria-labelledby="tab-ios" hidden>
+          <div class="platform-row">
+            <div class="platform-info">
+              <div class="icon-tile icon-tile--primary" aria-hidden="true">
+                <svg class="ic ic--lg"><use href="#ic-phone"/></svg>
+              </div>
+              <div class="platform-text">
+                <h3>iOS &amp; iPadOS</h3>
+                <span class="platform-meta">Not supported yet</span>
+                <p class="card-desc">Use the web app &amp; PWA in Safari.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="panel-source" class="platform-panel" role="tabpanel" aria-labelledby="tab-source" hidden>
+          <div class="platform-row">
+            <div class="platform-info">
+              <div class="icon-tile icon-tile--secondary" aria-hidden="true">
+                <svg class="ic ic--lg"><use href="#ic-code"/></svg>
+              </div>
+              <div class="platform-text">
+                <h3>Build from source</h3>
+                <span class="platform-meta">Go · Node.js 22+ · Python 3</span>
+              </div>
+            </div>
+            <div class="platform-actions">
+              <button id="copy-source-btn" class="m3-btn m3-btn--filled" type="button">
+                <svg class="ic ic--sm" aria-hidden="true"><use id="copy-source-icon" href="#ic-copy"/></svg>
+                <span id="copy-source-label">Copy</span>
+              </button>
+              <a class="m3-btn m3-btn--surface" href="https://github.com/open-source-life/open-source-life#build-and-run-from-source" rel="noopener">
+                <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-book"/></svg>
+                README
+              </a>
+            </div>
+          </div>
+          <pre id="source-commands" class="code-panel">git clone https://github.com/open-source-life/open-source-life.git
+cd open-source-life
+(cd web &amp;&amp; npm ci &amp;&amp; npm run build:embed)
+go build -o dist/open-source-life ./cmd/open-source-life
+./dist/open-source-life serve --data-dir ./private-data</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="m3-section" aria-labelledby="inside-heading">
+      <div class="section-head">
+        <div class="section-head-copy">
+          <h2 id="inside-heading">What’s inside</h2>
+          <p class="section-sub">One universal local-first node for desktop, server, mobile, and PWA.</p>
+        </div>
+      </div>
+
+      <div class="feature-grid">
+        <article class="m3-card">
+          <div class="card-top">
+            <div class="icon-tile icon-tile--primary" aria-hidden="true">
+              <svg class="ic ic--lg"><use href="#ic-paper"/></svg>
+            </div>
+            <h3>Living paper</h3>
+          </div>
+          <p class="card-desc">Weekly hypotheses, baseline charts, week ZIP exports, and <code>/data.json</code> &amp; <code>/llms.txt</code>.</p>
+        </article>
+
+        <article class="m3-card">
+          <div class="card-top">
+            <div class="icon-tile icon-tile--teal" aria-hidden="true">
+              <svg class="ic ic--lg"><use href="#ic-timeline"/></svg>
+            </div>
+            <h3>Timeline</h3>
+          </div>
+          <p class="card-desc">Feed and multi-column view for notes, metrics, time tracking, media, and maps.</p>
+        </article>
+
+        <article class="m3-card">
+          <div class="card-top">
+            <div class="icon-tile icon-tile--tertiary" aria-hidden="true">
+              <svg class="ic ic--lg"><use href="#ic-database"/></svg>
+            </div>
+            <h3>Local-first</h3>
+          </div>
+          <p class="card-desc">Local SQLite database, drop-in collector scripts, and offline transcription.</p>
+        </article>
+
+        <article class="m3-card">
+          <div class="card-top">
+            <div class="icon-tile icon-tile--secondary" aria-hidden="true">
+              <svg class="ic ic--lg"><use href="#ic-sync"/></svg>
+            </div>
+            <h3>Sync</h3>
+          </div>
+          <p class="card-desc">Real-time signed mesh sync across desktop, mobile, and self-hosted nodes.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="examples" class="m3-section" aria-labelledby="examples-heading">
+      <div class="section-head">
+        <div class="section-head-copy">
+          <h2 id="examples-heading">Examples</h2>
+          <p class="section-sub">Live self-hosted Open Source Life nodes.</p>
+        </div>
+      </div>
+
+      <div class="examples-grid">
+        <a class="node-widget-fallback" href="https://orest.me/" target="_blank" rel="noopener noreferrer" data-osl-widget="https://orest.me/">
+          <span class="node-widget-head">
+            <span class="node-widget-identity">
+              <span class="icon-tile icon-tile--primary" aria-hidden="true">
+                <svg class="ic ic--lg"><use href="#ic-brand"/></svg>
+              </span>
+              <span class="node-widget-meta">
+                <strong class="node-widget-host">orest.me</strong>
+                <span class="node-widget-author">Orest · Open Source Life</span>
+              </span>
+            </span>
+            <span class="node-widget-pill">Live node</span>
+          </span>
+          <span class="card-desc">Weekly hypotheses, daily measurements, and live timeline on a self-hosted node.</span>
+          <span class="node-widget-foot">
+            <span>Self-hosted Open Source Life node</span>
+            <span class="node-widget-cta">
+              Visit node
+              <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-external"/></svg>
+            </span>
+          </span>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span class="footer-meta">
+      <svg class="ic" aria-hidden="true"><use href="#ic-brand"/></svg>
+      open-source-life.com
+    </span>
+    <div class="footer-actions">
+      <a class="m3-btn m3-btn--sm m3-btn--surface" href="https://github.com/open-source-life/open-source-life/releases" rel="noopener">
+        <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-tag"/></svg>
+        Releases
+      </a>
+      <a class="m3-btn m3-btn--sm m3-btn--surface" href="https://github.com/open-source-life/open-source-life/blob/main/docs/runtime.md" rel="noopener">
+        <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-docs"/></svg>
+        Docs
+      </a>
+      <a class="m3-btn m3-btn--sm m3-btn--surface" href="https://github.com/open-source-life/open-source-life/blob/main/LICENSE" rel="noopener">
+        <svg class="ic ic--sm" aria-hidden="true"><use href="#ic-license"/></svg>
+        MIT License
+      </a>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      // Material 3 Expressive segmented platform switcher with OS auto-detection
+      const tabs = [...document.querySelectorAll('[role="tab"][data-platform]')];
+      const selectPlatform = (name, focus = false) => {
+        for (const tab of tabs) {
+          const active = tab.dataset.platform === name;
+          tab.setAttribute('aria-selected', String(active));
+          tab.tabIndex = active ? 0 : -1;
+          const panel = document.getElementById(tab.getAttribute('aria-controls'));
+          if (panel) panel.hidden = !active;
+          if (active && focus) tab.focus();
+        }
+      };
+
+      const ua = navigator.userAgent || '';
+      const isIPadOS = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+      if (/Android/i.test(ua)) {
+        selectPlatform('android');
+      } else if (/iPhone|iPad|iPod/i.test(ua) || isIPadOS) {
+        selectPlatform('ios');
+      } else if (/Windows/i.test(ua)) {
+        selectPlatform('windows');
+      } else if (/Linux/i.test(ua) && !/Mac/i.test(ua)) {
+        selectPlatform('linux');
+      } else {
+        selectPlatform('macos');
+      }
+
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener('click', () => selectPlatform(tab.dataset.platform));
+        tab.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+            selectPlatform(next.dataset.platform, true);
+          }
+        });
+      });
+
+      // Copy source build commands
+      const copyBtn = document.getElementById('copy-source-btn');
+      const copyIcon = document.getElementById('copy-source-icon');
+      const copyLabel = document.getElementById('copy-source-label');
+      const sourceCommands = document.getElementById('source-commands');
+      if (copyBtn && copyIcon && copyLabel && sourceCommands && navigator.clipboard) {
+        let resetTimer;
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(sourceCommands.textContent || '');
+            copyIcon.setAttribute('href', '#ic-check');
+            copyLabel.textContent = 'Copied';
+            clearTimeout(resetTimer);
+            resetTimer = setTimeout(() => {
+              copyIcon.setAttribute('href', '#ic-copy');
+              copyLabel.textContent = 'Copy';
+            }, 2000);
+          } catch {
+            // Clipboard permission unavailable
+          }
+        });
+      }
+
+      // Hydrate latest release link & assets
+      (async () => {
+        try {
+          const res = await fetch('https://api.github.com/repos/open-source-life/open-source-life/releases/latest', {
+            headers: { Accept: 'application/vnd.github+json' }
+          });
+          if (!res.ok) return;
+          const release = await res.json();
+          if (!release || !release.tag_name) return;
+          const link = document.getElementById('release-link');
+          const label = document.getElementById('release-label');
+          const date = release.published_at ? new Date(release.published_at).toISOString().slice(0, 10) : '';
+          if (link && label) {
+            link.href = release.html_url || 'https://github.com/open-source-life/open-source-life/releases';
+            label.textContent = date ? `${release.tag_name} · ${date}` : release.tag_name;
+          }
+          const byName = new Map((release.assets || []).map((a) => [a.name, a.browser_download_url]));
+          for (const el of document.querySelectorAll('[data-asset]')) {
+            const url = byName.get(el.getAttribute('data-asset'));
+            if (url) el.setAttribute('href', url);
+          }
+        } catch {
+          // Fallback links point directly to /releases/latest/download/...
+        }
+      })();
+    })();
+  </script>
+  <script async src="https://orest.me/widget.js"></script>
+</body>
+</html>

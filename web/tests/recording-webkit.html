@@ -1,0 +1,6 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Recording regression</title></head>
+<body><script>
+addEventListener('error', e => window.webkit.messageHandlers.result.postMessage({error: e.message}));
+addEventListener('unhandledrejection', e => window.webkit.messageHandlers.result.postMessage({error: String(e.reason)}));
+</script><script type="module" src="./recording-webkit.ts"></script></body></html>

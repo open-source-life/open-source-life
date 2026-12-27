@@ -1,0 +1,29 @@
+<resources>
+    <!-- Official Material 3 Expressive dark color roles (seed #0B57D0), matching web/src/app.scss. -->
+    <color name="primary">#B2C5FF</color>
+    <color name="on_primary">#002B72</color>
+    <color name="primary_container">#304578</color>
+    <color name="on_primary_container">#DAE2FF</color>
+    <color name="secondary">#C4C3EB</color>
+    <color name="on_secondary">#2D2D4D</color>
+    <color name="tonal">#434465</color>
+    <color name="on_tonal">#E1DFFF</color>
+    <color name="tertiary">#D0BEF6</color>
+    <color name="on_tertiary">#362856</color>
+    <color name="tertiary_container">#4D3F6F</color>
+    <color name="on_tertiary_container">#E9DDFF</color>
+    <color name="error">#FFB4AB</color>
+    <color name="on_error">#690005</color>
+    <color name="error_container">#93000A</color>
+    <color name="on_error_container">#FFDAD6</color>
+    <color name="surface">#0D0E13</color>
+    <color name="on_surface">#E2E2E9</color>
+    <color name="on_surface_variant">#C5C6D0</color>
+    <color name="container_low">#1A1B21</color>
+    <color name="container">#1E1F25</color>
+    <color name="container_high">#282A2F</color>
+    <color name="container_highest">#33343A</color>
+    <color name="outline">#8F909A</color>
+    <color name="outline_variant">#45464F</color>
+    <color name="status_running">#66DBAC</color>
+</resources>

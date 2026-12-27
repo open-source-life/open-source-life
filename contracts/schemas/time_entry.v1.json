@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": true,
+  "$id": "time_entry.v1",
+  "properties": {
+    "title": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "start_time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "end_time": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "project": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "project_color": {
+      "type": "string",
+      "pattern": "^(#[0-9a-fA-F]{6})?$"
+    }
+  },
+  "required": [
+    "start_time"
+  ]
+}

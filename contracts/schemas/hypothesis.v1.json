@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": true,
+  "$id": "hypothesis.v1",
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "Draft",
+        "Action",
+        "Testing",
+        "Inference",
+        "Confirmed",
+        "Refuted"
+      ]
+    },
+    "action": {
+      "type": "string"
+    },
+    "metric": {
+      "type": "string"
+    },
+    "inference": {
+      "type": "string"
+    },
+    "start_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "end_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "week_id": {
+      "type": "string",
+      "pattern": "^\\d{4}-w(0[1-9]|[1-4]\\d|5[0-3])$"
+    },
+    "hypothesis": {
+      "type": "string"
+    },
+    "background": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "measurement": {
+      "type": "string"
+    },
+    "review_plan": {
+      "type": "string"
+    },
+    "limitations": {
+      "type": "string"
+    },
+    "discussion": {
+      "type": "string"
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "name": { "type": "string" },
+          "unit": { "type": "string" },
+          "summary": {
+            "type": "string",
+            "enum": ["sum", "mean", "min", "max", "median", "count", "first", "last"]
+          },
+          "chart": {
+            "type": "string",
+            "enum": ["bar", "line", "none"]
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["daily", "weekly"]
+          },
+          "formula": { "type": "string", "maxLength": 2048 },
+          "stream": { "type": "string" },
+          "target": { "type": "number" },
+          "dailyTarget": {
+            "oneOf": [
+              { "type": "number" },
+              { "type": "array", "items": { "type": "number" } }
+            ]
+          },
+          "targetOp": {
+            "type": "string",
+            "enum": [">=", "<=", ">", "<", "="]
+          },
+          "value": { "type": ["number", "null"] },
+          "values": {
+            "type": "array",
+            "items": { "type": ["number", "null"] }
+          },
+          "baseline": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "required": ["key"]
+      }
+    },
+    "highlighted_metrics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "all_data_metrics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "observations": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "title",
+    "status"
+  ]
+}

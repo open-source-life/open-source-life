@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": true,
+  "$id": "archive.record.v1",
+  "description": "Source-owned payload, preserved without inference. Exact per-source fields are described by the versioned stream definition."
+}

@@ -1,0 +1,181 @@
+{
+  "id": "hypotheses",
+  "definition_version": 1,
+  "label": "Hypotheses",
+  "schema_ref": "hypothesis.v1",
+  "origin": "authored",
+  "fields": [
+    {
+      "path": "title",
+      "label": "Title",
+      "type": "string",
+      "editable": true,
+      "required": true,
+      "indexed": true
+    },
+    {
+      "path": "status",
+      "label": "Status",
+      "type": "string",
+      "editable": true,
+      "enum": [
+        "Draft",
+        "Action",
+        "Testing",
+        "Inference",
+        "Confirmed",
+        "Refuted"
+      ],
+      "required": true,
+      "indexed": true
+    },
+    {
+      "path": "action",
+      "label": "Action",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "metric",
+      "label": "Metric",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "inference",
+      "label": "Inference",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "start_date",
+      "label": "Start date",
+      "type": "date",
+      "editable": true
+    },
+    {
+      "path": "end_date",
+      "label": "End date",
+      "type": "date",
+      "editable": true
+    },
+    {
+      "path": "week_id",
+      "label": "ISO week",
+      "type": "string",
+      "editable": true,
+      "indexed": true
+    },
+    {
+      "path": "hypothesis",
+      "label": "Prediction",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "background",
+      "label": "Background",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "method",
+      "label": "Method",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "measurement",
+      "label": "Measures",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "review_plan",
+      "label": "Review plan",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "limitations",
+      "label": "Limitations",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "discussion",
+      "label": "Discussion",
+      "type": "string",
+      "editable": true
+    },
+    {
+      "path": "metrics",
+      "label": "Weekly metrics",
+      "type": "array",
+      "editable": true
+    },
+    {
+      "path": "observations",
+      "label": "Weekly records",
+      "type": "object",
+      "editable": true
+    }
+  ],
+  "filters": [
+    "text",
+    "deleted"
+  ],
+  "capabilities": [
+    "list",
+    "detail",
+    "history",
+    "search",
+    "create",
+    "update",
+    "delete",
+    "export"
+  ],
+  "behaviors": [
+    {
+      "kind": "document",
+      "version": 1
+    },
+    {
+      "kind": "status",
+      "version": 1,
+      "field": "status",
+      "values": [
+        "Draft",
+        "Action",
+        "Testing",
+        "Inference",
+        "Confirmed",
+        "Refuted"
+      ],
+      "transitions": {
+        "Draft": [
+          "Action"
+        ],
+        "Action": [
+          "Draft",
+          "Testing"
+        ],
+        "Testing": [
+          "Action",
+          "Inference"
+        ],
+        "Inference": [
+          "Testing",
+          "Confirmed",
+          "Refuted"
+        ],
+        "Confirmed": [],
+        "Refuted": []
+      }
+    }
+  ],
+  "display": {
+    "renderer": "markdown",
+    "title_field": "title"
+  }
+}

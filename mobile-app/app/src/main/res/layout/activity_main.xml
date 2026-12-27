@@ -1,0 +1,41 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical">
+
+    <LinearLayout android:id="@+id/native_header"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:paddingStart="16dp" android:paddingEnd="8dp">
+        <TextView android:id="@+id/host" android:layout_width="0dp"
+            android:layout_height="wrap_content" android:layout_weight="1"
+            android:textAppearance="?attr/textAppearanceTitleMedium"
+            android:maxLines="1" android:ellipsize="middle" android:textDirection="ltr"
+            android:layout_marginEnd="8dp" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/connection"
+            style="@style/Widget.Material3Expressive.Button.TonalButton"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:minHeight="48dp" android:text="@string/connection" />
+    </LinearLayout>
+
+    <!-- Each connection owns a WebView inserted below the persistent progress and error overlay. -->
+    <FrameLayout android:id="@+id/archive" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1">
+        <ScrollView android:id="@+id/status" android:fillViewport="true"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:background="?attr/colorSurface">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:gravity="center" android:padding="24dp">
+                <com.google.android.material.progressindicator.CircularProgressIndicator
+                    android:id="@+id/progress" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:indeterminate="true"
+                    style="@style/Widget.Material3Expressive.CircularProgressIndicator.Wavy" />
+                <TextView android:id="@+id/message" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:gravity="center"
+                    android:textAppearance="?attr/textAppearanceBodyLarge" android:maxWidth="360dp"
+                    android:accessibilityLiveRegion="polite" android:layout_marginVertical="16dp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/retry"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:visibility="gone" android:text="@string/retry" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+</LinearLayout>

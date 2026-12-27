@@ -1,0 +1,50 @@
+package mesh
+
+import (
+	"context"
+)
+
+// ReplayPending retries remote operations interrupted between ingestion and projection.
+// Domain writers must tolerate a retry after a crash between apply and acknowledgement.
+func (n *Node) ReplayPending(ctx context.Context) error {
+	n.receiveMu.Lock()
+	defer n.receiveMu.Unlock()
+	return n.projectPending(ctx)
+}
+
+func (n *Node) projectPending(ctx context.Context) error {
+	for {
+		rows, err := n.db.QueryContext(ctx, "SELECT seq,id,author,prev,hlc,node_id,kind,entity_id,payload,sig FROM mesh_ops WHERE pending=1 ORDER BY seq LIMIT 200")
+		if err != nil {
+			return err
+		}
+		ops, err := scanOps(rows)
+		rows.Close()
+		if err != nil || len(ops) == 0 {
+			return err
+		}
+		var batch []Op
+		for _, op := range ops {
+			if op.Kind != KindIdentity {
+				batch = append(batch, op)
+			}
+		}
+		if len(batch) > 0 && n.applyOpsBatch != nil {
+			if err := n.applyOpsBatch(ctx, batch); err != nil {
+				return err
+			}
+		}
+		for _, op := range ops {
+			if n.applyOpsBatch == nil && n.applyOp != nil && op.Kind != KindIdentity {
+				if err := n.applyOp(ctx, op); err != nil {
+					return err
+				}
+			}
+			if _, err := n.db.ExecContext(ctx, "UPDATE mesh_ops SET pending=0 WHERE seq=?", op.Seq); err != nil {
+				return err
+			}
+			n.broadcast(op)
+			n.triggerPush()
+		}
+	}
+}
