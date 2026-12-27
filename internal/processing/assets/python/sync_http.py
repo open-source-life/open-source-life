@@ -5,12 +5,104 @@ import json
 import os
 from pathlib import Path
 import time
-import httpx
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from archive_io import atomic_json
 from worker_paths import COLLECTORS, PRIVATE
 
 VAULT_SECRETS = PRIVATE
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _Response:
+    def __init__(self, status_code, headers, content):
+        self.status_code = status_code
+        self.headers = headers
+        self.content = content
+
+    @property
+    def text(self):
+        return self.content.decode('utf-8', errors='replace')
+
+    def json(self):
+        return json.loads(self.content.decode('utf-8'))
+
+
+class _HTTPClient:
+    def __init__(self, timeout=45, follow_redirects=False):
+        self.timeout = timeout
+        self.opener = (
+            urllib.request.build_opener()
+            if follow_redirects
+            else urllib.request.build_opener(_NoRedirect())
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        pass
+
+    def _merge_params(self, url, params):
+        if not params:
+            return url
+        parts = urllib.parse.urlsplit(url)
+        query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        items = params.items() if isinstance(params, dict) else params
+        for k, v in items:
+            if v is not None:
+                query.append((k, v))
+        return urllib.parse.urlunsplit((
+            parts.scheme,
+            parts.netloc,
+            parts.path,
+            urllib.parse.urlencode(query, doseq=True),
+            parts.fragment,
+        ))
+
+    def request(self, method, url, params=None, headers=None, data=None, json_body=None):
+        req_url = self._merge_params(url, params)
+        req_headers = dict(headers or {})
+        header_keys = {k.lower() for k in req_headers}
+        body = None
+        if json_body is not None:
+            body = json.dumps(json_body).encode('utf-8')
+            if 'content-type' not in header_keys:
+                req_headers['Content-Type'] = 'application/json'
+        elif data is not None:
+            if isinstance(data, dict):
+                body = urllib.parse.urlencode(data, doseq=True).encode('utf-8')
+                if 'content-type' not in header_keys:
+                    req_headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            elif isinstance(data, str):
+                body = data.encode('utf-8')
+            else:
+                body = data
+        req = urllib.request.Request(req_url, data=body, headers=req_headers, method=method)
+        try:
+            with self.opener.open(req, timeout=self.timeout) as resp:
+                return _Response(resp.status, resp.headers, resp.read())
+        except urllib.error.HTTPError as exc:
+            try:
+                content = exc.read()
+            finally:
+                exc.close()
+            return _Response(exc.code, exc.headers, content)
+
+    def get(self, url, params=None, headers=None):
+        return self.request('GET', url, params=params, headers=headers)
+
+    def post(self, url, params=None, headers=None, data=None, json=None):
+        return self.request('POST', url, params=params, headers=headers, data=data, json_body=json)
 
 
 class NeedsConnection(Exception):
@@ -80,7 +172,7 @@ def _refresh_oauth2(token, cfg, path, doc):
         data['client_id'] = client_id
     if client_secret:
         data['client_secret'] = client_secret
-    with httpx.Client(timeout=30, follow_redirects=False) as client:
+    with _HTTPClient(timeout=30, follow_redirects=False) as client:
         response = client.post(refresh_url, data=data)
     if response.status_code in (400, 401, 403):
         raise NeedsConnection('Authorization expired; reconnect this source')
@@ -181,7 +273,7 @@ class ReadClient:
         self.provider = provider
         self.base = base
         self.auth_config = _provider_auth_config(provider, auth)
-        self.client = httpx.Client(timeout=45, follow_redirects=False)
+        self.client = _HTTPClient(timeout=45, follow_redirects=False)
         self.token, self.headers = _resolve_auth(provider, self.auth_config)
 
     def __enter__(self):

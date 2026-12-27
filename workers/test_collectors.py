@@ -168,6 +168,88 @@ class UniversalCollectorEngineTests(unittest.TestCase):
         self.assertEqual(out['checkpoint']['h1'], {'X-Custom-Token': 'secret-123'})
         self.assertEqual(out['checkpoint']['h2'], {'X-Env-Key': 'env-456'})
 
+    def test_stdlib_read_client_get_post_errors_and_no_redirects(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get('Authorization') != 'Bearer tok-1':
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                if self.path == '/items?page=1':
+                    body = json.dumps({'items': [1, 2]}).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == '/missing':
+                    self.send_response(404)
+                    self.end_headers()
+                elif self.path == '/redirect':
+                    self.send_response(302)
+                    self.send_header('Location', '/items?page=1')
+                    self.end_headers()
+                elif self.path == '/limited':
+                    self.send_response(429)
+                    self.send_header('Retry-After', '20')
+                    self.end_headers()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', '0'))
+                payload = json.loads(self.rfile.read(length).decode())
+                body = json.dumps({'echo': payload}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = HTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        base = f'http://127.0.0.1:{srv.server_port}'
+
+        (self.collectors / 'http_check.py').write_text(
+            "from sync_http import ReadClient, RetryLater\n"
+            "def collect(config, state, request):\n"
+            "    base = config['config']['base']\n"
+            "    with ReadClient('demo', base) as c:\n"
+            "        state['get'] = c.get('/items', params={'page': '1', 'skip': None})\n"
+            "        state['missing'] = c.get('/missing', allow_not_found=True)\n"
+            "        state['post'] = c.post('/echo', json={'ok': True})\n"
+            "        try:\n"
+            "            c.get('/redirect')\n"
+            "        except RuntimeError as e:\n"
+            "            state['redirect_err'] = str(e)\n"
+            "        try:\n"
+            "            c.get('/limited')\n"
+            "        except RetryLater as e:\n"
+            "            state['retry_after'] = e.seconds\n"
+            "    return {'records': 1, 'changed': 0}\n"
+        )
+        self.env['DEMO_TOKEN'] = 'tok-1'
+        out = self.run_collector({
+            'id': 'http-check',
+            'name': 'HTTP Check',
+            'script': 'http_check.py',
+            'config': {'base': base},
+        })
+        self.assertEqual(out['status'], 'ok')
+        self.assertEqual(out['checkpoint']['get'], {'items': [1, 2]})
+        self.assertIsNone(out['checkpoint']['missing'])
+        self.assertEqual(out['checkpoint']['post'], {'echo': {'ok': True}})
+        self.assertEqual(out['checkpoint']['redirect_err'], 'Provider HTTP 302')
+        self.assertEqual(out['checkpoint']['retry_after'], 20)
+
 
 if __name__ == '__main__':
     unittest.main()
