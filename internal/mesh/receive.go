@@ -135,5 +135,5 @@ func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, 
 		n.clock.Observe(op.HLC)
 		applied++
 	}
-	return applied, n.projectPending(ctx)
+	return applied, n.projectPending(ctx, fromPeerURL)
 }

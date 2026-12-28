@@ -125,7 +125,7 @@ func (n *Node) RebindIdentity(ctx context.Context) (Op, error) {
 	n.pubKey = newPub
 	n.privKey = newPriv
 	n.headPublicOpID = op.ID
-	n.broadcast(op)
+	n.notifySubscribers()
 	n.triggerPush()
 	return op, nil
 }

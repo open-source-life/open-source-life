@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -219,7 +221,14 @@ func main() {
 	})
 	app.Event.OnApplicationEvent(events.Common.SystemDidWake, func(_ *application.ApplicationEvent) {
 		if sb := statusBar.Load(); sb != nil {
-			sb.RefreshNow()
+			sb.SyncAndRefresh()
+		} else if serviceOrigin != "" {
+			go func() {
+				client := newTimerAPIClient(serviceOrigin, dataDir)
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = client.SyncMesh(ctx)
+			}()
 		}
 	})
 	app.Event.OnApplicationEvent(events.Mac.ApplicationWillTerminate, func(_ *application.ApplicationEvent) {

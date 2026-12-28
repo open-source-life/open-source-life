@@ -15,9 +15,13 @@ import (
 const macWidgetBundleID = "com.open-source-life.desktop.widgets"
 
 var (
-	reloadMu   sync.Mutex
-	lastReload time.Time
+	reloadMu      sync.Mutex
+	lastReload    time.Time
+	reloadPending bool
+	reloadDataDir string
 )
+
+const macWidgetReloadCooldown = 250 * time.Millisecond
 
 func macWidgetContainerDir(dataDir string) string {
 	if override := strings.TrimSpace(os.Getenv("OSL_WIDGET_CONTAINER_DIR")); override != "" {
@@ -51,16 +55,33 @@ func syncPlatformWidgetSnapshot(dataDir string, snap WidgetSnapshot, reload bool
 }
 
 func triggerMacWidgetReload(dataDir string) {
-	// Skip spawning helper processes when running under custom test container override
-	// unless a desktop app path is explicitly recorded in dataDir.
+	// Coalesce bursts without dropping a trailing reload so rapid timer transitions
+	// (e.g. a live tick followed immediately by a stop) always reach WidgetKit.
 	reloadMu.Lock()
-	if time.Since(lastReload) < 250*time.Millisecond {
+	elapsed := time.Since(lastReload)
+	if elapsed < macWidgetReloadCooldown {
+		reloadDataDir = dataDir
+		if !reloadPending {
+			reloadPending = true
+			delay := macWidgetReloadCooldown - elapsed
+			time.AfterFunc(delay, func() {
+				reloadMu.Lock()
+				dir := reloadDataDir
+				reloadPending = false
+				lastReload = time.Now()
+				reloadMu.Unlock()
+				runMacWidgetReloadHelper(dir)
+			})
+		}
 		reloadMu.Unlock()
 		return
 	}
 	lastReload = time.Now()
 	reloadMu.Unlock()
+	runMacWidgetReloadHelper(dataDir)
+}
 
+func runMacWidgetReloadHelper(dataDir string) {
 	helper := findMacWidgetReloadHelper(dataDir)
 	if helper == "" {
 		return

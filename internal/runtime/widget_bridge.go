@@ -353,6 +353,7 @@ func startWidgetSync(ctx context.Context, cfg Config, a *app.App, archive *inges
 				return
 			case <-updates:
 				changed := false
+				immediate := false
 				for {
 					page, err := a.Events(ctx, cursor, 100)
 					if err != nil {
@@ -364,13 +365,28 @@ func startWidgetSync(ctx context.Context, cfg Config, a *app.App, archive *inges
 						}
 						if isWidgetRelevantEvent(ev) {
 							changed = true
+							if ev.StreamID == "time_entries" {
+								immediate = true
+							}
 						}
 					}
 					if page.NextCursor == nil || len(page.Items) == 0 {
 						break
 					}
 				}
-				if changed {
+				if immediate {
+					if debounce != nil {
+						if !debounce.Stop() {
+							select {
+							case <-debounce.C:
+							default:
+							}
+						}
+						debounce = nil
+						debounceCh = nil
+					}
+					syncLiveTicker(publish(true))
+				} else if changed {
 					if debounce == nil {
 						debounce = time.NewTimer(time.Second)
 						debounceCh = debounce.C

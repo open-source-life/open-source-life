@@ -108,6 +108,19 @@ func (s *statusBarController) RefreshNow() {
 	}
 }
 
+func (s *statusBarController) SyncAndRefresh() {
+	if s == nil {
+		return
+	}
+	s.RefreshNow()
+	go func() {
+		reqCtx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+		defer cancel()
+		_ = s.client.SyncMesh(reqCtx)
+		s.RefreshNow()
+	}()
+}
+
 func (s *statusBarController) signalCadence() {
 	select {
 	case s.cadenceCh <- struct{}{}:

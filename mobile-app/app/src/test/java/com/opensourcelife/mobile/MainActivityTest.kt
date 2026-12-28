@@ -236,6 +236,40 @@ class MainActivityTest {
         assertEquals(AudioManager.MODE_IN_CALL, audio.mode)
     }
 
+    @Test fun vaultPickerRequestsAllFilesAccessFirstAndOpensTreePickerWhenGranted() {
+        val pkg = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
+        val requested = pkg.requestedPermissions?.toSet().orEmpty()
+        assertTrue(Manifest.permission.MANAGE_EXTERNAL_STORAGE in requested)
+
+        page.webViewClient.onPageCommitVisible(page, "https://open-source-life.com/")
+        val bridge = shadowOf(page).getJavascriptInterface("AndroidBridge") as MainActivity.AndroidWebBridge
+
+        try {
+            AndroidVaultStorage.allFilesAccessOverride = false
+            val stateBefore = JSONObject(bridge.getPlatformState())
+            assertFalse(stateBefore.getBoolean("storageAccess"))
+            assertTrue(stateBefore.getString("storageRoot").startsWith("/"))
+
+            bridge.pickVaultDirectory("/storage/emulated/0/Documents/Obsidian")
+            shadowOf(Looper.getMainLooper()).idle()
+            val settingsIntent = shadowOf(app).nextStartedActivity
+            assertNotNull(settingsIntent)
+            assertEquals(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, settingsIntent.action)
+            assertEquals(Uri.fromParts("package", app.packageName, null), settingsIntent.data)
+
+            // Returning after granting All files access automatically launches the system folder picker.
+            AndroidVaultStorage.allFilesAccessOverride = true
+            controller.pause().resume()
+            shadowOf(Looper.getMainLooper()).idle()
+            val pickerIntent = shadowOf(app).nextStartedActivity
+            assertNotNull(pickerIntent)
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, pickerIntent.action)
+            assertTrue(JSONObject(bridge.getPlatformState()).getBoolean("storageAccess"))
+        } finally {
+            AndroidVaultStorage.allFilesAccessOverride = null
+        }
+    }
+
     private fun request(main: Boolean, url: String = "https://open-source-life.com/") = object : WebResourceRequest {
         override fun isForMainFrame() = main
         override fun getUrl(): Uri = Uri.parse(url)

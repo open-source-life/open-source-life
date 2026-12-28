@@ -223,3 +223,20 @@ export function toLocalDateTimeInput(iso?: string): string {
 	const pad = (n: number) => String(n).padStart(2, '0');
 	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+
+/** Single Obsidian vault folder for all fast-created notes, recordings, and quick uploads. */
+export const WIKI_INBOX_DIR = 'Inbox';
+
+/** Canonical Obsidian vault folder for binary attachments pasted/dropped into Markdown editors. */
+export const WIKI_ATTACHMENTS_DIR = 'Attachments';
+
+/**
+ * Formats a local timestamp as a universal, cross-platform & Obsidian-safe filename stem:
+ * `YYYY-MM-DD-HH-mm-ss` (e.g. `2026-12-28-23-35-27`).
+ */
+export function formatWikiTimestamp(date: Date | number | string = new Date()): string {
+	const d = date instanceof Date ? date : new Date(date);
+	const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${valid.getFullYear()}-${pad(valid.getMonth() + 1)}-${pad(valid.getDate())}-${pad(valid.getHours())}-${pad(valid.getMinutes())}-${pad(valid.getSeconds())}`;
+}

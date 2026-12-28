@@ -1838,15 +1838,18 @@ export class TimelineController {
 	) {
 		const originMs = this.canvas.startMs;
 		const zoom = this.canvas.zoom;
-		const hasRunningTimer =
-			stream.id === 'time_entries' &&
-			records.some(
-				(r) =>
-					!r.end_time &&
-					(r.payload.status === 'running' ||
-						(r.payload.fields && !(r.payload.fields as Record<string, unknown>).end_time))
+		const hasRunningInterval = records.some((r) => {
+			const fields =
+				r.payload.fields && typeof r.payload.fields === 'object' && !Array.isArray(r.payload.fields)
+					? (r.payload.fields as Record<string, unknown>)
+					: undefined;
+			const rawEnd = r.end_time || (typeof fields?.end_time === 'string' ? fields.end_time : '');
+			return (
+				!rawEnd &&
+				(r.payload.status === 'running' || (stream.id === 'time_entries' && Boolean(fields && !fields.end_time)))
 			);
-		const liveNowMs = hasRunningTimer ? (input.nowMs ?? Date.now()) : undefined;
+		});
+		const liveNowMs = hasRunningInterval ? (input.nowMs ?? Date.now()) : undefined;
 		let cache = this.columnCache.get(stream.id);
 		if (!cache || cache.records !== records || cache.buckets !== buckets || cache.stream !== stream ||
 			cache.width !== width || cache.start !== originMs || cache.zoom !== zoom || cache.liveNowMs !== liveNowMs) {
@@ -1935,7 +1938,7 @@ export class TimelineController {
 				if (node !== replacement) node.replaceWith(replacement);
 				node = replacement;
 			} else if (node && old !== card && !card.allDayGroup &&
-				((old?.density === 'mark') !== (card.density === 'mark') ||
+				(this.cardViewMode(old?.density) !== this.cardViewMode(card.density) ||
 				 JSON.stringify(old?.presentation) !== JSON.stringify(card.presentation))) {
 				node.replaceChildren();
 				this.populateTextCard(node, card);
@@ -1963,12 +1966,18 @@ export class TimelineController {
 		el.classList.toggle('is-deleted', !card.allDayGroup && Boolean(card.record.deleted));
 		if (card.sourceColor) el.style.setProperty('--stream-color', card.sourceColor);
 		else el.style.removeProperty('--stream-color');
+		const effWidth = Math.max(24, (colWidth * card.widthPct) / 100 - 8);
 		if (card.allDayGroup) {
 			this.updateAllDayGroupNode(el, card, previous, colWidth);
 			return;
 		}
 
-		const effWidth = Math.max(24, (colWidth * card.widthPct) / 100 - 8);
+		const isPlainCard = !card.mediaKind && !el.dataset.mapKey;
+		el.classList.toggle('is-interval', isPlainCard && card.isInterval);
+		el.classList.toggle('is-tight', isPlainCard && card.height < 22);
+		el.classList.toggle('is-tall', isPlainCard && card.height >= 52);
+		el.classList.toggle('is-narrow', isPlainCard && effWidth < 110);
+
 		if (card.mediaKind) {
 			this.mediaView.updateSize(el.dataset.mediaKey || card.record.id, effWidth, card.height);
 		} else if (el.dataset.mapKey) {
@@ -2039,9 +2048,15 @@ export class TimelineController {
 		return btn;
 	}
 
+	private cardViewMode(density?: PositionedCard['density']): 'columns' | 'mark' | 'sliver' {
+		if (density === 'sliver') return 'sliver';
+		if (density === 'mark') return 'mark';
+		return 'columns';
+	}
+
 	private populateTextCard(button: HTMLElement, card: PositionedCard) {
 		button.setAttribute('aria-label', [card.sourceLabel, card.title, card.subtitle].filter(Boolean).join(' · '));
-		populateRecordCard(button, card.presentation, card.density === 'mark' ? 'mark' : 'columns');
+		populateRecordCard(button, card.presentation, this.cardViewMode(card.density));
 	}
 
 	private updateAllDayGroupNode(el: HTMLElement, card: PositionedCard, previous: PositionedCard | undefined, width: number) {
@@ -2278,13 +2293,29 @@ export class TimelineController {
 	private moveTooltip(e: MouseEvent) {
 		if (this.tooltip.hidden) return;
 		const pad = 12;
-		const tipW = this.tooltip.offsetWidth || 240;
+		const margin = 8;
+		const hostRect = this.root.getBoundingClientRect();
+		const hostW = hostRect.width || this.root.clientWidth || window.innerWidth;
+		const hostH = hostRect.height || this.root.clientHeight || window.innerHeight;
+		const localX = e.clientX - hostRect.left;
+		const localY = e.clientY - hostRect.top;
+		const maxW = Math.min(280, Math.max(160, hostW - margin * 2));
+		const tipW = Math.min(this.tooltip.offsetWidth || 240, maxW);
 		const tipH = this.tooltip.offsetHeight || 72;
-		const maxW = Math.min(280, Math.max(160, window.innerWidth - 16));
-		const clampedW = Math.min(tipW, maxW);
-		const x = Math.min(window.innerWidth - clampedW - 8, e.clientX + pad);
-		const y = Math.min(window.innerHeight - tipH - 8, e.clientY + pad);
-		this.tooltip.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
+
+		let x = localX + pad;
+		if (x + tipW > hostW - margin) {
+			x = localX - pad - tipW;
+		}
+		x = Math.max(margin, Math.min(hostW - tipW - margin, x));
+
+		let y = localY + pad;
+		if (y + tipH > hostH - margin) {
+			y = localY - pad - tipH;
+		}
+		y = Math.max(margin, Math.min(hostH - tipH - margin, y));
+
+		this.tooltip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
 	}
 
 	private hideTooltip() {

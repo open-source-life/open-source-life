@@ -36,8 +36,13 @@
 		return appStore.timelineView.records.filter((r) => {
 			const s = r.event_time ? Date.parse(r.event_time) : NaN;
 			if (!Number.isFinite(s)) return false;
-			const isRunningTimer = r.stream_id === 'time_entries' && !r.end_time;
-			const e = r.end_time ? Date.parse(r.end_time) : isRunningTimer ? Math.max(s, now) : s;
+			const fields =
+				r.payload.fields && typeof r.payload.fields === 'object' && !Array.isArray(r.payload.fields)
+					? (r.payload.fields as Record<string, unknown>)
+					: undefined;
+			const rawEnd = r.end_time || (typeof fields?.end_time === 'string' ? fields.end_time : '');
+			const isRunning = !rawEnd && (r.payload.status === 'running' || r.stream_id === 'time_entries');
+			const e = rawEnd ? Date.parse(rawEnd) : isRunning ? Math.max(s, now) : s;
 			const endTime = Number.isFinite(e) && e >= s ? e : s;
 			return s < endMs && endTime >= startMs;
 		});

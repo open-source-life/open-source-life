@@ -34,6 +34,7 @@ import {
 } from '../drop/ingest';
 import { hasCapability, isAuthoredStream } from '../registry/stream';
 import { QuickRecorder, type Recording, type RecordingMode } from '../recording/recorder.svelte';
+import { formatWikiTimestamp, WIKI_ATTACHMENTS_DIR, WIKI_INBOX_DIR } from '../wiki/tree';
 import { TimeTrackerStore } from './time-tracker.svelte';
 import {
 	clampZoom,
@@ -575,10 +576,13 @@ export class AppStore {
 
 	private connectEvents() {
 		this.connection.open(this.api, this.bootstrap?.event_cursor, {
-			reconnect: () => this.timeTracker.handleReconnect(),
+			reconnect: () => {
+				this.timeTracker.handleReconnect();
+				this.scheduleInvalidation('item.update', undefined, 'time_entries');
+			},
 			invalidate: (ev) => {
 				this.timeTracker.handleSSEInvalidation(ev);
-				this.scheduleInvalidation(ev.kind, ev.item_id);
+				this.scheduleInvalidation(ev.kind, ev.item_id, ev.stream_id);
 				void this.checkDraftUpdate(ev);
 			},
 			reset: () => {
@@ -613,7 +617,7 @@ export class AppStore {
 		}
 	}
 
-	private scheduleInvalidation(kind?: string, itemId?: string) {
+	private scheduleInvalidation(kind?: string, itemId?: string, streamId?: string) {
 		this.registryInvalidated ||= kind === 'definition.update';
 		// Autosaves and most preferences affect sync status, not visible records.
 		// Journal site preferences (e.g. contact email) refresh the journal view.
@@ -626,12 +630,18 @@ export class AppStore {
 				this.pendingInvalidation = kind === 'source.changed' ? 'archive' : 'all';
 			}
 		}
-		this.queueRefresh();
+		this.queueRefresh(streamId === 'time_entries');
 	}
 
-	private queueRefresh() {
-		if (this.invalidationTimer || (typeof document !== 'undefined' && document.hidden)) return;
+	private queueRefresh(immediate = false) {
+		if (typeof document !== 'undefined' && document.hidden) return;
+		if (immediate && this.invalidationTimer) {
+			clearTimeout(this.invalidationTimer);
+			this.invalidationTimer = null;
+		}
+		if (this.invalidationTimer) return;
 		// Collector bursts share one refresh, without starving updates during a continuous feed.
+		// Stopwatch transitions flush immediately so live metrics and timelines update in real time.
 		this.invalidationTimer = setTimeout(async () => {
 			this.invalidationTimer = null;
 			if (typeof document !== 'undefined' && document.hidden) return;
@@ -647,7 +657,7 @@ export class AppStore {
 			if (this.preferences.view !== 'main') void this.loadTimelineRange(this.windowStartMs, this.windowEndMs, true);
 			if (changes === 'all') this.refreshSignal += 1;
 			else this.archiveUpdates += 1;
-		}, 500);
+		}, immediate ? 0 : 500);
 	}
 
 	async signOut() {
@@ -1536,7 +1546,7 @@ export class AppStore {
 
 	private async saveRecording(recording: Recording, progress: (fraction: number) => void) {
 		if (!this.canRecord) throw new Error('Sign in as the owner to save your recording.');
-		const relPath = `media/${this.sanitizeWikiFilename(recording.file.name, `${recording.id}.webm`)}`;
+		const relPath = `${WIKI_INBOX_DIR}/${this.sanitizeWikiFilename(recording.file.name, `${formatWikiTimestamp(recording.startedAt)}.webm`)}`;
 		await this.recorder.backupPending();
 		const res = await this.api.putWikiFile(
 			relPath,
@@ -1548,12 +1558,12 @@ export class AppStore {
 		);
 		progress(1);
 		this.bumpRecordRefresh();
-		this.notify(`Saved to Wiki (${res.file.name})`, 'success');
+		this.notify(`Saved ${res.file.path} to Wiki`, 'success');
 	}
 
 	/**
 	 * Uploads one or more files directly into the Wiki directory
-	 * (Markdown/text at the target folder or root; media/binary under `media/` when no folder is given).
+	 * (defaults to `Inbox/` so fast-created notes and media stay organized in one folder).
 	 */
 	async uploadFilesToWiki(
 		files: FileList | File[],
@@ -1565,15 +1575,14 @@ export class AppStore {
 		}
 		const paths: string[] = [];
 		const failures: string[] = [];
-		const cleanFolder = folder.replace(/^\/+|\/+$/g, '');
+		const cleanFolder = folder.replace(/^\/+|\/+$/g, '') || WIKI_INBOX_DIR;
 		for (const file of list) {
-			const safeName = this.sanitizeWikiFilename(file.name, 'file');
-			const ext = safeName.split('.').at(-1)?.toLowerCase() ?? '';
-			const isTextLike = ['md', 'markdown', 'mdx', 'txt'].includes(ext) || file.type.startsWith('text/');
-			const prefix = cleanFolder || (isTextLike ? '' : 'media');
-			const relPath = prefix ? `${prefix}/${safeName}` : safeName;
+			const safeName = this.sanitizeWikiFilename(file.name, formatWikiTimestamp());
+			const relPath = `${cleanFolder}/${safeName}`;
 			try {
-				const res = await this.api.putWikiFile(relPath, file, file.type || undefined);
+				const res = await this.api.putWikiFile(relPath, file, file.type || undefined, {
+					unique: true
+				});
 				paths.push(res.file.path);
 			} catch (err) {
 				failures.push(`${file.name}: ${this.describeError(err)}`);
@@ -1597,7 +1606,7 @@ export class AppStore {
 
 	/**
 	 * Universal drop/paste ingestion into any Markdown editor:
-	 * saves binary files directly into Wiki (`media/...`) and formats clean Markdown snippets.
+	 * saves binary files directly into Wiki (`Attachments/...`) and formats clean Markdown snippets.
 	 */
 	async ingestDropToMarkdown(
 		payload: DropPayload,
@@ -1628,12 +1637,13 @@ export class AppStore {
 						label: `Uploading ${entry.name}…`,
 						fraction: stepBase
 					});
-					const safeName = this.sanitizeWikiFilename(entry.name, 'file');
+					const safeName = this.sanitizeWikiFilename(entry.name, formatWikiTimestamp());
 					const res = await this.api.putWikiFile(
-						`media/${safeName}`,
+						`${WIKI_ATTACHMENTS_DIR}/${safeName}`,
 						entry.file,
 						entry.file.type || entry.mime || undefined,
 						{
+							unique: true,
 							onProgress: (loaded, fileTotal) => {
 								const ratio = fileTotal > 0 ? loaded / fileTotal : 1;
 								options.onProgress?.({

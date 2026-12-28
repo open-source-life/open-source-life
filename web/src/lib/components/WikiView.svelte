@@ -7,7 +7,9 @@
 		displayWikiName,
 		fileExtensionBadge,
 		formatBytes,
+		formatWikiTimestamp,
 		resolveWikiTarget,
+		WIKI_INBOX_DIR,
 		type WikiTreeNode
 	} from '../wiki/tree';
 	import {
@@ -56,6 +58,7 @@
 
 	// Minimal inline create / edit / delete state
 	let editorMode = $state<'create' | 'edit' | null>(null);
+	let createTimestamp = $state('');
 	let draftTitle = $state('');
 	let draftBody = $state('');
 	let initialDraftTitle = $state('');
@@ -482,7 +485,7 @@
 			.map((seg) => seg.replace(/^\.+/, '').replace(/[\x00-\x1f<>:"|?*]/g, '-').trim())
 			.filter(Boolean)
 			.join('/');
-		const base = cleaned || 'Untitled';
+		const base = cleaned || formatWikiTimestamp();
 		const withExt = /\.[a-z0-9]{1,8}$/i.test(base) ? base : `${base}.md`;
 		return folder ? `${folder}/${withExt}` : withExt;
 	}
@@ -503,13 +506,18 @@
 		return `${dir ? `${dir}/` : ''}${stem} ${Date.now()}${ext}`;
 	}
 
-	let defaultCreateTitle = $derived(uniqueNotePath('Untitled.md', entries).replace(/\.md$/i, ''));
+	let defaultCreateTitle = $derived.by(() => {
+		const base = createTimestamp || formatWikiTimestamp();
+		const full = uniqueNotePath(`${WIKI_INBOX_DIR}/${base}.md`, entries);
+		return full.slice(WIKI_INBOX_DIR.length + 1).replace(/\.md$/i, '');
+	});
 
 	function doStartCreateNote() {
 		if (!canEditFiles) return;
 		snapshotAt = '';
 		confirmDelete = false;
 		saveError = '';
+		createTimestamp = formatWikiTimestamp();
 		draftTitle = '';
 		draftBody = '';
 		initialDraftTitle = '';
@@ -579,7 +587,10 @@
 		saveError = '';
 		try {
 			if (editorMode === 'create') {
-				const rawTarget = sanitizeNotePath(draftTitle.trim() || defaultCreateTitle);
+				const rawInput = draftTitle.trim();
+				const hasExplicitFolder = rawInput.includes('/') || rawInput.includes('\\');
+				const targetFolder = hasExplicitFolder ? '' : WIKI_INBOX_DIR;
+				const rawTarget = sanitizeNotePath(rawInput || defaultCreateTitle, targetFolder);
 				const targetPath = uniqueNotePath(rawTarget, entries);
 				const res = await appStore.api.putWikiFile(targetPath, draftBody, 'text/markdown; charset=utf-8', {
 					unique: true
@@ -914,7 +925,17 @@
 						>
 							<Icon name="arrow-left" size={16} />
 						</button>
-						<span class="wiki-crumb-name">{editorMode === 'create' ? 'New note' : selectedTitle}</span>
+						{#if editorMode === 'create'}
+							<div class="wiki-crumb">
+								{#if !draftTitle.includes('/') && !draftTitle.includes('\\')}
+									<span class="wiki-crumb-dir">{WIKI_INBOX_DIR}</span>
+									<span class="wiki-crumb-sep" aria-hidden="true">/</span>
+								{/if}
+								<span class="wiki-crumb-name">New note</span>
+							</div>
+						{:else}
+							<span class="wiki-crumb-name">{selectedTitle}</span>
+						{/if}
 					</div>
 					<div class="wiki-head-actions">
 						<button type="button" class="btn btn-sm" disabled={saving} onclick={cancelEdit}>

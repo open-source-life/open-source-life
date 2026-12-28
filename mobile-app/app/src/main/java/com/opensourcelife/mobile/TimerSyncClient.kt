@@ -167,19 +167,29 @@ class TimerSyncClient(
             if (status !in 200..299) throw ServerException(status)
 
             BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use { reader ->
+                var eventName = ""
                 var eventData = StringBuilder()
                 while (shouldContinue()) {
                     val line = reader.readLine() ?: break
                     when {
+                        line.startsWith("event:") -> eventName = line.substring(6).trim()
                         line.startsWith("id:") -> lastEventId = line.substring(3).trim()
                         line.startsWith("data:") -> {
                             if (eventData.isNotEmpty()) eventData.append('\n')
                             eventData.append(line.substring(5).trim())
                         }
                         line.isEmpty() -> {
-                            if (eventData.isNotEmpty()) {
-                                val raw = eventData.toString()
-                                eventData = StringBuilder()
+                            val name = eventName
+                            val raw = eventData.toString()
+                            eventName = ""
+                            eventData = StringBuilder()
+                            if (name == "reset") {
+                                lastEventId = ""
+                                onEvent(WatchEventKind.TIME_ENTRIES)
+                                onEvent(WatchEventKind.HYPOTHESES)
+                                break
+                            }
+                            if (raw.isNotEmpty() && (name.isEmpty() || name == "invalidate")) {
                                 if (isTimeEvent(raw)) onEvent(WatchEventKind.TIME_ENTRIES)
                                 else if (isHypothesisEvent(raw)) onEvent(WatchEventKind.HYPOTHESES)
                             }

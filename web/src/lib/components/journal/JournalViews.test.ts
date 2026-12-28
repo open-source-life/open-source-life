@@ -632,6 +632,16 @@ describe('Open Source Life Journal Views', () => {
 		customBtn.click();
 		flushSync();
 
+		// Unsaved custom formula metrics immediately appear as selectable chips in Highlighted data and All data.
+		const hlChips = [...document.querySelectorAll('[role="group"][aria-label="Highlighted data metrics"] .filter-chip')].map(
+			(b) => b.textContent?.trim() ?? ''
+		);
+		const allChips = [...document.querySelectorAll('[role="group"][aria-label="All data metrics"] .filter-chip')].map(
+			(b) => b.textContent?.trim() ?? ''
+		);
+		expect(hlChips.some((t) => t.includes('Metric 1'))).toBe(true);
+		expect(allChips.some((t) => t.includes('Metric 1'))).toBe(true);
+
 		// Switch the new custom metric to Weekly scope and set a formula + weekly target
 		const scopeGroup = document.querySelector('[role="group"][aria-label="Metric 1 scope"]')!;
 		const weeklyBtn = [...scopeGroup.querySelectorAll<HTMLButtonElement>('button')].find(

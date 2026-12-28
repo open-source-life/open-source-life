@@ -123,6 +123,32 @@ describe('NodesSettingsView', () => {
 		expect(document.body.textContent).not.toContain('osl_mesh_secret_test_key');
 	});
 
+	it('shows minimal MCP URL and copyable setup prompt in Settings', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true
+		});
+
+		component = mount(NodesSettingsView, { target: document.body });
+		await settle();
+
+		const promptEl = document.querySelector<HTMLElement>('.mcp-prompt');
+		expect(promptEl?.textContent).toBe(
+			'Call get_setup_guide from Open Source Life (https://life.example.com/mcp) and follow its instructions to set up.'
+		);
+
+		const copyBtn = promptEl?.parentElement?.querySelector<HTMLButtonElement>('button')!;
+		expect(copyBtn).toBeTruthy();
+		copyBtn.click();
+		await settle();
+
+		expect(writeText).toHaveBeenCalledWith(
+			'Call get_setup_guide from Open Source Life (https://life.example.com/mcp) and follow its instructions to set up.'
+		);
+		expect(appStore.notify).toHaveBeenCalledWith('Setup prompt copied', 'success');
+	});
+
 	it('normalizes bare peer domains and supports optional cluster key join', async () => {
 		component = mount(NodesSettingsView, { target: document.body });
 		await settle();
@@ -226,5 +252,87 @@ describe('NodesSettingsView', () => {
 		flushSync();
 		expect(embed.querySelectorAll('pre')).toHaveLength(1);
 		expect(embed.querySelector('pre')?.textContent).toContain('<iframe');
+	});
+
+	it('shows Android folder picker and file access controls for local Android nodes and saves picked vault path', async () => {
+		const win = window as unknown as {
+			AndroidBridge?: Record<string, unknown>;
+			__oslPlatformState?: unknown;
+			__oslPlatformStateChanged?: (raw: unknown) => void;
+			__oslVaultDirectoryPicked?: (raw: unknown) => void;
+		};
+
+		let androidState = {
+			platform: 'android',
+			timerNotification: false,
+			liveNotificationsSupported: false,
+			liveNotifications: false,
+			localNode: true,
+			storageAccess: false,
+			storageRoot: '/storage/emulated/0'
+		};
+
+		const openStorageAccessSettings = vi.fn();
+		const pickVaultDirectory = vi.fn();
+		win.AndroidBridge = {
+			getPlatformState: vi.fn(() => JSON.stringify(androidState)),
+			openStorageAccessSettings,
+			pickVaultDirectory
+		};
+		vi.spyOn(appStore.api, 'getWikiConfig').mockResolvedValue({
+			directory: '/data/user/0/com.opensourcelife.mobile/files/node/wiki'
+		});
+		const setWikiSpy = vi.spyOn(appStore.api, 'setWikiConfig').mockImplementation(async (directory) => ({
+			directory
+		}));
+
+		try {
+			component = mount(NodesSettingsView, { target: document.body });
+			await settle();
+
+			const vaultInput = document.querySelector<HTMLInputElement>('#settings-vault-input')!;
+			expect(vaultInput.placeholder).toBe('/storage/emulated/0/Documents/ObsidianVault');
+
+			const allowBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+				b.textContent?.includes('Allow file access')
+			)!;
+			expect(allowBtn).toBeTruthy();
+			allowBtn.click();
+			expect(openStorageAccessSettings).toHaveBeenCalledTimes(1);
+
+			// Grant file access via live platform state push.
+			androidState = { ...androidState, storageAccess: true };
+			win.__oslPlatformStateChanged?.(androidState);
+			flushSync();
+			expect(document.body.textContent).not.toContain('Allow file access');
+			expect(document.body.textContent).toContain('Currently stored inside the app');
+
+			const chooseBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+				b.textContent?.includes('Choose folder')
+			)!;
+			expect(chooseBtn).toBeTruthy();
+			chooseBtn.click();
+			flushSync();
+			// App-internal path should not be passed as initial picker URI.
+			expect(pickVaultDirectory).toHaveBeenCalledWith('');
+
+			// Simulate native Android folder picker selecting a shared storage vault.
+			win.__oslVaultDirectoryPicked?.({
+				status: 'selected',
+				path: '/storage/emulated/0/Documents/MyVault'
+			});
+
+			await vi.waitFor(() => {
+				expect(setWikiSpy).toHaveBeenCalledWith('/storage/emulated/0/Documents/MyVault');
+			});
+			await settle();
+			expect(vaultInput.value).toBe('/storage/emulated/0/Documents/MyVault');
+			expect(appStore.notify).toHaveBeenCalledWith('Vault updated', 'success');
+		} finally {
+			delete win.AndroidBridge;
+			delete win.__oslPlatformState;
+			delete win.__oslPlatformStateChanged;
+			delete win.__oslVaultDirectoryPicked;
+		}
 	});
 });

@@ -121,15 +121,20 @@ type Node struct {
 	mu               sync.RWMutex
 	clusterKey       string
 	peerPublic       map[string]bool
-	subscribers      map[chan Op]struct{}
+	subscribers      map[chan struct{}]struct{}
 	peerCancel       map[string]context.CancelFunc
 	peerSyncMu       map[string]*sync.Mutex
 	runCtx           context.Context
 	pushWake         chan struct{}
-	treeCacheValid   bool
-	treeCacheHeadSeq int64
-	treeCacheRoot    string
-	treeCacheSize    int64
+	treeCacheValid    bool
+	treeCacheHeadSeq  int64
+	treeCacheRoot     string
+	treeCacheSize     int64
+	ssePingInterval   time.Duration
+	streamIdleTimeout time.Duration
+	pushRetryInitial  time.Duration
+	pushRetryMax      time.Duration
+	streamReconnect   time.Duration
 }
 
 func loadOrCreateIdentityKey(path string) (ed25519.PublicKey, ed25519.PrivateKey, error) {
@@ -230,10 +235,15 @@ func New(cfg Config) (*Node, error) {
 		privKey:       priv,
 		clusterKey:    key,
 		peerPublic:    map[string]bool{},
-		subscribers:   map[chan Op]struct{}{},
-		peerCancel:    map[string]context.CancelFunc{},
-		peerSyncMu:    map[string]*sync.Mutex{},
-		pushWake:      make(chan struct{}, 1),
+		subscribers:   map[chan struct{}]struct{}{},
+		peerCancel:        map[string]context.CancelFunc{},
+		peerSyncMu:        map[string]*sync.Mutex{},
+		pushWake:          make(chan struct{}, 1),
+		ssePingInterval:   15 * time.Second,
+		streamIdleTimeout: 45 * time.Second,
+		pushRetryInitial:  1 * time.Second,
+		pushRetryMax:      15 * time.Second,
+		streamReconnect:   250 * time.Millisecond,
 	}
 	// Advance local HLC past any persisted op so restarts stay strictly monotonic.
 	var maxHLC string

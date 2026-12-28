@@ -139,39 +139,61 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		ch, unsub := n.subscribe()
 		defer unsub()
-		var backlog []Op
-		var err error
-		if publicOnly {
-			backlog, err = n.PublicOpsAfter(r.Context(), after, 500)
-		} else {
-			backlog, err = n.OpsAfter(r.Context(), after, 500)
+		// Emit an immediate SSE comment frame so reverse proxies (nginx, CDN, HTTP/2)
+		// flush response headers immediately even when there is no backlog.
+		if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+			return
 		}
-		if err == nil {
-			for _, op := range backlog {
-				raw, _ := json.Marshal(op)
-				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", op.Seq, eventName, raw)
-				if op.Seq > after {
-					after = op.Seq
+		flusher.Flush()
+
+		drain := func() error {
+			for {
+				var batch []Op
+				var err error
+				if publicOnly {
+					batch, err = n.PublicOpsAfter(r.Context(), after, 500)
+				} else {
+					batch, err = n.OpsAfter(r.Context(), after, 500)
+				}
+				if err != nil {
+					return err
+				}
+				if len(batch) == 0 {
+					return nil
+				}
+				for _, op := range batch {
+					raw, _ := json.Marshal(op)
+					if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", op.Seq, eventName, raw); err != nil {
+						return err
+					}
+					if op.Seq > after {
+						after = op.Seq
+					}
+				}
+				flusher.Flush()
+				if len(batch) < 500 {
+					return nil
 				}
 			}
 		}
-		flusher.Flush()
-		ping := time.NewTicker(20 * time.Second)
+
+		if err := drain(); err != nil {
+			return
+		}
+		ping := time.NewTicker(n.ssePingInterval)
 		defer ping.Stop()
 		for {
 			select {
 			case <-r.Context().Done():
 				return
-			case op := <-ch:
-				if (publicOnly && !IsPublicKind(op.Kind)) || op.Seq <= after {
-					continue
+			case <-ch:
+				if err := drain(); err != nil {
+					return
 				}
-				after = op.Seq
-				raw, _ := json.Marshal(op)
-				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", op.Seq, eventName, raw)
-				flusher.Flush()
 			case <-ping.C:
-				fmt.Fprint(w, ": ping\n\n")
+				if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+					return
+				}
 				flusher.Flush()
 			}
 		}
@@ -388,6 +410,9 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 	mux.HandleFunc("POST /api/v1/mesh/sync", func(w http.ResponseWriter, r *http.Request) {
 		if !requireOwner(w, r) {
 			return
+		}
+		if r.URL.Query().Get("reconnect") == "1" {
+			n.ReconnectPeers(r.Context())
 		}
 		err := n.SyncAll(r.Context())
 		st, _ := n.Status(r.Context(), false)

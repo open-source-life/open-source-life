@@ -835,37 +835,49 @@ func projectLiveWeek(
 		return saved, time.Time{}
 	}
 
-	selectedMetrics := make(map[string]bool, len(week.Metrics)+len(week.HighlightedMetrics)+len(week.AllDataMetrics))
-	formulaSources := map[string]string{} // sourceKey -> metricKey
-	for _, m := range week.Metrics {
-		if nonBlank(m.Key) {
-			selectedMetrics[m.Key] = true
-		}
-		if nonBlank(m.Formula) {
-			for _, src := range ExtractFormulaSources(m.Formula) {
-				if _, exists := formulaSources[src]; !exists {
-					formulaSources[src] = m.Key
-				}
-			}
+	// Determine which metric keys are allowed to project raw observation records
+	// (strictly matching Highlighted data ∪ All data; default falls back to week.Metrics).
+	resultKeys := make([]string, 0, len(week.Metrics))
+	metricByKey := make(map[string]*Metric, len(week.Metrics))
+	for mi := range week.Metrics {
+		m := &week.Metrics[mi]
+		if k := strings.TrimSpace(m.Key); k != "" {
+			resultKeys = append(resultKeys, k)
+			metricByKey[k] = m
 		}
 	}
-	for _, k := range week.HighlightedMetrics {
-		if nonBlank(k) {
-			selectedMetrics[k] = true
-		}
+	highlightKeys := week.HighlightedMetrics
+	if len(highlightKeys) == 0 {
+		highlightKeys = resultKeys
 	}
-	for _, k := range week.AllDataMetrics {
-		if nonBlank(k) {
-			selectedMetrics[k] = true
-		}
+	allDataKeys := week.AllDataMetrics
+	if len(allDataKeys) == 0 {
+		allDataKeys = append(slices.Clone(resultKeys), highlightKeys...)
 	}
+	observationOrder := make([]string, 0, len(highlightKeys)+len(allDataKeys))
+	observationMetrics := make(map[string]bool, len(highlightKeys)+len(allDataKeys))
+	addObsKey := func(raw string) {
+		k := strings.TrimSpace(raw)
+		if k == "" || observationMetrics[k] {
+			return
+		}
+		observationMetrics[k] = true
+		observationOrder = append(observationOrder, k)
+	}
+	for _, k := range highlightKeys {
+		addObsKey(k)
+	}
+	for _, k := range allDataKeys {
+		addObsKey(k)
+	}
+
 	filterSaved := func(coveredMetric, coveredName map[string]bool) []ObservationSource {
 		if saved == nil {
 			return nil
 		}
 		var out []ObservationSource
 		for _, src := range saved.Sources {
-			if src.Metric == "" || !selectedMetrics[src.Metric] {
+			if src.Metric == "" || !observationMetrics[src.Metric] {
 				continue
 			}
 			if coveredMetric[src.Metric] || coveredName[src.Name] {
@@ -876,45 +888,26 @@ func projectLiveWeek(
 		return out
 	}
 
-	// Bind non-formula live streams to week metrics first so formulas referencing metric("...") can read them.
-	streamToMetric := map[string]string{}
-	boundMetric := map[int]bool{}
-	bind := func(mi int, b *liveStreamBucket) {
-		m := &week.Metrics[mi]
-		streamToMetric[b.id] = m.Key
-		boundMetric[mi] = true
-		applyBucketToMetric(m, b, measures)
-	}
-
-	// Pass 1: explicit metric.Stream or metric.Key == streamID (for non-formula metrics).
+	// Bind non-formula live streams strictly by explicit metric.Stream or metric.Key == streamID.
+	// Never implicitly hijack an unbound duration metric to time_entries.
+	directMetricBucket := map[string]*liveStreamBucket{}
 	for mi := range week.Metrics {
 		m := &week.Metrics[mi]
 		if nonBlank(m.Formula) {
 			continue
 		}
-		target := m.Stream
+		target := strings.TrimSpace(m.Stream)
 		if target == "" {
-			target = m.Key
+			target = strings.TrimSpace(m.Key)
 		}
 		if b := buckets[target]; b != nil && len(b.records) > 0 {
-			bind(mi, b)
-		}
-	}
-	// Pass 2: convenience binding for the built-in time_entries stream to the first unbound duration metric.
-	if tb := buckets["time_entries"]; tb != nil && len(tb.records) > 0 && streamToMetric["time_entries"] == "" {
-		for mi := range week.Metrics {
-			if boundMetric[mi] || nonBlank(week.Metrics[mi].Formula) {
-				continue
-			}
-			def, _ := resolveMeasure(Data{Measures: measures}, week.Metrics[mi])
-			if def.Unit == "s" {
-				bind(mi, tb)
-				break
-			}
+			directMetricBucket[m.Key] = b
+			applyBucketToMetric(m, b, measures)
 		}
 	}
 
-	// Evaluate all formula metrics (even when buckets is empty, e.g. count("git") -> 0 on started days/weeks).
+	// Evaluate all formula metrics (even when buckets is empty, e.g. count("git") -> 0 on started days/weeks),
+	// capturing the exact filtered LiveRecords matched by each formula for scoped observation drilldown.
 	hasFormula := false
 	for _, m := range week.Metrics {
 		if nonBlank(m.Formula) {
@@ -922,6 +915,8 @@ func projectLiveWeek(
 			break
 		}
 	}
+	formulaMatched := map[string][]LiveRecord{}
+	formulaMetricKeys := map[string]bool{}
 	if hasFormula {
 		evalResults := EvaluateWeekMetrics(dataset, measures, week.Metrics)
 		for mi := range week.Metrics {
@@ -929,6 +924,8 @@ func projectLiveWeek(
 			if !nonBlank(m.Formula) || evalResults[mi].Error != "" {
 				continue
 			}
+			formulaMetricKeys[m.Key] = true
+			formulaMatched[m.Key] = evalResults[mi].MatchedRecords
 			if NormalizeScope(m.Scope) == "weekly" {
 				m.Value = evalResults[mi].Value
 				m.Values = nil
@@ -938,8 +935,16 @@ func projectLiveWeek(
 		}
 	}
 
+	coveredMetric := map[string]bool{}
+	coveredName := map[string]bool{}
+	for k := range formulaMetricKeys {
+		// Live formula metrics are always authoritative for their own observations;
+		// never fall back to stale saved records when a filtered formula matches zero items.
+		coveredMetric[k] = true
+	}
+
 	if len(buckets) == 0 {
-		filtered := filterSaved(map[string]bool{}, map[string]bool{})
+		filtered := filterSaved(coveredMetric, coveredName)
 		if len(filtered) == 0 {
 			week.Observations = ""
 			return nil, time.Time{}
@@ -948,12 +953,9 @@ func projectLiveWeek(
 		return &RecordsFile{Week: weekID, Sources: filtered}, time.Time{}
 	}
 
-	liveList := make([]*liveStreamBucket, 0, len(buckets))
-	for _, b := range buckets {
-		if len(b.records) == 0 {
-			continue
-		}
-		slices.SortFunc(b.records, func(a, b ObservationRecord) int {
+	sortObservationRecords := func(recs []ObservationRecord) []ObservationRecord {
+		cp := slices.Clone(recs)
+		slices.SortFunc(cp, func(a, b ObservationRecord) int {
 			if a.Day != b.Day {
 				return a.Day - b.Day
 			}
@@ -962,34 +964,56 @@ func projectLiveWeek(
 			}
 			return strings.Compare(a.Title, b.Title)
 		})
-		liveList = append(liveList, b)
-	}
-	slices.SortFunc(liveList, func(a, b *liveStreamBucket) int {
-		if a.name != b.name {
-			return strings.Compare(a.name, b.name)
-		}
-		return strings.Compare(a.id, b.id)
-	})
-
-	// Pass 3: bind any additional admin-selected Highlighted / All-data metrics directly to their live buckets.
-	for key := range selectedMetrics {
-		if b := buckets[key]; b != nil && len(b.records) > 0 && streamToMetric[b.id] == "" {
-			streamToMetric[b.id] = key
-		}
-	}
-	// Pass 4: bind explicitly referenced formula sources to their formula metric for observations drilldown.
-	for srcKey, mKey := range formulaSources {
-		if b := buckets[srcKey]; b != nil && len(b.records) > 0 && streamToMetric[b.id] == "" {
-			streamToMetric[b.id] = mKey
-		}
+		return cp
 	}
 
-	sources := make([]ObservationSource, 0, len(week.Metrics))
-	coveredMetric := map[string]bool{}
-	coveredName := map[string]bool{}
-	for _, b := range liveList {
-		metricKey := streamToMetric[b.id]
-		if metricKey == "" || !selectedMetrics[metricKey] {
+	metricDisplayName := func(metricKey string) string {
+		if m, ok := metricByKey[metricKey]; ok {
+			if def, ok := resolveMeasure(Data{Measures: measures}, *m); ok && nonBlank(def.Name) {
+				return def.Name
+			}
+			if nonBlank(m.Name) {
+				return strings.TrimSpace(m.Name)
+			}
+		}
+		if def, ok := measures[metricKey]; ok && nonBlank(def.Name) {
+			return def.Name
+		}
+		return metricKey
+	}
+
+	sources := make([]ObservationSource, 0, len(observationOrder))
+	for _, metricKey := range observationOrder {
+		if formulaMetricKeys[metricKey] {
+			recs, allTimed := liveRecordsToObservations(dataset.Edges, formulaMatched[metricKey], metricKey)
+			if len(recs) == 0 {
+				continue
+			}
+			summary := "count"
+			if allTimed {
+				summary = "duration"
+			}
+			name := metricDisplayName(metricKey)
+			coveredMetric[metricKey] = true
+			coveredName[name] = true
+			sources = append(sources, ObservationSource{
+				Name:    name,
+				Metric:  metricKey,
+				Summary: summary,
+				Records: recs,
+			})
+			continue
+		}
+
+		b := directMetricBucket[metricKey]
+		if b == nil {
+			// Only fall back to a bucket matching metricKey when the metric is not explicitly bound
+			// to a different stream (e.g. a Highlighted/All-data column added directly by stream/metric key).
+			if m, ok := metricByKey[metricKey]; !ok || (strings.TrimSpace(m.Stream) == "" || strings.TrimSpace(m.Stream) == metricKey) {
+				b = buckets[metricKey]
+			}
+		}
+		if b == nil || len(b.records) == 0 {
 			continue
 		}
 		summary := "count"
@@ -1002,7 +1026,7 @@ func projectLiveWeek(
 			Name:    b.name,
 			Metric:  metricKey,
 			Summary: summary,
-			Records: b.records,
+			Records: sortObservationRecords(b.records),
 		})
 	}
 	sources = append(sources, filterSaved(coveredMetric, coveredName)...)
@@ -1012,6 +1036,84 @@ func projectLiveWeek(
 	}
 	week.Observations = "assets/records/" + weekID + ".json"
 	return &RecordsFile{Week: weekID, Sources: sources}, latest
+}
+
+func liveRecordsToObservations(edges [8]time.Time, records []LiveRecord, fallbackTitle string) ([]ObservationRecord, bool) {
+	if len(records) == 0 {
+		return nil, false
+	}
+	seen := make(map[string]bool, len(records))
+	out := make([]ObservationRecord, 0, len(records))
+	allTimed := true
+	for _, r := range records {
+		title := firstNonBlank(r.Title, r.SourceKey, fallbackTitle)
+		if r.HasEnd && r.End.After(r.Start) {
+			for i := 0; i < 7; i++ {
+				segStart := r.Start
+				if edges[i].After(segStart) {
+					segStart = edges[i]
+				}
+				segEnd := r.End
+				if edges[i+1].Before(segEnd) {
+					segEnd = edges[i+1]
+				}
+				if !segEnd.After(segStart) {
+					continue
+				}
+				dur := int(math.Round(segEnd.Sub(segStart).Seconds()))
+				if dur <= 0 {
+					continue
+				}
+				key := "t|" + r.SourceKey + "|" + r.RecordID + "|" + strconv.Itoa(i+1) + "|" + strconv.FormatInt(segStart.UnixNano(), 10) + "|" + strconv.FormatInt(segEnd.UnixNano(), 10)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				d := dur
+				out = append(out, ObservationRecord{
+					Day:             i + 1,
+					Time:            segStart.Format("15:04"),
+					DurationSeconds: &d,
+					Title:           title,
+					Text:            r.Text,
+					Value:           r.Value,
+					Unit:            r.Unit,
+				})
+			}
+			continue
+		}
+		dayIdx := r.Day - 1
+		if dayIdx < 0 || dayIdx >= 7 {
+			dayIdx = localDayIndex(edges, r.Start)
+		}
+		if dayIdx < 0 || dayIdx >= 7 {
+			continue
+		}
+		key := "p|" + r.SourceKey + "|" + r.RecordID + "|" + strconv.Itoa(dayIdx+1) + "|" + strconv.FormatInt(r.Start.UnixNano(), 10)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		allTimed = false
+		out = append(out, ObservationRecord{
+			Day:   dayIdx + 1,
+			Time:  r.Start.Format("15:04"),
+			Title: title,
+			Text:  r.Text,
+			Value: r.Value,
+			Unit:  r.Unit,
+		})
+	}
+	slices.SortFunc(out, func(a, b ObservationRecord) int {
+		if a.Day != b.Day {
+			return a.Day - b.Day
+		}
+		if a.Time != b.Time {
+			return strings.Compare(a.Time, b.Time)
+		}
+		return strings.Compare(a.Title, b.Title)
+	})
+	return out, allTimed && len(out) > 0
 }
 
 func mergedSeconds(intervals []timeInterval) float64 {

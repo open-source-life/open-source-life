@@ -706,6 +706,111 @@ describe('Timeline viewport rendering', () => {
   expect(visibleTime.textContent).toBe(savedLabel);
   expect(callbacks.onViewportChange).not.toHaveBeenCalled();
  });
+
+ it('renders proportional interval cards with sliver/compact/full transitions and preserves focus as a live timer grows', () => {
+  const data = input();
+  const timeStream = { ...FIXTURE_STREAMS[0], id: 'time_entries', label: 'Time' };
+  const startIso = new Date(center).toISOString();
+  const shortDone = {
+   ...FIXTURE_RECORDS[0],
+   id: 'done-tall',
+   stream_id: 'time_entries',
+   media: [],
+   event_time: new Date(center - 120 * 60_000).toISOString(),
+   end_time: new Date(center).toISOString(),
+   payload: { title: 'Deep work', project: 'OSL', project_color: '#0b57d0', status: 'tracked' }
+  };
+  const running = {
+   ...FIXTURE_RECORDS[0],
+   id: 'live-timer',
+   stream_id: 'time_entries',
+   media: [],
+   event_time: startIso,
+   end_time: null,
+   payload: { title: 'OSL updates', status: 'running', fields: { title: 'OSL updates', end_time: null } }
+  };
+
+  const renderAt = (elapsedMin: number) => {
+   controller.update({
+    ...data,
+    streams: [timeStream],
+    records: [shortDone, running],
+    columnOrder: ['time_entries'],
+    pinnedColumns: [],
+    zoom: 1.2,
+    centerMs: center,
+    nowMs: center + elapsedMin * 60_000
+   });
+   frame();
+  };
+
+  // At 5 minutes (6px tall at zoom 1.2): renders as a clean sliver without clipped text, full width next to 2h block.
+  renderAt(5);
+  const doneEl = root.querySelector<HTMLButtonElement>('[data-record-id="done-tall"]')!;
+  const liveEl = root.querySelector<HTMLButtonElement>('[data-record-id="live-timer"]')!;
+  expect(doneEl.classList.contains('is-interval')).toBe(true);
+  expect(doneEl.classList.contains('is-tall')).toBe(true);
+  expect(doneEl.style.height).toBe('144px');
+  expect(doneEl.style.width).toBe('calc(100% - 8px)');
+  expect(doneEl.style.getPropertyValue('--stream-color')).toBe('#0b57d0');
+
+  expect(liveEl.classList.contains('is-interval')).toBe(true);
+  expect(liveEl.dataset.density).toBe('sliver');
+  expect(liveEl.style.height).toBe('6px');
+  expect(liveEl.style.width).toBe('calc(100% - 8px)');
+  expect(liveEl.childElementCount).toBe(0);
+  expect(liveEl.getAttribute('aria-label')).toContain('OSL updates');
+  liveEl.focus();
+
+  // At 15 minutes (18px tall): transitions in-place to compact tight single-line card while keeping focus.
+  renderAt(15);
+  expect(root.querySelector('[data-record-id="live-timer"]')).toBe(liveEl);
+  expect(document.activeElement).toBe(liveEl);
+  expect(liveEl.dataset.density).toBe('compact');
+  expect(liveEl.classList.contains('is-tight')).toBe(true);
+  expect(liveEl.style.height).toBe('18px');
+  expect(liveEl.querySelector('.osl-tl-card-title')?.textContent).toBe('OSL updates');
+
+  // At 45 minutes (54px tall): transitions to full tall card while keeping the same button.
+  renderAt(45);
+  expect(root.querySelector('[data-record-id="live-timer"]')).toBe(liveEl);
+  expect(liveEl.dataset.density).toBe('full');
+  expect(liveEl.classList.contains('is-tall')).toBe(true);
+  expect(liveEl.style.height).toBe('54px');
+  expect(liveEl.querySelector('.osl-tl-card-sub')?.textContent).toContain('Running');
+ });
+
+ it('positions hover tooltips relative to the timeline host container and flips near edges', () => {
+  const data = input();
+  controller.update(data); frame();
+  const card = root.querySelector<HTMLButtonElement>('[data-record-id="s0-30"]')!;
+  const tooltip = root.querySelector<HTMLElement>('.osl-tl-tooltip')!;
+
+  vi.spyOn(root, 'getBoundingClientRect').mockReturnValue({
+   left: 40,
+   top: 120,
+   right: 640,
+   bottom: 620,
+   width: 600,
+   height: 500,
+   x: 40,
+   y: 120,
+   toJSON: () => ({})
+  });
+  Object.defineProperties(tooltip, {
+   offsetWidth: { value: 180, configurable: true },
+   offsetHeight: { value: 60, configurable: true }
+  });
+
+  // Hover near top-left inside offset host: tooltip tracks cursor in host-local coordinates (not shifted down by 120px).
+  card.dispatchEvent(new MouseEvent('mouseenter', { clientX: 140, clientY: 220 }));
+  expect(tooltip.hidden).toBe(false);
+  expect(tooltip.style.transform).toBe('translate(112px, 112px)');
+
+  // Hover near bottom-right edge of host: tooltip flips left and above the cursor instead of colliding with it.
+  card.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 590, clientY: 590 }));
+  expect(tooltip.style.transform).toBe('translate(358px, 398px)');
+ });
 });
 
 it('includes long intervals and line neighbors at viewport boundaries', () => {

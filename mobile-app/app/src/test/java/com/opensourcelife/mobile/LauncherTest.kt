@@ -348,8 +348,7 @@ class LauncherTest {
             val queue = PendingMediaQueue(dir)
             val tmp = File(dir, "capture.m4a.tmp").apply { writeBytes("audio-bytes".toByteArray()) }
             val queued = queue.enqueue(tmp, CaptureMode.AUDIO, Instant.parse("2026-12-27T11:30:45Z"))
-            assertTrue(queued.name.startsWith("recording-"))
-            assertTrue(queued.name.endsWith(".m4a"))
+            assertTrue(queued.name.matches(Regex("""\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.m4a""")))
             assertEquals(1, queue.pendingFiles().size)
 
             // First attempt fails -> recording stays safely queued on disk.
@@ -367,7 +366,7 @@ class LauncherTest {
             assertEquals(0, failed.uploaded)
             assertEquals(1, failed.remaining)
 
-            // Second attempt succeeds -> PUT /api/v1/wiki/file?path=media/... and cleans up local queue.
+            // Second attempt succeeds -> PUT /api/v1/wiki/file?path=Inbox/... and cleans up local queue.
             var seenMethod = ""
             var seenPath = ""
             var seenAuth = ""
@@ -393,7 +392,7 @@ class LauncherTest {
             assertEquals(1, ok.uploaded)
             assertEquals(0, ok.remaining)
             assertEquals("PUT", seenMethod)
-            assertEquals("/api/v1/wiki/file?path=media%2F${queued.name}", seenPath)
+            assertEquals("/api/v1/wiki/file?path=Inbox%2F${queued.name}", seenPath)
             assertEquals("Bearer tok", seenAuth)
             assertEquals("audio/mp4", seenType)
             assertEquals("audio-bytes", uploadedBytes.toString("UTF-8"))
@@ -404,29 +403,29 @@ class LauncherTest {
 
     @Test fun recordingFilenamesFormatAudioVideoAndElapsedDuration() {
         val ts = Instant.parse("2026-12-27T09:05:03Z")
-        assertEquals("recording-2026-12-27-09-05-03.m4a", RecordingFilenames.create(CaptureMode.AUDIO, ts, ZoneOffset.UTC))
-        assertEquals("recording-2026-12-27-09-05-03.mp4", RecordingFilenames.create(CaptureMode.VIDEO, ts, ZoneOffset.UTC))
-        assertEquals("note-2026-12-27-09-05-03.md", RecordingFilenames.create(CaptureMode.NOTE, ts, ZoneOffset.UTC))
+        assertEquals("2026-12-27-09-05-03.m4a", RecordingFilenames.create(CaptureMode.AUDIO, ts, ZoneOffset.UTC))
+        assertEquals("2026-12-27-09-05-03.mp4", RecordingFilenames.create(CaptureMode.VIDEO, ts, ZoneOffset.UTC))
+        assertEquals("2026-12-27-09-05-03.md", RecordingFilenames.create(CaptureMode.NOTE, ts, ZoneOffset.UTC))
         assertEquals("Hello\nworld\n", RecordingFilenames.formatNoteContent("  Hello\r\nworld  "))
         assertEquals("", RecordingFilenames.formatNoteContent("   "))
-        assertEquals("audio/mp4", RecordingFilenames.contentTypeFor("recording-1.m4a"))
-        assertEquals("video/mp4", RecordingFilenames.contentTypeFor("recording-1.mp4"))
-        assertEquals("text/markdown; charset=utf-8", RecordingFilenames.contentTypeFor("note-1.md"))
-        assertEquals("media/recording-1.m4a", RecordingFilenames.wikiPathFor("recording-1.m4a"))
-        assertEquals("media/recording-1.mp4", RecordingFilenames.wikiPathFor("recording-1.mp4"))
-        assertEquals("note-1.md", RecordingFilenames.wikiPathFor("note-1.md"))
+        assertEquals("audio/mp4", RecordingFilenames.contentTypeFor("2026-12-27-09-05-03.m4a"))
+        assertEquals("video/mp4", RecordingFilenames.contentTypeFor("2026-12-27-09-05-03.mp4"))
+        assertEquals("text/markdown; charset=utf-8", RecordingFilenames.contentTypeFor("2026-12-27-09-05-03.md"))
+        assertEquals("Inbox/2026-12-27-09-05-03.m4a", RecordingFilenames.wikiPathFor("2026-12-27-09-05-03.m4a"))
+        assertEquals("Inbox/2026-12-27-09-05-03.mp4", RecordingFilenames.wikiPathFor("2026-12-27-09-05-03.mp4"))
+        assertEquals("Inbox/2026-12-27-09-05-03.md", RecordingFilenames.wikiPathFor("2026-12-27-09-05-03.md"))
         assertEquals("1:05", RecordingFilenames.formatDuration(65_400L))
     }
 
-    @Test fun pendingMediaQueueUploadsTextNotesToWikiRootAndDeduplicates() {
+    @Test fun pendingMediaQueueUploadsTextNotesToWikiInboxAndDeduplicates() {
         val dir = File(context.cacheDir, "test-note-queue-${System.nanoTime()}").apply { mkdirs() }
         try {
             val queue = PendingMediaQueue(dir)
             val ts = Instant.parse("2026-12-28T19:20:00Z")
             val first = queue.enqueueNote(body = "First thought", now = ts, zone = ZoneOffset.UTC)
             val second = queue.enqueueNote(body = "Second thought", now = ts, zone = ZoneOffset.UTC)
-            assertEquals("note-2026-12-28-19-20-00.md", first.name)
-            assertEquals("note-2026-12-28-19-20-00-2.md", second.name)
+            assertEquals("2026-12-28-19-20-00.md", first.name)
+            assertEquals("2026-12-28-19-20-00-2.md", second.name)
             assertEquals(2, queue.pendingFiles().size)
 
             val seenPaths = mutableListOf<String>()
@@ -453,8 +452,8 @@ class LauncherTest {
             assertEquals(0, result.remaining)
             assertEquals(
                 listOf(
-                    "/api/v1/wiki/file?path=note-2026-12-28-19-20-00-2.md",
-                    "/api/v1/wiki/file?path=note-2026-12-28-19-20-00.md",
+                    "/api/v1/wiki/file?path=Inbox%2F2026-12-28-19-20-00-2.md",
+                    "/api/v1/wiki/file?path=Inbox%2F2026-12-28-19-20-00.md",
                 ),
                 seenPaths,
             )
@@ -506,8 +505,7 @@ class LauncherTest {
             assertFalse(saveBtn.isEnabled)
             val queued = PendingMediaQueue(context).pendingFiles()
             assertEquals(1, queued.size)
-            assertTrue(queued.single().name.startsWith("note-"))
-            assertTrue(queued.single().name.endsWith(".md"))
+            assertTrue(queued.single().name.matches(Regex("""\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.md""")))
             assertEquals("Buy coffee beans\n", queued.single().readText(Charsets.UTF_8))
 
             // Switching back to Audio restores hold-to-record cleanly.

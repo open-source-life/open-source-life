@@ -19,8 +19,7 @@
 	);
 	let open = $state(false);
 	let deliveryOpen = $state(false);
-	let mcpOpen = $state(false);
-	let copied = $state<'token' | 'prompt' | 'http' | 'stdio' | ''>('');
+	let copied = $state(false);
 	let sources = $state<Awaited<ReturnType<typeof api.getSources>>['items']>([]);
 	let deliveries = $derived(sources.filter((source) => source.kind === 'agent'));
 	let agents = $state<Awaited<ReturnType<typeof api.getAgents>>['items']>();
@@ -38,55 +37,12 @@
 	let allSourcesSelected = $derived(sources.length > 0 && selected.length === sources.length);
 	let allContentSelected = $derived(content.length > 0 && streams.length === content.length);
 
-	let nodeOrigin = $derived(
-		typeof window !== 'undefined' && window.location?.origin
-			? window.location.origin
-			: 'http://127.0.0.1:8080'
-	);
-	let mcpEndpoint = $derived(`${nodeOrigin}/mcp`);
-	let mcpSetupPrompt = $derived(
-		`Connect to my Open Source Life MCP server (${mcpEndpoint}), call get_setup_guide, and follow its instructions step by step to set up Open Source Life as my shared AI knowledge base in the Wiki folder.`
-	);
-	let mcpHttpConfig = $derived(
-		JSON.stringify(
-			{
-				mcpServers: {
-					'open-source-life': {
-						url: mcpEndpoint,
-						headers: {
-							Authorization: `Bearer ${token || '<YOUR_AGENT_TOKEN>'}`
-						}
-					}
-				}
-			},
-			null,
-			2
-		)
-	);
-	let mcpStdioConfig = $derived(
-		JSON.stringify(
-			{
-				mcpServers: {
-					'open-source-life': {
-						command: 'open-source-life',
-						args: ['mcp'],
-						env: {
-							OSL_AGENT_TOKEN: token || '<YOUR_AGENT_TOKEN>'
-						}
-					}
-				}
-			},
-			null,
-			2
-		)
-	);
-
-	async function copySnippet(kind: 'token' | 'prompt' | 'http' | 'stdio', text: string) {
+	async function copyToken(text: string) {
 		try {
 			await navigator.clipboard?.writeText(text);
-			copied = kind;
+			copied = true;
 			setTimeout(() => {
-				if (copied === kind) copied = '';
+				copied = false;
 			}, 2000);
 		} catch {
 			// Clipboard may be unavailable in restricted contexts.
@@ -229,9 +185,9 @@
 								<button
 									type="button"
 									class="btn btn-sm btn-primary"
-									onclick={() => void copySnippet('token', token)}
+									onclick={() => void copyToken(token)}
 								>
-									{copied === 'token' ? 'Copied' : 'Copy key'}
+									{copied ? 'Copied' : 'Copy key'}
 								</button>
 							</div>
 							<textarea class="textarea mono" readonly value={token} rows="3"></textarea>
@@ -388,41 +344,6 @@
 						</Disclosure>
 					{/if}
 
-					<Disclosure title="MCP setup" variant="inline" status="/mcp" bind:open={mcpOpen}>
-						{#if mcpOpen}
-							<p class="hint-text">
-								Connect any MCP client to <code>{mcpEndpoint}</code> via OAuth or Bearer token.
-							</p>
-							<div class="mcp-block">
-								<div class="agent-row">
-									<span class="mcp-label">Agent setup prompt</span>
-									<button class="btn btn-sm" type="button" onclick={() => copySnippet('prompt', mcpSetupPrompt)}>
-										{copied === 'prompt' ? 'Copied' : 'Copy'}
-									</button>
-								</div>
-								<pre class="mcp-code"><code>{mcpSetupPrompt}</code></pre>
-								<a href="/prompts/setup" target="_blank" rel="noreferrer">View full MCP setup guide (/prompts/setup)</a>
-							</div>
-							<div class="mcp-block">
-								<div class="agent-row">
-									<span class="mcp-label">Streamable HTTP</span>
-									<button class="btn btn-sm" type="button" onclick={() => copySnippet('http', mcpHttpConfig)}>
-										{copied === 'http' ? 'Copied' : 'Copy'}
-									</button>
-								</div>
-								<pre class="mcp-code"><code>{mcpHttpConfig}</code></pre>
-							</div>
-							<div class="mcp-block">
-								<div class="agent-row">
-									<span class="mcp-label">Local stdio</span>
-									<button class="btn btn-sm" type="button" onclick={() => copySnippet('stdio', mcpStdioConfig)}>
-										{copied === 'stdio' ? 'Copied' : 'Copy'}
-									</button>
-								</div>
-								<pre class="mcp-code"><code>{mcpStdioConfig}</code></pre>
-							</div>
-						{/if}
-					</Disclosure>
 					<a href="/openapi.json" target="_blank" rel="noreferrer">API contract</a>
 				{/if}
 			</div>
@@ -583,25 +504,5 @@
 	}
 	a {
 		color: var(--link-color);
-	}
-	.mcp-block {
-		display: grid;
-		gap: 6px;
-	}
-	.mcp-label {
-		font-weight: 500;
-		color: var(--text-secondary);
-	}
-	.mcp-code {
-		margin: 0;
-		padding: 10px 12px;
-		border-radius: var(--radius-sm);
-		background: var(--bg-inset);
-		border: 1px solid var(--border-subtle);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		line-height: 1.45;
-		overflow-x: auto;
-		white-space: pre;
 	}
 </style>

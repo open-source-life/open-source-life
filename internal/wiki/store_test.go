@@ -331,3 +331,78 @@ func TestWriteUniqueFileAvoidsOverwrites(t *testing.T) {
 		t.Fatalf("nested path = %q, want Notes/Draft 2.md", nested.Path)
 	}
 }
+
+func TestSetRootDirResolvesAndroidStorageRootAndPreservesFiles(t *testing.T) {
+	ctx := context.Background()
+	ks, _, _ := openTestStore(t)
+
+	// Seed a tracked note in the initial app-internal vault folder.
+	if _, err := ks.WriteFile(ctx, "Notes/Welcome.md", strings.NewReader("# Welcome\nFrom mesh"), "text/markdown"); err != nil {
+		t.Fatal(err)
+	}
+
+	appPrivateHome := t.TempDir()
+	storageRoot := t.TempDir()
+	resolvedStorageRoot, err := filepath.EvalSymlinks(storageRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", appPrivateHome)
+	t.Setenv("OSL_STORAGE_ROOT", storageRoot)
+
+	// Relative paths, ~/ paths, and Android prefixes must resolve inside OSL_STORAGE_ROOT,
+	// never inside app-private HOME or process working directory.
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{"~/Documents/ObsidianVault", filepath.Join(resolvedStorageRoot, "Documents", "ObsidianVault")},
+		{"Documents/SecondVault", filepath.Join(resolvedStorageRoot, "Documents", "SecondVault")},
+		{"Internal storage/Obsidian", filepath.Join(resolvedStorageRoot, "Obsidian")},
+		{"/Internal storage/NotesVault", filepath.Join(resolvedStorageRoot, "NotesVault")},
+		{"primary:Vaults/Main", filepath.Join(resolvedStorageRoot, "Vaults", "Main")},
+	}
+	for _, tc := range cases {
+		got, err := ks.SetRootDir(ctx, tc.input)
+		if err != nil {
+			t.Fatalf("SetRootDir(%q) failed: %v", tc.input, err)
+		}
+		if got != tc.want {
+			t.Fatalf("SetRootDir(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+		if strings.HasPrefix(got, appPrivateHome) {
+			t.Fatalf("SetRootDir(%q) unexpectedly landed in app-private HOME: %q", tc.input, got)
+		}
+		// Previously tracked note must be materialized in the new folder rather than deleted.
+		raw, err := os.ReadFile(filepath.Join(got, "Notes", "Welcome.md"))
+		if err != nil || string(raw) != "# Welcome\nFrom mesh" {
+			t.Fatalf("SetRootDir(%q) lost tracked note: raw=%q err=%v", tc.input, string(raw), err)
+		}
+	}
+
+	// Switching to an existing vault with its own version of a file must preserve the existing file.
+	existingVault := filepath.Join(resolvedStorageRoot, "ExistingObsidian")
+	if err := os.MkdirAll(filepath.Join(existingVault, "Notes"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(existingVault, "Notes", "Welcome.md"), []byte("# Local Obsidian edit"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.SetRootDir(ctx, existingVault); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(existingVault, "Notes", "Welcome.md"))
+	if err != nil || string(raw) != "# Local Obsidian edit" {
+		t.Fatalf("SetRootDir overwrote existing vault file: raw=%q err=%v", string(raw), err)
+	}
+}
+
+func TestSetRootDirRejectsBareRelativePathWithoutStorageRoot(t *testing.T) {
+	ctx := context.Background()
+	ks, _, _ := openTestStore(t)
+	t.Setenv("OSL_STORAGE_ROOT", "")
+
+	if _, err := ks.SetRootDir(ctx, "Documents/RelativeVault"); err == nil {
+		t.Fatal("expected bare relative path to be rejected without OSL_STORAGE_ROOT")
+	}
+}

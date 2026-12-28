@@ -116,10 +116,8 @@ func (n *Node) CommitLocal(ctx context.Context, edit func(*sql.Tx) ([]LocalOp, e
 	}
 	n.headPublicOpID = curPrev
 
-	for _, op := range emitted {
-		n.broadcast(op)
-	}
 	if len(emitted) > 0 {
+		n.notifySubscribers()
 		n.triggerPush()
 	}
 	return emitted, nil

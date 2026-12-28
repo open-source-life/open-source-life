@@ -379,7 +379,7 @@ describe('quick recording lifecycle', () => {
 });
 
 describe('shared recording save', () => {
-	it('uploads recordings directly to Wiki media folder and retries the same path after a failed save', async () => {
+	it('uploads recordings directly to Wiki Inbox folder with timestamp names and retries the same path after a failed save', async () => {
 		const api = new OslApiClient();
 		const store = new AppStore(api);
 		recorder = store.recorder;
@@ -389,7 +389,7 @@ describe('shared recording save', () => {
 			.spyOn(api, 'putWikiFile')
 			.mockRejectedValueOnce(new Error('Response lost'))
 			.mockResolvedValue({
-				file: { path: 'media/recorded.webm', name: 'recorded.webm', is_dir: false, size: 10, mime: 'audio/webm' }
+				file: { path: 'Inbox/2026-12-28-23-35-27.webm', name: '2026-12-28-23-35-27.webm', is_dir: false, size: 10, mime: 'audio/webm' }
 			});
 		await recorder.start('audio');
 		expect(recorder.state).toBe('recording');
@@ -399,7 +399,7 @@ describe('shared recording save', () => {
 		await recorder.retrySave();
 		expect(putFile).toHaveBeenCalledTimes(2);
 		expect(putFile.mock.calls[0][0]).toBe(putFile.mock.calls[1][0]);
-		expect(putFile.mock.calls[0][0]).toMatch(/^media\/audio-/);
+		expect(putFile.mock.calls[0][0]).toMatch(/^Inbox\/\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.webm$/);
 		expect(recorder.state).toBe('idle');
 		expect(recorder.pending).toBeNull();
 		store.destroy();

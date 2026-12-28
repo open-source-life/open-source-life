@@ -1,3 +1,4 @@
+import { formatWikiTimestamp } from '../wiki/tree';
 import type { Recording, RecordingMode } from './recorder.svelte';
 
 export interface CaptureCheckpoint {
@@ -17,7 +18,7 @@ export interface RecordingBackup {
 
 export function recordingFile(chunks: BlobPart[], mode: RecordingMode, startedAt: string, mime: string): File {
 	const ext = mime.includes('mp4') ? (mode === 'audio' ? 'm4a' : 'mp4') : mime.includes('ogg') ? 'ogg' : 'webm';
-	return new File(chunks, `${mode}-${startedAt.replace(/[:.]/g, '-')}.${ext}`, { type: mime, lastModified: Date.parse(startedAt) });
+	return new File(chunks, `${formatWikiTimestamp(startedAt)}.${ext}`, { type: mime, lastModified: Date.parse(startedAt) });
 }
 
 const chunkRange = (id: string) => IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);

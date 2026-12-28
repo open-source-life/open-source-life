@@ -118,8 +118,16 @@ function setRecordState(btn: HTMLElement, p: RecordPresentation) {
 }
 
 /** Rich source cards retain artwork and secondary text; metadata stays in details. */
-export function populateRecordCard(btn: HTMLElement, p: RecordPresentation, view: 'columns' | 'feed' | 'mark' = 'columns') {
+export function populateRecordCard(
+	btn: HTMLElement,
+	p: RecordPresentation,
+	view: 'columns' | 'feed' | 'mark' | 'sliver' = 'columns'
+) {
 	setRecordState(btn, p);
+	if (view === 'sliver') {
+		// Short proportional time bars omit inner content so text/icons never clip.
+		return;
+	}
 	if (view === 'mark') {
 		// Narrow lanes need only a glyph. The button holds the full accessible name.
 		const mark = document.createElement('span');

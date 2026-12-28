@@ -250,6 +250,9 @@ class LauncherActivity : AppCompatActivity() {
         loadLauncherState()
         if (config.paired || (config.useLocalNode && LocalNodeManager.isAvailable(this))) {
             TimerNotificationService.sync(this)
+            if (config.useLocalNode && LocalNodeManager.isRunning()) {
+                LocalNodeManager.nudgeMeshSync(reconnect = false, minIntervalMs = 5_000L)
+            }
             flushPendingRecordings(silent = true)
         }
         if (captureMode == CaptureMode.VIDEO && hasPermission(Manifest.permission.CAMERA)) {

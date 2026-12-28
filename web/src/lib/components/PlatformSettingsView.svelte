@@ -85,7 +85,7 @@
 		</div>
 
 		<div class="m3-group-list">
-			<div class="m3-group-item platform-switch-item">
+			<div class="m3-group-item m3-group-switch">
 				<Switch
 					bind:checked={timerNotification}
 					label="Stopwatch notification"
@@ -127,7 +127,7 @@
 		</div>
 
 		<div class="m3-group-list">
-			<div class="m3-group-item platform-switch-item">
+			<div class="m3-group-item m3-group-switch">
 				<Switch
 					bind:checked={menuBarStopwatch}
 					label="Menu bar stopwatch"
@@ -137,7 +137,7 @@
 			</div>
 
 			{#if platformState.launchAtLoginSupported}
-				<div class="m3-group-item platform-switch-item">
+				<div class="m3-group-item m3-group-switch">
 					<Switch
 						bind:checked={launchAtLogin}
 						label="Open at login"
@@ -195,32 +195,6 @@
 		font-weight: 600;
 		line-height: 24px;
 		letter-spacing: -0.01em;
-	}
-
-	.m3-group-list {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.m3-group-item {
-		background: var(--bg-subtle);
-		border-radius: var(--radius-xs);
-		transition: background var(--motion-effect-fast);
-	}
-
-	.m3-group-item:first-child {
-		border-top-left-radius: var(--radius-md);
-		border-top-right-radius: var(--radius-md);
-	}
-
-	.m3-group-item:last-child {
-		border-bottom-left-radius: var(--radius-md);
-		border-bottom-right-radius: var(--radius-md);
-	}
-
-	.platform-switch-item {
-		padding: 10px 14px 10px 16px;
 	}
 
 	.platform-action-item {

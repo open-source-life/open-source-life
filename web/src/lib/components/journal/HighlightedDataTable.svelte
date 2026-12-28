@@ -22,7 +22,11 @@
 			col.metric.value == null
 				? ''
 				: `${formatValue(col.metric.value, col.metric)} ${summaryLabel(col.metric.summary, col.metric.scope)}`;
-		return [col.name, summary].filter(Boolean).join(' · ');
+		const sourceName =
+			col.name && col.name.trim().toLowerCase() !== col.metric.name.trim().toLowerCase()
+				? col.name
+				: '';
+		return [sourceName, summary].filter(Boolean).join(' · ');
 	}
 </script>
 

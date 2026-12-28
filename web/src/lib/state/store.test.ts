@@ -333,8 +333,13 @@ describe('universal Wiki file upload and editor drop ingestion', () => {
 		const md = new File(['# Calm evening'], 'evening.md', { type: 'text/markdown' });
 		const upRes = await store.uploadFilesToWiki([md, png]);
 		expect(upRes.failures).toEqual([]);
-		expect(upRes.paths).toEqual(['evening.md', 'media/sketch.png']);
+		expect(upRes.paths).toEqual(['Inbox/evening.md', 'Inbox/sketch.png']);
 		expect(putFile).toHaveBeenCalledTimes(2);
+		expect(putFile).toHaveBeenNthCalledWith(1, 'Inbox/evening.md', md, 'text/markdown', { unique: true });
+		expect(putFile).toHaveBeenNthCalledWith(2, 'Inbox/sketch.png', png, 'image/png', { unique: true });
+
+		const customRes = await store.uploadFilesToWiki([md], 'Documents');
+		expect(customRes.paths).toEqual(['Documents/evening.md']);
 
 		const dropRes = await store.ingestDropToMarkdown({
 			entries: [
@@ -360,7 +365,7 @@ describe('universal Wiki file upload and editor drop ingestion', () => {
 		});
 		expect(dropRes.failures).toEqual([]);
 		expect(dropRes.uploaded).toHaveLength(1);
-		expect(dropRes.markdown).toBe('# Calm evening\n\n![sketch.png](/api/v1/wiki/file?path=media%2Fsketch.png)');
+		expect(dropRes.markdown).toBe('# Calm evening\n\n![sketch.png](/api/v1/wiki/file?path=Attachments%2Fsketch.png)');
 
 		// When media_upload capability is disabled, binary drops report a clear error
 		store.bootstrap = {

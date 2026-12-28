@@ -6,7 +6,10 @@ import {
 	displayWikiName,
 	fileExtensionBadge,
 	formatBytes,
-	resolveWikiTarget
+	formatWikiTimestamp,
+	resolveWikiTarget,
+	WIKI_ATTACHMENTS_DIR,
+	WIKI_INBOX_DIR
 } from './tree';
 
 const SAMPLE: WikiEntry[] = [
@@ -69,5 +72,12 @@ describe('wiki tree helpers', () => {
 		expect(formatBytes(512)).toBe('512 B');
 		expect(formatBytes(2048)).toBe('2.0 KB');
 		expect(formatBytes(3 * 1024 * 1024)).toBe('3.0 MB');
+	});
+
+	it('defines organized Obsidian folders and formats cross-platform YYYY-MM-DD-HH-mm-ss timestamps', () => {
+		expect(WIKI_INBOX_DIR).toBe('Inbox');
+		expect(WIKI_ATTACHMENTS_DIR).toBe('Attachments');
+		expect(formatWikiTimestamp(new Date(2026, 11, 28, 9, 5, 3))).toBe('2026-12-28-09-05-03');
+		expect(formatWikiTimestamp(new Date(2026, 0, 2, 23, 45, 59))).toBe('2026-01-02-23-45-59');
 	});
 });

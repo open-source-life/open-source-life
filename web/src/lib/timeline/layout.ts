@@ -14,12 +14,35 @@ import type { MapPoint } from './map-view';
 import { mediaKindFor, previewableMedia, type MediaKind } from './media-view';
 import { splitAllDayEntries } from './all-day';
 
-export type CardDensity = 'full' | 'compact' | 'mark';
+export type CardDensity = 'full' | 'compact' | 'mark' | 'sliver';
+
+export const MIN_INTERVAL_HEIGHT_PX = 4;
+const MAX_CARD_HEIGHT_PX = 24000;
+const MAX_MAP_HEIGHT_PX = 4800;
+const SAFE_HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
 export function cardDensity(width: number, height: number): CardDensity {
-	if (width >= 120 && height >= 42) return 'full';
-	if (width >= 44 && height >= 18) return 'compact';
-	return 'mark';
+	if (height < 13) return 'sliver';
+	if (width < 44) return 'mark';
+	if (width >= 110 && height >= 36) return 'full';
+	return 'compact';
+}
+
+function recordFields(record: TimelineRecord): Record<string, unknown> | undefined {
+	const raw = record.payload?.fields;
+	return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
+}
+
+function extractRecordColor(record: TimelineRecord): string | undefined {
+	const payload = record.payload || {};
+	const fields = recordFields(record);
+	for (const candidate of [payload.project_color, fields?.project_color, payload.color, fields?.color]) {
+		if (typeof candidate === 'string') {
+			const trimmed = candidate.trim();
+			if (SAFE_HEX_COLOR.test(trimmed)) return trimmed;
+		}
+	}
+	return undefined;
 }
 
 export function locationPreviewHeight(width: number): number {
@@ -527,24 +550,27 @@ export function projectStreamCards(
 		if (!record.event_time) continue;
 		const startMs = Date.parse(record.event_time);
 		if (Number.isNaN(startMs)) continue;
-		const rawEndMs = record.end_time ? Date.parse(record.end_time) : NaN;
-		const isRunningTimer =
-			record.stream_id === 'time_entries' &&
+		const fields = recordFields(record);
+		const rawEndStr = record.end_time || (typeof fields?.end_time === 'string' ? fields.end_time : '');
+		const rawEndMs = rawEndStr ? Date.parse(rawEndStr) : NaN;
+		const isRunningInterval =
 			Number.isNaN(rawEndMs) &&
-			(record.payload.status === 'running' || record.payload.fields && !(record.payload.fields as Record<string, unknown>).end_time);
+			(record.payload.status === 'running' ||
+				(record.stream_id === 'time_entries' && fields !== undefined && !fields.end_time));
 		const isAllDay = record.payload.allDay === true;
 		const effectiveEndMs = !Number.isNaN(rawEndMs) && rawEndMs > startMs
 			? rawEndMs
-			: isRunningTimer && nowMs > startMs
+			: isRunningInterval && nowMs > startMs
 				? nowMs
 				: startMs;
 		const endMs = effectiveEndMs;
-		const isInterval = !isAllDay && endMs > startMs;
+		const isInterval = !isAllDay && (endMs > startMs || isRunningInterval);
 		const top = HEADER_HEIGHT + ((startMs - windowStartMs) / MINUTE_MS) * zoom;
-		const rawH = isInterval ? ((endMs - startMs) / MINUTE_MS) * zoom : 0;
+		const rawH = isInterval ? Math.max(0, ((endMs - startMs) / MINUTE_MS) * zoom) : 0;
 
 
 		const presentation = recordPresentation(record, stream, nowMs);
+		const sourceColor = extractRecordColor(record);
 		const mediaList = previewableMedia(record);
 		const firstMedia = mediaList[0];
 		const mediaKind = firstMedia ? mediaKindFor(firstMedia) : null;
@@ -569,24 +595,28 @@ export function projectStreamCards(
 			];
 		}
 
-		let defaultHeight: number;
+		let height: number;
 		if (mediaKind) {
 			const desired = mediaPreviewHeight(mediaKind, innerWidth);
-			defaultHeight = Math.max(mediaKind === 'audio' ? 36 : 48, Math.round(desired * zoomPreviewScale));
+			const defaultHeight = Math.max(mediaKind === 'audio' ? 36 : 48, Math.round(desired * zoomPreviewScale));
+			height = Math.max(24, Math.min(Math.max(rawH, defaultHeight), MAX_CARD_HEIGHT_PX));
 		} else if (mapPoints) {
-			defaultHeight = targetMapHeight;
-		} else if (!isAllDay && (presentation.secondary || presentation.preview?.artwork || presentation.preview?.profiles?.length)) {
-			defaultHeight = 42;
+			height = Math.max(24, Math.min(Math.max(rawH, targetMapHeight), MAX_MAP_HEIGHT_PX));
+		} else if (isInterval) {
+			height = Math.max(MIN_INTERVAL_HEIGHT_PX, Math.min(rawH, MAX_CARD_HEIGHT_PX));
 		} else {
-			defaultHeight = 30;
+			const defaultHeight =
+				!isAllDay && (presentation.secondary || presentation.preview?.artwork || presentation.preview?.profiles?.length)
+					? 42
+					: 30;
+			height = Math.max(24, Math.min(defaultHeight, MAX_CARD_HEIGHT_PX));
 		}
-
-		const height = Math.max(24, Math.min(Math.max(rawH, defaultHeight), 4800));
 
 		rawItems.push({
 			id: record.id,
 			record,
 			presentation,
+			...(sourceColor ? { sourceColor } : {}),
 			mediaKind,
 			mapPoints,
 			startMs,
@@ -657,7 +687,7 @@ export function projectStreamCards(
 				const allPoints = pending.flatMap((p) => p.mapPoints || []).sort((a, b) => a.timeMs - b.timeMs);
 				const spanHeight = Math.max(
 					targetMapHeight,
-					Math.min(4800, last.top + last.height - first.top)
+					Math.min(MAX_MAP_HEIGHT_PX, last.top + last.height - first.top)
 				);
 				const label = `${allPoints.length} saved locations`;
 				groupedMaps.push({
@@ -716,23 +746,28 @@ export function projectStreamCards(
 
 /** Use the same four lanes for real cards and their loading placeholders.
  * Sorted items in each connected group share the width of the busiest row.
+ * Intervals pack by their real time span so sequential short sessions never split into fake lanes.
  */
 function packLanes<T extends { top: number; height: number }>(
-	items: T[], place: (item: T, leftPct: number, widthPct: number) => void
+	items: T[],
+	place: (item: T, leftPct: number, widthPct: number) => void,
+	packHeight: (item: T) => number = (item) => item.height
 ) {
 	const ends: number[] = [];
 	const lanes: number[] = [];
 	let bottom = -Infinity;
 	let first = 0;
+	const eps = 0.01;
 	for (let i = 0; i < items.length; i++) {
 		const item = items[i];
 		const earliest = ends.indexOf(Math.min(...ends));
-		const lane = ends.length < 4 && (earliest < 0 || ends[earliest] > item.top + 1)
+		const lane = ends.length < 4 && (earliest < 0 || ends[earliest] > item.top + eps)
 			? ends.length : earliest;
-		ends[lane] = item.top + item.height;
+		const itemEnd = item.top + packHeight(item);
+		ends[lane] = itemEnd;
 		lanes.push(lane);
-		bottom = Math.max(bottom, ends[lane]);
-		if (i + 1 < items.length && items[i + 1].top < bottom - 1) continue;
+		bottom = Math.max(bottom, itemEnd);
+		if (i + 1 < items.length && items[i + 1].top < bottom - eps) continue;
 
 		const width = 100 / ends.length;
 		for (const index of lanes) place(items[first++], index * width, width);
@@ -753,6 +788,10 @@ export function layoutStreamCards(
 ): PositionedCard[] {
 	const items = projectStreamCards(records, stream, windowStartMs, zoom, colWidth, expandedAllDayGroups, nowMs);
 	const placed: PositionedCard[] = [];
+	const itemPackHeight = (item: StreamCard) =>
+		item.isInterval && !item.mediaKind && !item.mapPoints
+			? Math.min(Math.max(0, ((item.endMs - item.startMs) / MINUTE_MS) * zoom), MAX_CARD_HEIGHT_PX)
+			: item.height;
 	packLanes(items, (item, leftPct, widthPct) => {
 		const width = (colWidth * widthPct) / 100;
 		placed.push({
@@ -762,7 +801,7 @@ export function layoutStreamCards(
 			subtitle: item.presentation.secondary,
 			mapPoints: width >= 80 ? item.mapPoints : undefined
 		});
-	});
+	}, itemPackHeight);
 	return placed;
 }
 
@@ -868,7 +907,7 @@ export function layoutOverviewBuckets(
 	windowStartMs: number,
 	zoom: number
 ): PositionedBucket[] {
-	const slots: Array<{ bucket: OverviewBucket; top: number; height: number }> = [];
+	const slots: Array<{ bucket: OverviewBucket; top: number; height: number; packHeight: number }> = [];
 	const out: PositionedBucket[] = [];
 
 	for (const bucket of buckets) {
@@ -879,9 +918,11 @@ export function layoutOverviewBuckets(
 
 		// Real card-position placeholders match exact card geometry & horizontal lane packing.
 		if (bucket.calculation.id === 'slot') {
-			const rawH = endMs > startMs ? ((endMs - startMs) / MINUTE_MS) * zoom : 0;
-			const height = Math.max(30, Math.min(rawH, 4800));
-			slots.push({ bucket, top, height });
+			const isInterval = endMs > startMs;
+			const rawH = isInterval ? Math.min(((endMs - startMs) / MINUTE_MS) * zoom, MAX_CARD_HEIGHT_PX) : 0;
+			const height = isInterval ? Math.max(MIN_INTERVAL_HEIGHT_PX, rawH) : 30;
+			const packHeight = isInterval ? rawH : height;
+			slots.push({ bucket, top, height, packHeight });
 			continue;
 		}
 
@@ -897,13 +938,17 @@ export function layoutOverviewBuckets(
 		});
 	}
 
-	slots.sort((a, b) => a.top - b.top || b.height - a.height);
-	packLanes(slots, ({ bucket, top, height }, leftPct, widthPct) => {
-		out.push({
-			key: `slot:${bucket.stream_id}:${bucket.start}:${bucket.end}`,
-			bucket, top, height, leftPct, widthPct,
-			isPlaceholder: true, label: '', sublabel: ''
-		});
-	});
+	slots.sort((a, b) => a.top - b.top || b.packHeight - a.packHeight || b.height - a.height);
+	packLanes(
+		slots,
+		({ bucket, top, height }, leftPct, widthPct) => {
+			out.push({
+				key: `slot:${bucket.stream_id}:${bucket.start}:${bucket.end}`,
+				bucket, top, height, leftPct, widthPct,
+				isPlaceholder: true, label: '', sublabel: ''
+			});
+		},
+		(slot) => slot.packHeight
+	);
 	return out;
 }

@@ -4,7 +4,15 @@ export interface AndroidPlatformState {
 	liveNotificationsSupported: boolean;
 	liveNotifications: boolean;
 	localNode: boolean;
+	storageAccess: boolean;
+	storageRoot: string;
 }
+
+export type VaultDirectoryPickResult =
+	| { status: 'selected'; path: string }
+	| { status: 'cancelled' }
+	| { status: 'permission_denied' }
+	| { status: 'error'; error: string };
 
 export interface MacOSPlatformState {
 	platform: 'macos';
@@ -23,6 +31,8 @@ interface AndroidSettingsBridge {
 	openLiveNotificationSettings?: () => void;
 	openConnectionSettings?: () => void;
 	openAppSettings?: () => void;
+	openStorageAccessSettings?: () => void;
+	pickVaultDirectory?: (currentPath: string) => void;
 	ensureMediaAudioRouting?: () => void;
 }
 
@@ -39,6 +49,7 @@ interface PlatformWindow {
 	};
 	__oslPlatformState?: unknown;
 	__oslPlatformStateChanged?: (raw: unknown) => void;
+	__oslVaultDirectoryPicked?: (raw: unknown) => void;
 	addEventListener: Window['addEventListener'];
 	removeEventListener: Window['removeEventListener'];
 }
@@ -65,7 +76,9 @@ export function normalizePlatformState(raw: unknown): PlatformSettingsState | nu
 			timerNotification: Boolean(obj.timerNotification),
 			liveNotificationsSupported: Boolean(obj.liveNotificationsSupported),
 			liveNotifications: obj.liveNotifications !== false,
-			localNode: Boolean(obj.localNode)
+			localNode: Boolean(obj.localNode),
+			storageAccess: obj.storageAccess !== false,
+			storageRoot: typeof obj.storageRoot === 'string' ? obj.storageRoot : ''
 		};
 	}
 	if (obj.platform === 'macos') {
@@ -184,6 +197,72 @@ export function openAndroidConnection(): void {
 
 export function openAndroidAppSettings(): void {
 	getPlatformWindow()?.AndroidBridge?.openAppSettings?.();
+}
+
+export function openAndroidStorageAccess(): void {
+	getPlatformWindow()?.AndroidBridge?.openStorageAccessSettings?.();
+}
+
+function normalizeVaultPickResult(raw: unknown): VaultDirectoryPickResult {
+	let data: unknown = raw;
+	if (typeof data === 'string') {
+		try {
+			data = JSON.parse(data);
+		} catch {
+			return { status: 'error', error: 'Invalid folder picker response.' };
+		}
+	}
+	if (!data || typeof data !== 'object' || Array.isArray(data)) {
+		return { status: 'cancelled' };
+	}
+	const obj = data as Record<string, unknown>;
+	if (obj.status === 'selected' && typeof obj.path === 'string' && obj.path.trim()) {
+		return { status: 'selected', path: obj.path.trim() };
+	}
+	if (obj.status === 'permission_denied') {
+		return { status: 'permission_denied' };
+	}
+	if (obj.status === 'error') {
+		return {
+			status: 'error',
+			error: typeof obj.error === 'string' && obj.error.trim() ? obj.error.trim() : 'Could not select folder.'
+		};
+	}
+	return { status: 'cancelled' };
+}
+
+let cancelPendingVaultPick: (() => void) | null = null;
+
+export function pickAndroidVaultDirectory(currentPath = ''): Promise<VaultDirectoryPickResult> {
+	const win = getPlatformWindow();
+	const pick = win?.AndroidBridge?.pickVaultDirectory;
+	if (!win || !pick) {
+		return Promise.resolve({ status: 'cancelled' });
+	}
+	cancelPendingVaultPick?.();
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (result: VaultDirectoryPickResult) => {
+			if (settled) return;
+			settled = true;
+			if (win.__oslVaultDirectoryPicked === handlePicked) {
+				delete win.__oslVaultDirectoryPicked;
+			}
+			if (cancelPendingVaultPick === cancel) {
+				cancelPendingVaultPick = null;
+			}
+			resolve(result);
+		};
+		const cancel = () => finish({ status: 'cancelled' });
+		const handlePicked = (raw: unknown) => finish(normalizeVaultPickResult(raw));
+		cancelPendingVaultPick = cancel;
+		win.__oslVaultDirectoryPicked = handlePicked;
+		try {
+			pick.call(win.AndroidBridge, currentPath);
+		} catch {
+			finish({ status: 'error', error: 'Could not open folder picker.' });
+		}
+	});
 }
 
 export function ensureNativeMediaAudioRouting(): void {

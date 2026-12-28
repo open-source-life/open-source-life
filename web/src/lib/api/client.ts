@@ -791,10 +791,12 @@ export class OslApiClient {
 	}
 
 	/**
-	 * Connects to GET /api/v1/events with resumable cursor and automatic reconnect.
+	 * Connects to GET /api/v1/events with resumable cursor, heartbeat watchdog,
+	 * and automatic reconnect on network or sleep/wake transitions.
 	 */
 	connectEvents(callbacks: {
 		cursor?: string;
+		idleTimeoutMs?: number;
 		onInvalidate: (event: SSEInvalidation, eventId: string) => void;
 		onReset?: () => void;
 		onStatusChange?: (connected: boolean) => void;
@@ -803,23 +805,66 @@ export class OslApiClient {
 			return () => {};
 		}
 
+		const idleTimeoutMs = callbacks.idleTimeoutMs ?? 40_000;
 		let closed = false;
 		let es: EventSource | null = null;
 		let retryTimer: ReturnType<typeof setTimeout> | null = null;
+		let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
 		let backoffMs = 1000;
 		let lastCursor = callbacks.cursor || '';
+		let lastActivityAt = Date.now();
+
+		const clearWatchdog = () => {
+			if (watchdogTimer) {
+				clearTimeout(watchdogTimer);
+				watchdogTimer = null;
+			}
+		};
+
+		const forceReconnect = () => {
+			if (closed) return;
+			clearWatchdog();
+			if (retryTimer) {
+				clearTimeout(retryTimer);
+				retryTimer = null;
+			}
+			es?.close();
+			es = null;
+			callbacks.onStatusChange?.(false);
+			backoffMs = 1000;
+			connect();
+		};
+
+		const touchActivity = () => {
+			lastActivityAt = Date.now();
+			clearWatchdog();
+			if (!closed && idleTimeoutMs > 0) {
+				watchdogTimer = setTimeout(() => {
+					if (!closed && es) {
+						forceReconnect();
+					}
+				}, idleTimeoutMs);
+			}
+		};
 
 		const connect = () => {
 			if (closed) return;
+			clearWatchdog();
 			const query = lastCursor ? `?cursor=${encodeURIComponent(lastCursor)}` : '';
 			es = new EventSource(`${this.basePrefix}/events${query}`);
 
 			es.onopen = () => {
 				backoffMs = 1000;
+				touchActivity();
 				callbacks.onStatusChange?.(true);
 			};
 
+			es.addEventListener('ping', () => {
+				touchActivity();
+			});
+
 			es.addEventListener('invalidate', (ev: MessageEvent) => {
+				touchActivity();
 				this.invalidateReads();
 				if (ev.lastEventId) lastCursor = ev.lastEventId;
 				try {
@@ -831,12 +876,14 @@ export class OslApiClient {
 			});
 
 			es.addEventListener('reset', () => {
+				touchActivity();
 				this.invalidateReads();
 				lastCursor = '';
 				callbacks.onReset?.();
 			});
 
 			es.onerror = () => {
+				clearWatchdog();
 				callbacks.onStatusChange?.(false);
 				es?.close();
 				es = null;
@@ -849,11 +896,37 @@ export class OslApiClient {
 			};
 		};
 
+		const onOnline = () => {
+			if (closed) return;
+			if (!es || Date.now() - lastActivityAt > 5_000) {
+				forceReconnect();
+			}
+		};
+		const onVisible = () => {
+			if (closed || (typeof document !== 'undefined' && document.hidden)) return;
+			if (!es || Date.now() - lastActivityAt > Math.min(20_000, idleTimeoutMs)) {
+				forceReconnect();
+			}
+		};
+		if (typeof window !== 'undefined') {
+			window.addEventListener('online', onOnline);
+		}
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', onVisible);
+		}
+
 		connect();
 
 		return () => {
 			closed = true;
+			clearWatchdog();
 			if (retryTimer) clearTimeout(retryTimer);
+			if (typeof window !== 'undefined') {
+				window.removeEventListener('online', onOnline);
+			}
+			if (typeof document !== 'undefined') {
+				document.removeEventListener('visibilitychange', onVisible);
+			}
 			es?.close();
 		};
 	}

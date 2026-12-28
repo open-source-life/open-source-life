@@ -13,6 +13,7 @@
 		FORMULA_SNIPPETS,
 		isDraftDirty,
 		saveWeekDraft,
+		type AvailableMeasure,
 		type LiveFormulaEval,
 		type MetricDraft,
 		type WeekDraft
@@ -256,6 +257,27 @@
 
 	let availableMeasures = $derived(buildAvailableMeasures(journal.data, appStore.streams));
 	let availableMeasureKeys = $derived(Object.keys(availableMeasures));
+	let pickerMeasures = $derived.by(() => {
+		const out: Record<string, AvailableMeasure> = { ...availableMeasures };
+		for (const m of draft.metrics) {
+			const k = m.key.trim();
+			if (!k) continue;
+			const base = out[k];
+			out[k] = {
+				key: k,
+				stream: m.stream ?? base?.stream,
+				sourceLabel: base?.sourceLabel,
+				def: {
+					name: m.name.trim() || base?.def.name || k,
+					unit: m.unit.trim(),
+					summary: m.summary,
+					chart: m.scope === 'weekly' ? 'none' : m.chart
+				}
+			};
+		}
+		return out;
+	});
+	let pickerMeasureKeys = $derived(Object.keys(pickerMeasures));
 	let formulaSources = $derived<FormulaSourceInfo[]>(
 		availableMeasureKeys.map((key) => ({
 			key,
@@ -290,7 +312,7 @@
 	}
 	let availableMeasureDefs = $derived.by(() => {
 		const out: Record<string, MeasureDefinition> = { ...journal.data.measures };
-		for (const [key, opt] of Object.entries(availableMeasures)) {
+		for (const [key, opt] of Object.entries(pickerMeasures)) {
 			if (!out[key]) out[key] = opt.def;
 		}
 		return out;
@@ -1131,7 +1153,7 @@
 
 			{#if canEditDoc && metricsEditorOpen}
 				{#snippet measureChip(key: string, selected: boolean, disabled: boolean, onToggle: () => void)}
-					{@const def = availableMeasures[key]?.def}
+					{@const def = pickerMeasures[key]?.def ?? availableMeasures[key]?.def}
 					<button
 						type="button"
 						class="filter-chip"
@@ -1161,12 +1183,12 @@
 						</button>
 					</div>
 
-					{#if availableMeasureKeys.length > 0}
+					{#if pickerMeasureKeys.length > 0}
 						{@const activeHighlighted = draft.highlightedMetrics.length > 0 ? draft.highlightedMetrics : draft.metrics.map((m) => m.key)}
 						{@const activeAllData = draft.allDataMetrics.length > 0 ? draft.allDataMetrics : [...new Set([...draft.metrics.map((m) => m.key), ...activeHighlighted])]}
 						<div class="measure-picker" role="group" aria-label="Highlighted data metrics">
 							<span class="picker-label">Highlighted data</span>
-							{#each availableMeasureKeys as key (key)}
+							{#each pickerMeasureKeys as key (key)}
 								{@const selected = activeHighlighted.includes(key)}
 								{@render measureChip(key, selected, selected && activeHighlighted.length <= 1, () => toggleHighlightedMeasure(key))}
 							{/each}
@@ -1174,7 +1196,7 @@
 
 						<div class="measure-picker" role="group" aria-label="All data metrics">
 							<span class="picker-label">All data</span>
-							{#each availableMeasureKeys as key (key)}
+							{#each pickerMeasureKeys as key (key)}
 								{@const selected = activeAllData.includes(key)}
 								{@render measureChip(key, selected, selected && activeAllData.length <= 1, () => toggleAllDataMeasure(key))}
 							{/each}

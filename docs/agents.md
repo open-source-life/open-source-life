@@ -108,7 +108,7 @@ Every running `open-source-life serve` instance (local desktop service or hosted
 - **Direct Bearer tokens** (`Authorization: Bearer <OSL_AGENT_TOKEN>` without a browser `Origin` header) enforce explicit scopes (`wiki:read`, `wiki:write`, `wiki:delete`, `archive:read`, `sources:*`, `item.*`, `status.change`) and filter `tools/list` accordingly. External collector archives require opt-in `archive:read`.
 - **Owner bearer token** or same-origin owner cookie + `X-CSRF-Token`: full owner access.
 
-Copy-ready MCP snippets and setup prompt are available in **Streams → Agents → MCP setup**. Example client config:
+Copy-ready MCP URL and setup prompt are available in **Settings → MCP**. Example client config:
 
 ```json
 {

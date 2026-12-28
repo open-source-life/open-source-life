@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -149,6 +150,31 @@ func (n *Node) restartAllPeerWorkers() {
 	}
 }
 
+func (n *Node) closeIdleHTTP() {
+	if n.http != nil {
+		n.http.CloseIdleConnections()
+	}
+}
+
+func (n *Node) hasOtherPeers(ctx context.Context, excludeURL string) bool {
+	norm := normalizePeerURL(excludeURL)
+	var count int
+	if norm == "" {
+		_ = n.db.QueryRowContext(ctx, "SELECT count(*) FROM mesh_peers").Scan(&count)
+	} else {
+		_ = n.db.QueryRowContext(ctx, "SELECT count(*) FROM mesh_peers WHERE url!=?", norm).Scan(&count)
+	}
+	return count > 0
+}
+
+// ReconnectPeers drops potentially stale pooled sockets and restarts peer SSE
+// streams so wake-from-sleep and network transitions recover immediately.
+func (n *Node) ReconnectPeers(ctx context.Context) {
+	n.closeIdleHTTP()
+	n.restartAllPeerWorkers()
+	n.triggerPush()
+}
+
 func (n *Node) triggerPush() {
 	select {
 	case n.pushWake <- struct{}{}:
@@ -157,28 +183,186 @@ func (n *Node) triggerPush() {
 }
 
 func (n *Node) pushLoop(ctx context.Context) {
+	backoff := n.pushRetryInitial
+	var retryTimer *time.Timer
+	var retryCh <-chan time.Time
+	stopRetry := func() {
+		if retryTimer != nil {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer = nil
+			retryCh = nil
+		}
+	}
+	defer stopRetry()
+
+	run := func() {
+		if err := n.pushAll(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			stopRetry()
+			retryTimer = time.NewTimer(backoff)
+			retryCh = retryTimer.C
+			if backoff < n.pushRetryMax {
+				backoff *= 2
+				if backoff > n.pushRetryMax {
+					backoff = n.pushRetryMax
+				}
+			}
+			return
+		}
+		backoff = n.pushRetryInitial
+		stopRetry()
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-n.pushWake:
-			_ = n.SyncAll(ctx)
+			backoff = n.pushRetryInitial
+			run()
+		case <-retryCh:
+			retryTimer = nil
+			retryCh = nil
+			run()
 		}
 	}
 }
 
-// SyncAll performs an immediate bidirectional catch-up with every known peer.
+func (n *Node) pushAll(ctx context.Context) error {
+	peers, err := n.Peers(ctx)
+	if err != nil {
+		return err
+	}
+	if len(peers) == 0 {
+		return nil
+	}
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for _, p := range peers {
+		wg.Add(1)
+		go func(peer Peer) {
+			defer wg.Done()
+			if err := n.pushPeerOnce(ctx, peer.ID, peer.URL); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+		}(p)
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// pushPeerOnce delivers new local ops to an already-verified connected peer in a
+// single HTTP round-trip, falling back to full zero-trust SyncPeerOnce whenever
+// the peer is unverified, disconnected, or rejects a push.
+func (n *Node) pushPeerOnce(ctx context.Context, peerID, peerURL string) error {
+	mu := n.peerMutex(peerID)
+	mu.Lock()
+	var status, remoteNode, remoteAuthor string
+	var pushedSeq int64
+	err := n.db.QueryRowContext(ctx,
+		"SELECT status, remote_node_id, remote_author_id, pushed_seq FROM mesh_peers WHERE id=?",
+		peerID,
+	).Scan(&status, &remoteNode, &remoteAuthor, &pushedSeq)
+	if err != nil || status != "connected" || remoteAuthor == "" {
+		mu.Unlock()
+		return n.SyncPeerOnce(ctx, peerID, peerURL)
+	}
+
+	const syncBatchSize = 500
+	fromURL := n.selfURL
+	if isLoopbackURL(fromURL) && !isLoopbackURL(peerURL) {
+		fromURL = ""
+	}
+	pushedAny := false
+	for {
+		if err := ctx.Err(); err != nil {
+			mu.Unlock()
+			return err
+		}
+		localOps, err := n.OpsAfter(ctx, pushedSeq, syncBatchSize)
+		if err != nil {
+			mu.Unlock()
+			return err
+		}
+		if len(localOps) == 0 {
+			break
+		}
+		if err := n.pushMissingBlobs(ctx, peerURL, localOps); err != nil {
+			n.closeIdleHTTP()
+			n.updatePeerState(ctx, peerID, remoteNode, nil, &pushedSeq, peerFailureStatus(err), err.Error())
+			mu.Unlock()
+			return err
+		}
+		var ack struct {
+			Applied int `json:"applied"`
+		}
+		if err := n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/ops", map[string]any{"ops": localOps, "from_url": fromURL}, &ack); err != nil {
+			var herr *httpStatusError
+			if errors.As(err, &herr) && herr.StatusCode == http.StatusBadRequest {
+				// Peer may have restarted fresh or missed an ancestor op; run full bidirectional sync.
+				mu.Unlock()
+				return n.SyncPeerOnce(ctx, peerID, peerURL)
+			}
+			n.closeIdleHTTP()
+			n.updatePeerState(ctx, peerID, remoteNode, nil, &pushedSeq, peerFailureStatus(err), err.Error())
+			mu.Unlock()
+			return err
+		}
+		pushedSeq = localOps[len(localOps)-1].Seq
+		pushedAny = true
+		if len(localOps) < syncBatchSize {
+			break
+		}
+	}
+	if pushedAny {
+		n.updatePeerState(ctx, peerID, remoteNode, nil, &pushedSeq, "connected", "")
+	}
+	mu.Unlock()
+	return nil
+}
+
+// SyncAll performs an immediate bidirectional catch-up with every known peer concurrently.
 func (n *Node) SyncAll(ctx context.Context) error {
 	peers, err := n.Peers(ctx)
 	if err != nil {
 		return err
 	}
-	var firstErr error
-	for _, p := range peers {
-		if err := n.SyncPeerOnce(ctx, p.ID, p.URL); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if len(peers) == 0 {
+		return nil
 	}
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for _, p := range peers {
+		wg.Add(1)
+		go func(peer Peer) {
+			defer wg.Done()
+			if err := n.SyncPeerOnce(ctx, peer.ID, peer.URL); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+		}(p)
+	}
+	wg.Wait()
 	return firstErr
 }
 
@@ -189,18 +373,21 @@ func (n *Node) runPeer(ctx context.Context, peerID, peerURL string) {
 			return
 		}
 		err := n.SyncPeerOnce(ctx, peerID, peerURL)
+		wait := backoff
 		if err == nil {
 			backoff = time.Second
-			n.streamPeerOnce(ctx, peerID, peerURL)
+			if n.streamPeerOnce(ctx, peerID, peerURL) {
+				wait = n.streamReconnect
+			}
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
-		if backoff < 15*time.Second {
+		if err != nil && backoff < 15*time.Second {
 			backoff *= 2
 			if backoff > 15*time.Second {
 				backoff = 15 * time.Second
@@ -211,16 +398,16 @@ func (n *Node) runPeer(ctx context.Context, peerID, peerURL string) {
 
 func (n *Node) updatePeerState(ctx context.Context, peerID, remoteNodeID string, lastSeq, pushedSeq *int64, status, lastErr string) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	updateSeen := lastSeq != nil || status == "connected"
+	updateSeen := lastSeq != nil || pushedSeq != nil || status == "connected"
 	_, _ = n.db.ExecContext(ctx,
 		`UPDATE mesh_peers SET
 			remote_node_id=CASE WHEN ?!='' THEN ? ELSE remote_node_id END,
-			last_seq=coalesce(?, last_seq),
-			pushed_seq=coalesce(?, pushed_seq),
+			last_seq=CASE WHEN ? IS NOT NULL AND ? > last_seq THEN ? ELSE last_seq END,
+			pushed_seq=CASE WHEN ? IS NOT NULL AND ? > pushed_seq THEN ? ELSE pushed_seq END,
 			last_seen=CASE WHEN ? THEN ? ELSE last_seen END,
 			status=?, last_error=?
 		WHERE id=?`,
-		remoteNodeID, remoteNodeID, lastSeq, pushedSeq, updateSeen, now, status, lastErr, peerID,
+		remoteNodeID, remoteNodeID, lastSeq, lastSeq, lastSeq, pushedSeq, pushedSeq, pushedSeq, updateSeen, now, status, lastErr, peerID,
 	)
 }
 
@@ -384,10 +571,12 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 
 	if info.HeadSeq < lastSeq || (prevRemoteNode != "" && prevRemoteNode != info.NodeID) {
 		lastSeq = 0
+		_, _ = n.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seq=0 WHERE id=?", peerID)
 	}
 	// If the peer started fresh (only its own genesis identity), backfill from 0.
 	if info.OpCount <= 1 || (prevRemoteNode != "" && prevRemoteNode != info.NodeID) {
 		pushedSeq = 0
+		_, _ = n.db.ExecContext(ctx, "UPDATE mesh_peers SET pushed_seq=0 WHERE id=?", peerID)
 	}
 
 	const syncBatchSize = 500
@@ -483,12 +672,14 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 	return nil
 }
 
-func (n *Node) streamPeerOnce(ctx context.Context, peerID, peerURL string) {
+func (n *Node) streamPeerOnce(ctx context.Context, peerID, peerURL string) bool {
 	var lastSeq int64
 	_ = n.db.QueryRowContext(ctx, "SELECT last_seq FROM mesh_peers WHERE id=?", peerID).Scan(&lastSeq)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/mesh/stream?after=%d", peerURL, lastSeq), nil)
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, fmt.Sprintf("%s/api/v1/mesh/stream?after=%d", peerURL, lastSeq), nil)
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+n.ClusterKey())
 	req.Header.Set("Accept", "text/event-stream")
@@ -497,19 +688,36 @@ func (n *Node) streamPeerOnce(ctx context.Context, peerID, peerURL string) {
 	streamClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := streamClient.Do(req)
 	if err != nil {
+		n.closeIdleHTTP()
 		n.updatePeerState(ctx, peerID, "", nil, nil, "offline", err.Error())
-		return
+		return false
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		err := meshHTTPError(res)
 		n.updatePeerState(ctx, peerID, "", nil, nil, peerFailureStatus(err), err.Error())
-		return
+		return false
 	}
 	n.updatePeerState(ctx, peerID, "", nil, nil, "connected", "")
+
+	var timedOut atomic.Bool
+	idleTimeout := n.streamIdleTimeout
+	var watchdog *time.Timer
+	if idleTimeout > 0 {
+		watchdog = time.AfterFunc(idleTimeout, func() {
+			timedOut.Store(true)
+			cancelStream()
+			_ = res.Body.Close()
+		})
+		defer watchdog.Stop()
+	}
+
 	scanner := bufio.NewScanner(res.Body)
 	scanner.Buffer(make([]byte, 4096), 8<<20)
 	for scanner.Scan() {
+		if watchdog != nil {
+			watchdog.Reset(idleTimeout)
+		}
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data:") {
 			continue
@@ -521,17 +729,22 @@ func (n *Node) streamPeerOnce(ctx context.Context, peerID, peerURL string) {
 		var op Op
 		if err := json.Unmarshal([]byte(raw), &op); err != nil || op.ID == "" {
 			n.updatePeerState(ctx, peerID, "", nil, nil, "error", "malformed op frame on peer SSE stream")
-			return
+			return true
 		}
 		if _, err := n.Receive(ctx, []Op{op}, peerURL); err != nil {
 			n.updatePeerState(ctx, peerID, "", nil, nil, "error", err.Error())
-			return
+			return true
 		}
 		if op.Seq > lastSeq {
 			lastSeq = op.Seq
 			n.updatePeerState(ctx, peerID, "", &lastSeq, nil, "connected", "")
 		}
 	}
+	if timedOut.Load() && ctx.Err() == nil {
+		n.closeIdleHTTP()
+		n.updatePeerState(ctx, peerID, "", nil, nil, "offline", "peer event stream timed out")
+	}
+	return true
 }
 
 func (n *Node) boundedHTTP() *http.Client {

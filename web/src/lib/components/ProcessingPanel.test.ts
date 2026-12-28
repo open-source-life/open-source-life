@@ -204,17 +204,7 @@ describe('ProcessingPanel', () => {
 		expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Assistant', sources: ['calendar'], streams: ['notes'] }));
 		expect(document.body.textContent).toContain('Offline');
 		expect(document.querySelector('form')).toBeNull();
-
-		const mcpDetails = Array.from(document.querySelectorAll('details')).find(el =>
-			el.querySelector(':scope > summary')?.textContent?.includes('MCP setup')
-		)!;
-		expect(mcpDetails).toBeTruthy();
-		mcpDetails.open = true;
-		mcpDetails.dispatchEvent(new Event('toggle'));
-		flushSync();
-		expect(mcpDetails.textContent).toContain('/mcp');
-		expect(mcpDetails.textContent).toContain('open-source-life');
-		expect(mcpDetails.textContent).toContain('test-key');
+		expect(document.body.textContent).not.toContain('MCP setup');
 	});
 
 	it('manages external collector scripts through the Collectors panel with script-defined env vars only', async () => {

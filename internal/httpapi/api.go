@@ -578,6 +578,8 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-updates:
 		case <-tick.C:
+			fmt.Fprint(w, "event: ping\ndata: {}\n\n")
+			flusher.Flush()
 		}
 	}
 }

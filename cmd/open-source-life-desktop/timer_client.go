@@ -457,6 +457,19 @@ func (c *timerAPIClient) StartTimer(ctx context.Context, seed *timerEntry, now t
 func (c *timerAPIClient) StopTimer(ctx context.Context, now time.Time) (timerState, error) {
 	return c.timer(ctx, "/stop", app.TimerCommand{EndTime: now.Format(time.RFC3339Nano)}, now)
 }
+func (c *timerAPIClient) SyncMesh(ctx context.Context) error {
+	res, err := c.doRequest(ctx, http.MethodPost, "/api/v1/mesh/sync?reconnect=1", []byte("{}"))
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return fmt.Errorf("mesh sync: %s", res.Status)
+	}
+	return nil
+}
+
+const sseIdleTimeout = 45 * time.Second
 
 // WatchEvents connects to /api/v1/events and invokes onTimeChange whenever an
 // invalidation for time_entries arrives. Returns the latest seen event cursor.
@@ -465,7 +478,9 @@ func (c *timerAPIClient) WatchEvents(ctx context.Context, cursor string, onTimeC
 	if cursor != "" {
 		endpoint += "?cursor=" + url.QueryEscape(cursor)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return cursor, err
 	}
@@ -485,10 +500,22 @@ func (c *timerAPIClient) WatchEvents(ctx context.Context, cursor string, onTimeC
 		return cursor, fmt.Errorf("events status %d", res.StatusCode)
 	}
 
-	return readSSEInvalidations(res.Body, cursor, onTimeChange)
+	watchdog := time.AfterFunc(sseIdleTimeout, func() {
+		cancelStream()
+		_ = res.Body.Close()
+	})
+	defer watchdog.Stop()
+
+	return readSSEInvalidationsWithActivity(res.Body, cursor, onTimeChange, func() {
+		watchdog.Reset(sseIdleTimeout)
+	})
 }
 
 func readSSEInvalidations(r io.Reader, cursor string, onTimeChange func()) (string, error) {
+	return readSSEInvalidationsWithActivity(r, cursor, onTimeChange, nil)
+}
+
+func readSSEInvalidationsWithActivity(r io.Reader, cursor string, onTimeChange func(), onActivity func()) (string, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
 	var eventName string
@@ -519,6 +546,9 @@ func readSSEInvalidations(r io.Reader, cursor string, onTimeChange func()) (stri
 	}
 
 	for scanner.Scan() {
+		if onActivity != nil {
+			onActivity()
+		}
 		line := scanner.Text()
 		if line == "" {
 			flush()

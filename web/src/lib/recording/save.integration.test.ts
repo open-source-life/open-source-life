@@ -84,7 +84,7 @@ describe.skipIf(!process.env.OSL_RECORDING_TEST_BINARY)('recording with the real
 		await store.recorder.retrySave();
 		expect(store.recorder.error).toBe('');
 		expect(store.recorder.pending).toBeNull();
-		const relPath = `media/${file.name}`;
+		const relPath = `Inbox/${file.name}`;
 		const bytes = await fetch(store.api.wikiFileUrl(relPath));
 		expect(bytes.ok).toBe(true);
 		expect(await bytes.text()).toBe(`${mode} fixture bytes`);
@@ -107,7 +107,7 @@ describe.skipIf(!process.env.OSL_RECORDING_TEST_BINARY)('recording with the real
 		await store.recorder.retrySave();
 		expect(store.recorder.error).toBe('');
 		expect(await recordingBackup().list()).toEqual([]);
-		const bytes = await fetch(store.api.wikiFileUrl(`media/${file.name}`));
+		const bytes = await fetch(store.api.wikiFileUrl(`Inbox/${file.name}`));
 		expect(await bytes.text()).toBe('recoverable');
 	}, 15000);
 });

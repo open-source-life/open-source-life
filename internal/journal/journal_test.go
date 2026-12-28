@@ -214,7 +214,7 @@ func TestLiveStreamProjectionForWeek(t *testing.T) {
 		Hypothesis: "Streams project directly without SyncWeek.",
 		Method:     "Track time and write notes.",
 		Metrics: []Metric{
-			{Key: "focus_time", Values: []*float64{nil, nil, f64(1800), nil, nil, nil, nil}},
+			{Key: "focus_time", Stream: "time_entries", Values: []*float64{nil, nil, f64(1800), nil, nil, nil, nil}},
 		},
 	}
 	item, err := WeekToItem("2026-w51", week, nil, def, nil)

@@ -47,12 +47,13 @@ type WeekDataset struct {
 
 // FormulaMetricResult summarizes a single metric's live evaluation.
 type FormulaMetricResult struct {
-	Key               string     `json:"key"`
-	Scope             string     `json:"scope"`
-	Value             *float64   `json:"value"`
-	Values            []*float64 `json:"values,omitempty"`
-	ReferencedSources []string   `json:"referencedSources,omitempty"`
-	Error             string     `json:"error,omitempty"`
+	Key               string       `json:"key"`
+	Scope             string       `json:"scope"`
+	Value             *float64     `json:"value"`
+	Values            []*float64   `json:"values,omitempty"`
+	ReferencedSources []string     `json:"referencedSources,omitempty"`
+	MatchedRecords    []LiveRecord `json:"-"`
+	Error             string       `json:"error,omitempty"`
 }
 
 // FormulaExpr is a parsed, immutable formula AST.
@@ -123,6 +124,60 @@ func ExtractFormulaSources(raw string) []string {
 		}
 	}
 	walk(expr.root)
+	return out
+}
+
+// extractFilteredFormulaSources returns explicit source keys (excluding "*") that appear
+// in at least one filtered stream-aggregation call within the evaluated value branches.
+func extractFilteredFormulaSources(root fNode) map[string]bool {
+	out := map[string]bool{}
+	var walk func(n fNode)
+	walk = func(n fNode) {
+		switch x := n.(type) {
+		case *fUnary:
+			walk(x.x)
+		case *fBinary:
+			walk(x.left)
+			walk(x.right)
+		case *fCall:
+			fn := strings.ToLower(x.name)
+			if fn == "if" && len(x.args) == 3 {
+				walk(x.args[1])
+				walk(x.args[2])
+				return
+			}
+			if isStreamAggFunc(fn) {
+				var sources []string
+				hasFilter := false
+				for _, arg := range x.args {
+					switch a := arg.(type) {
+					case *fString:
+						k := strings.TrimSpace(a.val)
+						if k != "" && k != "*" {
+							sources = append(sources, k)
+						}
+					case *fBinary:
+						if id, ok := a.left.(*fIdent); ok {
+							if strings.EqualFold(strings.TrimSpace(id.name), "field") && a.op == tokEq {
+								continue
+							}
+							hasFilter = true
+						}
+					}
+				}
+				if hasFilter {
+					for _, k := range sources {
+						out[k] = true
+					}
+				}
+				return
+			}
+			for _, arg := range x.args {
+				walk(arg)
+			}
+		}
+	}
+	walk(root)
 	return out
 }
 
@@ -762,9 +817,38 @@ func isDualMathFunc(fn string) bool {
 // --- Evaluator ---
 
 type formulaEvalCtx struct {
-	dataset       *WeekDataset
-	resolveMetric func(key string, dayIdx int) (*float64, error)
-	steps         int
+	dataset         *WeekDataset
+	resolveMetric   func(key string, dayIdx int) (*float64, error)
+	filteredSources map[string]bool
+	onMatch         func(recs []LiveRecord)
+	suppressCollect bool
+	steps           int
+}
+
+func (c *formulaEvalCtx) recordMatches(sources []string, filters []recordFilter, recs []LiveRecord) {
+	if c.onMatch == nil || c.suppressCollect || len(recs) == 0 {
+		return
+	}
+	for _, s := range sources {
+		if s == "*" {
+			return
+		}
+	}
+	if len(filters) == 0 && len(c.filteredSources) > 0 {
+		kept := make([]LiveRecord, 0, len(recs))
+		for _, r := range recs {
+			if c.filteredSources[r.SourceKey] || c.filteredSources[r.StreamID] {
+				continue
+			}
+			kept = append(kept, r)
+		}
+		if len(kept) == 0 {
+			return
+		}
+		c.onMatch(kept)
+		return
+	}
+	c.onMatch(recs)
 }
 
 // evalDay evaluates the expression for a specific day index (0..6) or whole week (dayIdx == -1).
@@ -1046,7 +1130,10 @@ func (c *formulaEvalCtx) evalCall(call *fCall, dayIdx int) (*float64, error) {
 		if len(call.args) != 3 {
 			return nil, fmt.Errorf("if() expects 3 arguments: if(cond, then, else)")
 		}
+		prevSuppress := c.suppressCollect
+		c.suppressCollect = true
 		cond, err := c.evalNode(call.args[0], dayIdx)
+		c.suppressCollect = prevSuppress
 		if err != nil {
 			return nil, err
 		}
@@ -1245,7 +1332,10 @@ func (c *formulaEvalCtx) evalStreamAgg(fn string, args []fNode, dayIdx int) (*fl
 					}
 				}
 			} else {
+				prevSuppress := c.suppressCollect
+				c.suppressCollect = true
 				v, err := c.evalNode(x.right, dayIdx)
+				c.suppressCollect = prevSuppress
 				if err != nil {
 					return nil, err
 				}
@@ -1279,6 +1369,7 @@ func (c *formulaEvalCtx) evalStreamAgg(fn string, args []fNode, dayIdx int) (*fl
 		for d := 0; d < 7; d++ {
 			recs := c.matchRecords(sources, filters, d)
 			if len(recs) > 0 {
+				c.recordMatches(sources, filters, recs)
 				days++
 			}
 		}
@@ -1286,6 +1377,7 @@ func (c *formulaEvalCtx) evalStreamAgg(fn string, args []fNode, dayIdx int) (*fl
 	}
 
 	recs := c.matchRecords(sources, filters, dayIdx)
+	c.recordMatches(sources, filters, recs)
 
 	switch fn {
 	case "count":
@@ -1773,8 +1865,13 @@ func EvaluateWeekMetrics(dataset *WeekDataset, measures map[string]Measure, metr
 			return nil
 		}
 
+		var matched []LiveRecord
 		ctx := &formulaEvalCtx{
-			dataset: dataset,
+			dataset:         dataset,
+			filteredSources: extractFilteredFormulaSources(parsed[idx].root),
+			onMatch: func(recs []LiveRecord) {
+				matched = append(matched, recs...)
+			},
 			resolveMetric: func(refKey string, dayIdx int) (*float64, error) {
 				targetIdx, ok := byKey[refKey]
 				if !ok {
@@ -1800,6 +1897,7 @@ func EvaluateWeekMetrics(dataset *WeekDataset, measures map[string]Measure, metr
 				return nil
 			}
 			results[idx].Value = val
+			results[idx].MatchedRecords = matched
 			return nil
 		}
 
@@ -1815,6 +1913,7 @@ func EvaluateWeekMetrics(dataset *WeekDataset, measures map[string]Measure, metr
 		}
 		results[idx].Values = vals
 		results[idx].Value = Summarize(vals, summary)
+		results[idx].MatchedRecords = matched
 		return nil
 	}
 

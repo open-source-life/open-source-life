@@ -10,7 +10,9 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class LocalNodeEndpoint(val origin: String, val token: String, val capability: String = "")
 
@@ -22,6 +24,10 @@ data class LocalNodeEndpoint(val origin: String, val token: String, val capabili
 object LocalNodeManager {
     private val lock = Any()
     private val networkCallbackRegistered = AtomicBoolean(false)
+    private val meshSyncExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "osl-mesh-sync").apply { isDaemon = true }
+    }
+    private val lastMeshNudgeMs = AtomicLong(0L)
 
     @Volatile private var process: Process? = null
     @Volatile private var activeOrigin: String? = null
@@ -86,11 +92,13 @@ object LocalNodeManager {
             )
             pb.directory(dir)
             pb.redirectErrorStream(true)
+            val storageRoot = AndroidVaultStorage.primaryStorageRoot()
             pb.environment().apply {
                 put("HOME", appContext.filesDir.absolutePath)
                 put("TMPDIR", appContext.cacheDir.absolutePath)
                 put("SSL_CERT_DIR", "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts")
                 put("OSL_DNS_FILE", dnsFile.absolutePath)
+                if (storageRoot.isNotEmpty()) put("OSL_STORAGE_ROOT", storageRoot)
                 if (initialDns.isNotEmpty()) put("OSL_DNS", initialDns)
             }
 
@@ -126,6 +134,21 @@ object LocalNodeManager {
         if (clusterKey.isNotBlank()) body.put("cluster_key", clusterKey.trim())
         if (name.isNotBlank()) body.put("name", name.trim())
         return ServerClient(ep.origin, ep.token).request("/api/v1/mesh/peers", body).json
+    }
+
+    /** Asynchronously wakes the local node's mesh sync (and optionally reconnects SSE streams). */
+    fun nudgeMeshSync(reconnect: Boolean = false, minIntervalMs: Long = 2_000L) {
+        val origin = activeOrigin ?: return
+        val token = activeToken ?: return
+        if (!isRunning()) return
+        val now = System.currentTimeMillis()
+        val prev = lastMeshNudgeMs.get()
+        if (now - prev < minIntervalMs) return
+        if (!lastMeshNudgeMs.compareAndSet(prev, now)) return
+        meshSyncExecutor.execute {
+            val path = if (reconnect) "/api/v1/mesh/sync?reconnect=1" else "/api/v1/mesh/sync"
+            runCatching { ServerClient(origin, token).request(path, JSONObject()) }
+        }
     }
 
     fun stop() {
@@ -221,6 +244,7 @@ object LocalNodeManager {
 
                 override fun onAvailable(network: Network) {
                     refreshDnsServers(context, dnsFile)
+                    nudgeMeshSync(reconnect = true, minIntervalMs = 1_500L)
                 }
             })
         }

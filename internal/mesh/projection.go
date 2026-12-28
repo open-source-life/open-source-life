@@ -9,10 +9,11 @@ import (
 func (n *Node) ReplayPending(ctx context.Context) error {
 	n.receiveMu.Lock()
 	defer n.receiveMu.Unlock()
-	return n.projectPending(ctx)
+	return n.projectPending(ctx, "")
 }
 
-func (n *Node) projectPending(ctx context.Context) error {
+func (n *Node) projectPending(ctx context.Context, fromPeerURL string) error {
+	projected := false
 	for {
 		rows, err := n.db.QueryContext(ctx, "SELECT seq,id,author,prev,hlc,node_id,kind,entity_id,payload,sig FROM mesh_ops WHERE pending=1 ORDER BY seq LIMIT 200")
 		if err != nil {
@@ -21,6 +22,9 @@ func (n *Node) projectPending(ctx context.Context) error {
 		ops, err := scanOps(rows)
 		rows.Close()
 		if err != nil || len(ops) == 0 {
+			if err == nil && projected && (fromPeerURL == "" || n.hasOtherPeers(ctx, fromPeerURL)) {
+				n.triggerPush()
+			}
 			return err
 		}
 		var batch []Op
@@ -43,8 +47,8 @@ func (n *Node) projectPending(ctx context.Context) error {
 			if _, err := n.db.ExecContext(ctx, "UPDATE mesh_ops SET pending=0 WHERE seq=?", op.Seq); err != nil {
 				return err
 			}
-			n.broadcast(op)
-			n.triggerPush()
+			projected = true
+			n.notifySubscribers()
 		}
 	}
 }

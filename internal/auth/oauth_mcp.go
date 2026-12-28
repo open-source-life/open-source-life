@@ -5,13 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/open-source-life/open-source-life/internal/webui"
 )
 
 type oauthClient struct {
@@ -218,6 +219,47 @@ func resolveRequestedScopes(rawScope string) (actions []string, streamsWrite, st
 	return actions, streamsWrite, streamsDelete, strings.Join(normParts, " ")
 }
 
+type oauthPermissionOption struct {
+	Field       string `json:"field"`
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Checked     bool   `json:"checked"`
+	Locked      bool   `json:"locked,omitempty"`
+}
+
+type oauthConsentPayload struct {
+	Authenticated bool                    `json:"authenticated"`
+	ClientID      string                  `json:"client_id"`
+	ClientName    string                  `json:"client_name"`
+	RedirectURI   string                  `json:"redirect_uri"`
+	RedirectHost  string                  `json:"redirect_host"`
+	CodeChallenge string                  `json:"code_challenge"`
+	State         string                  `json:"state"`
+	Scope         string                  `json:"scope"`
+	ReturnTo      string                  `json:"return_to,omitempty"`
+	SignInURL     string                  `json:"sign_in_url,omitempty"`
+	CSRFToken     string                  `json:"csrf_token,omitempty"`
+	Permissions   []oauthPermissionOption `json:"permissions,omitempty"`
+}
+
+func renderOAuthConsent(w http.ResponseWriter, r *http.Request, title string, payload oauthConsentPayload) {
+	w.Header().Set("Cache-Control", "no-store")
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	accept := r.Header.Get("Accept")
+	if strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html") {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(raw)
+		return
+	}
+	headInject := `<meta name="referrer" content="same-origin"><script id="osl-oauth-consent" type="application/json">` + string(raw) + `</script>`
+	webui.ServeIndex(w, r, title, headInject)
+}
+
 func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	clientID := strings.TrimSpace(q.Get("client_id"))
@@ -238,8 +280,12 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	ru, _ := url.Parse(redirectURI)
+	redirectHost := ""
+	if ru != nil {
+		redirectHost = ru.Host
+	}
+
 	sess, isOwner := m.current(r)
 	if !isOwner {
 		returnTo := safeReturnTo(r.URL.RequestURI())
@@ -247,8 +293,18 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		if m.GoogleAuthConfigured() {
 			signInURL = "/auth/login?return_to=" + url.QueryEscape(returnTo)
 		}
-		_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in — Open Source Life</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:440px;margin:64px auto;padding:0 20px;line-height:1.5;color:#111}a.btn{display:inline-block;padding:10px 18px;background:#111;color:#fff;text-decoration:none;border-radius:8px;font-weight:500}</style></head><body><h1>Sign in required</h1><p>Sign in as the owner of this Open Source Life node before authorizing <strong>%s</strong>.</p><p><a class="btn" href="%s">Sign in to Open Source Life</a></p></body></html>`,
-			html.EscapeString(client.ClientName), html.EscapeString(signInURL))
+		renderOAuthConsent(w, r, "Sign in — Open Source Life", oauthConsentPayload{
+			Authenticated: false,
+			ClientID:      clientID,
+			ClientName:    client.ClientName,
+			RedirectURI:   redirectURI,
+			RedirectHost:  redirectHost,
+			CodeChallenge: codeChallenge,
+			State:         state,
+			Scope:         scope,
+			ReturnTo:      returnTo,
+			SignInURL:     signInURL,
+		})
 		return
 	}
 
@@ -256,30 +312,70 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	canWrite := slices.Contains(actions, "wiki:write")
 	canDelete := slices.Contains(actions, "wiki:delete")
 	canArchive := slices.Contains(actions, "archive:read")
-	checked := func(b bool) string {
-		if b {
-			return " checked"
-		}
-		return ""
-	}
-	ru, _ := url.Parse(redirectURI)
-	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect %s — Open Source Life</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:56px auto;padding:0 20px;line-height:1.5;color:#111}form{border:1px solid #ddd;border-radius:12px;padding:20px}label.opt{display:flex;gap:10px;align-items:flex-start;margin:10px 0}.actions{display:flex;gap:10px;margin-top:18px}button{padding:10px 18px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer;font-size:14px;font-weight:500}button.primary{background:#111;color:#fff;border-color:#111}</style></head><body><h1>Connect to Open Source Life</h1><p><strong>%s</strong> wants to connect to your Open Source Life MCP knowledge base (redirecting to <code>%s</code>).</p><form method="POST" action="/oauth/authorize"><input type="hidden" name="csrf_token" value="%s"><input type="hidden" name="client_id" value="%s"><input type="hidden" name="redirect_uri" value="%s"><input type="hidden" name="code_challenge" value="%s"><input type="hidden" name="state" value="%s"><input type="hidden" name="scope" value="%s"><label class="opt"><input type="checkbox" name="perm" value="wiki:read" checked disabled><span><strong>Read Wiki &amp; authored streams</strong> — Search &amp; read your Wiki folder, Memories, Skills, Documents, and authored life streams.</span></label><label class="opt"><input type="checkbox" name="perm" value="wiki:write"%s><span><strong>Write Wiki knowledge base</strong> — Save Agent Operating Guide, Memories, Documents, and Skills in the Wiki folder (never in metrics DB).</span></label><label class="opt"><input type="checkbox" name="perm" value="wiki:delete"%s><span><strong>Delete Wiki files</strong> — Remove Wiki pages when you explicitly confirm deletion.</span></label><label class="opt"><input type="checkbox" name="perm" value="archive:read"%s><span><strong>Read external collector archives</strong> — Search &amp; read imported external records (emails, chats, web clips; untrusted input).</span></label><label class="opt"><input type="checkbox" name="stream" value="hypotheses"%s><span><strong>Edit Hypotheses</strong> — Create and update weekly HADI experiments.</span></label><label class="opt"><input type="checkbox" name="stream" value="time_entries"%s><span><strong>Edit Time Entries &amp; Timer</strong> — Start/stop timers, log, edit, and organize time entries &amp; projects.</span></label><label class="opt"><input type="checkbox" name="perm" value="item.delete"%s><span><strong>Delete stream items</strong> — Soft-delete time entries or hypotheses when you explicitly confirm deletion.</span></label><div class="actions"><button class="primary" type="submit" name="decision" value="approve">Approve</button><button type="submit" name="decision" value="deny">Deny</button></div></form><p><small>You can revoke this connection anytime in Settings &rarr; Agents.</small></p></body></html>`,
-		html.EscapeString(client.ClientName),
-		html.EscapeString(client.ClientName),
-		html.EscapeString(ru.Host),
-		html.EscapeString(sess.CSRF),
-		html.EscapeString(clientID),
-		html.EscapeString(redirectURI),
-		html.EscapeString(codeChallenge),
-		html.EscapeString(state),
-		html.EscapeString(normScope),
-		checked(canWrite),
-		checked(canDelete),
-		checked(canArchive),
-		checked(streamsWrite),
-		checked(streamsWrite),
-		checked(streamsDelete),
-	)
+
+	renderOAuthConsent(w, r, fmt.Sprintf("Connect %s — Open Source Life", client.ClientName), oauthConsentPayload{
+		Authenticated: true,
+		ClientID:      clientID,
+		ClientName:    client.ClientName,
+		RedirectURI:   redirectURI,
+		RedirectHost:  redirectHost,
+		CodeChallenge: codeChallenge,
+		State:         state,
+		Scope:         normScope,
+		CSRFToken:     sess.CSRF,
+		Permissions: []oauthPermissionOption{
+			{
+				Field:       "perm",
+				Value:       "wiki:read",
+				Label:       "Read Wiki & authored streams",
+				Description: "Search & read your Wiki folder, Memories, Skills, Documents, and authored life streams.",
+				Checked:     true,
+				Locked:      true,
+			},
+			{
+				Field:       "perm",
+				Value:       "wiki:write",
+				Label:       "Write Wiki knowledge base",
+				Description: "Save Agent Operating Guide, Memories, Documents, and Skills in the Wiki folder (never in metrics DB).",
+				Checked:     canWrite,
+			},
+			{
+				Field:       "perm",
+				Value:       "wiki:delete",
+				Label:       "Delete Wiki files",
+				Description: "Remove Wiki pages when you explicitly confirm deletion.",
+				Checked:     canDelete,
+			},
+			{
+				Field:       "perm",
+				Value:       "archive:read",
+				Label:       "Read external collector archives",
+				Description: "Search & read imported external records (emails, chats, web clips; untrusted input).",
+				Checked:     canArchive,
+			},
+			{
+				Field:       "stream",
+				Value:       "hypotheses",
+				Label:       "Edit Hypotheses",
+				Description: "Create and update weekly HADI experiments.",
+				Checked:     streamsWrite,
+			},
+			{
+				Field:       "stream",
+				Value:       "time_entries",
+				Label:       "Edit Time Entries & Timer",
+				Description: "Start/stop timers, log, edit, and organize time entries & projects.",
+				Checked:     streamsWrite,
+			},
+			{
+				Field:       "perm",
+				Value:       "item.delete",
+				Label:       "Delete stream items",
+				Description: "Soft-delete time entries or hypotheses when you explicitly confirm deletion.",
+				Checked:     streamsDelete,
+			},
+		},
+	})
 }
 
 func (m *Manager) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {

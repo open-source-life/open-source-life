@@ -75,6 +75,9 @@ class TimerNotificationTest {
         val sseStream = ("""
             : connected
 
+            event: ping
+            data: {}
+
             id: 1
             event: invalidate
             data: {"stream_id":"notes","kind":"item.create"}
@@ -90,6 +93,22 @@ class TimerNotificationTest {
         }
         client.watchEvents(shouldContinue = { true }) { hits++ }
         assertEquals(1, hits)
+    }
+
+    @Test fun sseWatcherRefreshesBothStreamsOnResetEvent() {
+        val sseStream = ("""
+            : connected
+
+            event: reset
+            data: {}
+        """.trimIndent() + "\n\n").toByteArray()
+
+        val seen = mutableListOf<WatchEventKind>()
+        val client = TimerSyncClient("https://example.test", "secret-token") { url ->
+            MockConnection(url, 200, sseStream)
+        }
+        client.watchWidgetEvents(shouldContinue = { true }) { seen.add(it) }
+        assertEquals(listOf(WatchEventKind.TIME_ENTRIES, WatchEventKind.HYPOTHESES), seen)
     }
 
     @Test fun buildsOngoingRunningAndIdleNotificationsWithActions() {

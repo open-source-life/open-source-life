@@ -111,4 +111,6 @@
     <string name="launcher_stopwatch_manage_title">Stopwatch</string>
     <string name="launcher_stopwatch_edit_title">Edit timer</string>
     <string name="launcher_dash">—</string>
+    <string name="vault_folder_unsupported">Choose a folder on device storage (not a cloud provider).</string>
+    <string name="vault_picker_unavailable">Couldn’t open folder picker.</string>
 </resources>

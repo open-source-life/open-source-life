@@ -430,3 +430,307 @@ func TestFormulaEdgeCasesAndValidation(t *testing.T) {
 		t.Fatalf("unexpected <= 0 target scoring: goalDays=%d daysMet=%v", m.GoalDays, m.DaysMet)
 	}
 }
+
+func TestScopedPublicObservationProjectionPreventsCalendarLeaks(t *testing.T) {
+	ctx := context.Background()
+	st, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a, err := app.New(ctx, st, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, def := range []model.Definition{
+		{
+			ID: "toggl", DefinitionVersion: 1, Label: "Toggl", SchemaRef: "archive.record.v1", Origin: "authored",
+			Fields: []model.Field{
+				{Path: "title", Label: "Title", Type: "string", Editable: true},
+				{Path: "project", Label: "Project", Type: "string", Editable: true},
+				{Path: "start_time", Label: "Start", Type: "datetime", TimeRole: "start", Editable: true},
+				{Path: "end_time", Label: "End", Type: "datetime", TimeRole: "end", Editable: true},
+			},
+			Display: model.Display{Renderer: "generic", TitleField: "title"},
+		},
+		{
+			ID: "private_diary", DefinitionVersion: 1, Label: "Private Diary", SchemaRef: "archive.record.v1", Origin: "authored",
+			Fields: []model.Field{
+				{Path: "title", Label: "Title", Type: "string", Editable: true},
+				{Path: "recorded_at", Label: "Recorded at", Type: "datetime", TimeRole: "start", Editable: true},
+			},
+			Display: model.Display{Renderer: "generic", TitleField: "title"},
+		},
+	} {
+		if err := a.StoreDefinition(ctx, def); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Week 2026-w51: Mon 2026-12-14 .. Sun 2026-12-20 (UTC).
+	// Seed time_entries across multiple projects + a running personal timer + a private diary note + toggl entries.
+	ops := []model.Operation{
+		{
+			ID: "op-osl-1", DeviceID: "d", Kind: "item.create", ItemID: "te-osl-1", SchemaVersion: 1,
+			EditedAt: "2026-12-14T11:00:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "time_entries", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Build mesh sync", "project": "Open Source Life",
+					"start_time": "2026-12-14T09:00:00Z", "end_time": "2026-12-14T11:00:00Z",
+				},
+			},
+		},
+		{
+			ID: "op-osl-overnight", DeviceID: "d", Kind: "item.create", ItemID: "te-osl-2", SchemaVersion: 1,
+			EditedAt: "2026-12-15T00:30:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "time_entries", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Late OSL release", "project": "Open Source Life",
+					"start_time": "2026-12-14T23:30:00Z", "end_time": "2026-12-15T00:30:00Z",
+				},
+			},
+		},
+		{
+			ID: "op-personal-1", DeviceID: "d", Kind: "item.create", ItemID: "te-priv-1", SchemaVersion: 1,
+			EditedAt: "2026-12-14T14:00:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "time_entries", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Private therapy session", "project": "Personal",
+					"start_time": "2026-12-14T13:00:00Z", "end_time": "2026-12-14T14:00:00Z",
+				},
+			},
+		},
+		{
+			ID: "op-running-personal", DeviceID: "d", Kind: "item.create", ItemID: "te-priv-running", SchemaVersion: 1,
+			EditedAt: "2026-12-15T11:00:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "time_entries", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Confidential call", "project": "Personal",
+					"start_time": "2026-12-15T11:00:00Z",
+				},
+			},
+		},
+		{
+			ID: "op-study-te", DeviceID: "d", Kind: "item.create", ItemID: "te-study-1", SchemaVersion: 1,
+			EditedAt: "2026-12-14T16:00:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "time_entries", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Read papers", "project": "Study",
+					"start_time": "2026-12-14T15:00:00Z", "end_time": "2026-12-14T16:00:00Z",
+				},
+			},
+		},
+		{
+			ID: "op-study-tg", DeviceID: "d", Kind: "item.create", ItemID: "tg-study-1", SchemaVersion: 1,
+			EditedAt: "2026-12-14T17:00:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "toggl", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Math exercises", "project": "Study",
+					"start_time": "2026-12-14T16:00:00Z", "end_time": "2026-12-14T17:00:00Z",
+				},
+			},
+		},
+		{
+			ID: "op-admin-tg", DeviceID: "d", Kind: "item.create", ItemID: "tg-admin-1", SchemaVersion: 1,
+			EditedAt: "2026-12-14T18:00:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "toggl", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Secret taxes", "project": "Admin",
+					"start_time": "2026-12-14T17:30:00Z", "end_time": "2026-12-14T18:00:00Z",
+				},
+			},
+		},
+		{
+			ID: "op-diary", DeviceID: "d", Kind: "item.create", ItemID: "diary-1", SchemaVersion: 1,
+			EditedAt: "2026-12-14T21:00:00Z", Dependencies: []string{},
+			Payload: model.Object{
+				"stream_id": "private_diary", "definition_version": 1,
+				"fields": model.Object{
+					"title": "Very private diary entry", "recorded_at": "2026-12-14T21:00:00Z",
+				},
+			},
+		},
+	}
+	for _, op := range ops {
+		if _, err := a.Apply(ctx, op); err != nil {
+			t.Fatalf("apply %s: %v", op.ID, err)
+		}
+	}
+
+	hypDef, err := a.Definition(ctx, "hypotheses", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	saveWeek := func(week Week, saved *RecordsFile) (Data, *RecordsFile) {
+		t.Helper()
+		item, err := WeekToItem("2026-w51", week, saved, hypDef, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Store.DB.ExecContext(ctx, "DELETE FROM items WHERE id=?", item.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.ImportItem(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		data, recs, err := Load(ctx, a, nil, "https://open-source-life.com", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Parse(data, now); err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+		return data, recs["2026-w51"]
+	}
+
+	assertNoLeaks := func(rec *RecordsFile, forbidden ...string) {
+		t.Helper()
+		if rec == nil {
+			return
+		}
+		for _, src := range rec.Sources {
+			for _, r := range src.Records {
+				for _, bad := range forbidden {
+					if strings.Contains(r.Title, bad) || strings.Contains(r.Text, bad) {
+						t.Fatalf("private record %q leaked into source %q (metric=%q)", r.Title, src.Name, src.Metric)
+					}
+				}
+			}
+		}
+	}
+
+	// 1. Specific project formula ONLY (Time NOT in Results, Highlighted, or All Data):
+	//    must expose ONLY "Open Source Life" records under metric name "Open Source Life", never "Time" or other projects.
+	_, rec := saveWeek(Week{
+		Title:      "OSL Focus Week",
+		Hypothesis: "Dedicate focused blocks to Open Source Life.",
+		Method:     "Track Open Source Life project.",
+		Metrics: []Metric{
+			{
+				Key: "osl_project", Name: "Open Source Life", Unit: "s", Summary: "sum",
+				Formula: `net_time("time_entries", project="Open Source Life")`,
+			},
+			// Unbound duration metric with unit="s" must NEVER implicitly hijack time_entries.
+			{Key: "sleep", Name: "Sleep", Unit: "s", Summary: "sum", Values: make([]*float64, 7)},
+			// Filtered ratio & conditional & wildcard formulas must NEVER leak unfiltered calendar/diary.
+			{
+				Key: "osl_share", Name: "OSL Share", Unit: "%", Summary: "mean",
+				Formula: `round(net_time("time_entries", project="Open Source Life") / net_time("time_entries") * 100, 1)`,
+			},
+			{
+				Key: "osl_cond", Name: "OSL Conditional", Unit: "s", Summary: "sum",
+				Formula: `if(count("time_entries") > 0, net_time("time_entries", project="Open Source Life"), 0)`,
+			},
+			{
+				Key: "all_count", Name: "All Events Count", Summary: "sum",
+				Formula: `count("*")`,
+			},
+			// Weekly-scope filtered formula with overnight entry must split cleanly into day 1 & day 2 without duplicates.
+			{
+				Key: "osl_weekly", Name: "OSL Weekly", Unit: "s", Scope: "weekly",
+				Formula: `net_time("time_entries", project="Open Source Life")`,
+			},
+			// Multi-source filtered formula combines ONLY Study from toggl + time_entries.
+			{
+				Key: "study_multi", Name: "Study Combined", Unit: "s", Summary: "sum",
+				Formula: `net_time("toggl", "time_entries", project="Study")`,
+			},
+		},
+	}, nil)
+
+	if rec == nil {
+		t.Fatal("expected non-nil records")
+	}
+	assertNoLeaks(rec, "Private therapy", "Confidential call", "Secret taxes", "Very private diary")
+
+	byMetric := map[string]ObservationSource{}
+	for _, src := range rec.Sources {
+		byMetric[src.Metric] = src
+	}
+
+	oslSrc, ok := byMetric["osl_project"]
+	if !ok {
+		t.Fatalf("missing osl_project observation source: %+v", rec.Sources)
+	}
+	if oslSrc.Name != "Open Source Life" {
+		t.Fatalf("osl_project source name = %q, want %q (never raw stream name Time)", oslSrc.Name, "Open Source Life")
+	}
+	// Expect 3 segments: Mon 09:00-11:00, Mon 23:30-00:00, Tue 00:00-00:30.
+	if len(oslSrc.Records) != 3 {
+		t.Fatalf("osl_project records len = %d, want 3: %+v", len(oslSrc.Records), oslSrc.Records)
+	}
+	if _, leaked := byMetric["sleep"]; leaked {
+		t.Fatalf("unbound duration metric sleep hijacked time_entries: %+v", byMetric["sleep"])
+	}
+	if _, leaked := byMetric["all_count"]; leaked {
+		t.Fatalf("wildcard formula leaked raw observations: %+v", byMetric["all_count"])
+	}
+	if shareSrc := byMetric["osl_share"]; len(shareSrc.Records) != 3 {
+		t.Fatalf("osl_share should only include filtered OSL records (3), got %d: %+v", len(shareSrc.Records), shareSrc.Records)
+	}
+	if condSrc := byMetric["osl_cond"]; len(condSrc.Records) != 3 {
+		t.Fatalf("osl_cond should only include filtered OSL records (3), got %d: %+v", len(condSrc.Records), condSrc.Records)
+	}
+	if weeklySrc := byMetric["osl_weekly"]; len(weeklySrc.Records) != 3 || weeklySrc.Records[0].Day != 1 || weeklySrc.Records[2].Day != 2 {
+		t.Fatalf("osl_weekly should split overnight entry cleanly into 3 day segments, got: %+v", weeklySrc.Records)
+	}
+	if studySrc := byMetric["study_multi"]; len(studySrc.Records) != 2 {
+		t.Fatalf("study_multi should include exactly 2 Study records (1 time_entries + 1 toggl), got %d: %+v", len(studySrc.Records), studySrc.Records)
+	}
+
+	// 2. Results includes "time_entries" (aggregate total), while HighlightedMetrics & AllDataMetrics ONLY select "osl_project":
+	//    time_entries daily aggregate still computes, while ZERO raw time_entries records leak into public records!
+	data2, rec2 := saveWeek(Week{
+		Title:      "Results-Only Total Time",
+		Hypothesis: "Show total time aggregate only, stream only OSL calendar.",
+		Method:     "Track time.",
+		Metrics: []Metric{
+			{Key: "time_entries", Name: "Time", Unit: "s", Summary: "sum"},
+			{Key: "osl_project", Name: "Open Source Life", Unit: "s", Summary: "sum", Formula: `net_time("time_entries", project="Open Source Life")`},
+			{Key: "osl_ratio", Name: "OSL Ratio", Unit: "%", Summary: "mean", Formula: `round(metric("osl_project") / metric("time_entries") * 100, 1)`},
+		},
+		HighlightedMetrics: []string{"osl_project"},
+		AllDataMetrics:     []string{"osl_project"},
+	}, nil)
+
+	w2 := data2.Weeks["2026-w51"]
+	if w2.Metrics[0].Values[0] == nil || *w2.Metrics[0].Values[0] <= 0 {
+		t.Fatalf("expected time_entries aggregate reading on Mon, got %v", w2.Metrics[0].Values[0])
+	}
+	if rec2 == nil || len(rec2.Sources) != 1 || rec2.Sources[0].Metric != "osl_project" {
+		t.Fatalf("expected ONLY osl_project in public records, got: %+v", rec2)
+	}
+	assertNoLeaks(rec2, "Private therapy", "Confidential call", "Read papers", "Secret taxes")
+
+	// 3. Filtered formula matching ZERO records (even if stale saved observations existed):
+	//    must emit ZERO records and never fall back to unfiltered time_entries or stale saved records.
+	staleSaved := &RecordsFile{
+		Week: "2026-w51",
+		Sources: []ObservationSource{{
+			Name:    "Time",
+			Metric:  "nonexistent_project",
+			Records: []ObservationRecord{{Day: 1, Time: "13:00", Title: "Private therapy session"}},
+		}},
+	}
+	_, rec3 := saveWeek(Week{
+		Title:      "Zero Matches Week",
+		Hypothesis: "No entries yet for this project.",
+		Method:     "Filter to project with zero entries.",
+		Metrics: []Metric{
+			{Key: "nonexistent_project", Name: "New Project", Unit: "s", Summary: "sum", Formula: `net_time("time_entries", project="DoesNotExist")`},
+		},
+	}, staleSaved)
+	if rec3 != nil && len(rec3.Sources) > 0 {
+		t.Fatalf("expected zero public records when filtered formula matches nothing, got: %+v", rec3.Sources)
+	}
+}

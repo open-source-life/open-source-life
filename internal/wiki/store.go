@@ -152,35 +152,158 @@ func (s *Store) RootDir() string {
 // SetRootDir switches the live wiki directory (e.g. to point at an Obsidian vault)
 // and persists it in the local node's meta table.
 func (s *Store) SetRootDir(ctx context.Context, dir string) (string, error) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return "", errors.New("directory path is required")
-	}
-	if dir == "~" || strings.HasPrefix(dir, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if dir == "~" {
-				dir = home
-			} else {
-				dir = filepath.Join(home, dir[2:])
-			}
-		}
-	}
-	abs, err := prepareDir(dir, 0755)
+	resolvedInput, err := resolveRootDirInput(dir)
 	if err != nil {
 		return "", err
 	}
+	abs, err := prepareDir(resolvedInput, 0755)
+	if err != nil {
+		return "", formatDirAccessError(resolvedInput, err)
+	}
+	if err := verifyDirAccessible(abs); err != nil {
+		return "", formatDirAccessError(abs, err)
+	}
 	s.mu.Lock()
+	prevRoot := s.rootDir
 	s.rootMu.Lock()
 	s.rootDir = abs
 	s.rootMu.Unlock()
 	_, err = s.db.ExecContext(ctx, "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", MetaWikiDirKey, abs)
-	s.mu.Unlock()
 	if err != nil {
+		s.rootMu.Lock()
+		s.rootDir = prevRoot
+		s.rootMu.Unlock()
+		s.mu.Unlock()
 		return "", err
 	}
+	if prevRoot != abs {
+		s.materializeMissingLocked(ctx, abs)
+	}
+	s.mu.Unlock()
 	_, _ = s.Scan(ctx)
 	s.notify(ctx, "")
 	return abs, nil
+}
+
+func resolveRootDirInput(raw string) (string, error) {
+	dir := strings.TrimSpace(raw)
+	if len(dir) >= 2 && ((dir[0] == '"' && dir[len(dir)-1] == '"') || (dir[0] == '\'' && dir[len(dir)-1] == '\'')) {
+		dir = strings.TrimSpace(dir[1 : len(dir)-1])
+	}
+	if dir == "" {
+		return "", errors.New("directory path is required")
+	}
+
+	storageRoot := strings.TrimSpace(os.Getenv("OSL_STORAGE_ROOT"))
+	if storageRoot != "" {
+		storageRoot = filepath.Clean(storageRoot)
+		switch {
+		case dir == "~":
+			return storageRoot, nil
+		case strings.HasPrefix(dir, "~/"):
+			return filepath.Clean(filepath.Join(storageRoot, dir[2:])), nil
+		case dir == "/sdcard":
+			return storageRoot, nil
+		case strings.HasPrefix(dir, "/sdcard/"):
+			return filepath.Clean(filepath.Join(storageRoot, dir[len("/sdcard/"):])), nil
+		}
+		lower := strings.ToLower(dir)
+		if strings.HasPrefix(lower, "primary:") {
+			rest := strings.TrimPrefix(dir[len("primary:"):], "/")
+			if rest == "" {
+				return storageRoot, nil
+			}
+			return filepath.Clean(filepath.Join(storageRoot, rest)), nil
+		}
+		for _, prefix := range []string{"/internal storage", "internal storage", "/internal shared storage", "internal shared storage"} {
+			if lower == prefix {
+				return storageRoot, nil
+			}
+			if strings.HasPrefix(lower, prefix+"/") {
+				rest := strings.TrimPrefix(dir[len(prefix)+1:], "/")
+				if rest == "" {
+					return storageRoot, nil
+				}
+				return filepath.Clean(filepath.Join(storageRoot, rest)), nil
+			}
+		}
+		if !filepath.IsAbs(dir) {
+			return filepath.Clean(filepath.Join(storageRoot, dir)), nil
+		}
+		return filepath.Clean(dir), nil
+	}
+
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", errors.New("could not determine home directory")
+		}
+		if dir == "~" {
+			dir = home
+		} else {
+			dir = filepath.Join(home, dir[2:])
+		}
+	}
+	if !filepath.IsAbs(dir) {
+		return "", errors.New("use an absolute path (for example ~/Documents/ObsidianVault)")
+	}
+	return filepath.Clean(dir), nil
+}
+
+func formatDirAccessError(dir string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrPermission) {
+		if strings.TrimSpace(os.Getenv("OSL_STORAGE_ROOT")) != "" {
+			return fmt.Errorf("permission denied for %s — allow All files access for Open Source Life in Android settings: %w", dir, err)
+		}
+		return fmt.Errorf("permission denied for %s: %w", dir, err)
+	}
+	return err
+}
+
+func verifyDirAccessible(dir string) error {
+	if _, err := os.ReadDir(dir); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".osl-access-*")
+	if err != nil {
+		return err
+	}
+	probe := f.Name()
+	_ = f.Close()
+	_ = os.Remove(probe)
+	return nil
+}
+
+// materializeMissingLocked writes currently tracked non-deleted wiki files that
+// are not yet present in root from local CAS blobs, without overwriting existing
+// files in an Obsidian vault and without losing synced files when pointing to a
+// fresh folder.
+func (s *Store) materializeMissingLocked(ctx context.Context, root string) {
+	tracked, err := s.loadTrackedLocked(ctx)
+	if err != nil || len(tracked) == 0 {
+		return
+	}
+	for rel, cur := range tracked {
+		if cur.deleted || !s.HasBlob(cur.sha) {
+			continue
+		}
+		full, err := resolveInRoot(root, rel, true)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Lstat(full); err == nil {
+			continue
+		}
+		fi, err := s.copyBlobToFile(cur.sha, full)
+		if err != nil {
+			continue
+		}
+		mtime := fi.ModTime().UTC().Format(time.RFC3339Nano)
+		_, _ = s.db.ExecContext(ctx, "UPDATE wiki_files SET mtime=? WHERE path=?", mtime, rel)
+	}
 }
 
 func prepareDir(dir string, perm os.FileMode) (string, error) {
@@ -191,11 +314,23 @@ func prepareDir(dir string, perm os.FileMode) (string, error) {
 	if err := os.MkdirAll(abs, perm); err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
+	info, err := os.Stat(abs)
 	if err != nil {
 		return "", err
 	}
-	return resolved, nil
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", abs)
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err == nil {
+		return resolved, nil
+	}
+	if errors.Is(err, os.ErrPermission) {
+		// On Android, Lstat on an ancestor component (e.g. /storage/emulated) may
+		// return EACCES even when the vault folder itself is fully accessible.
+		return filepath.Clean(abs), nil
+	}
+	return "", err
 }
 
 func (s *Store) hlc() string {
@@ -261,12 +396,20 @@ func resolveInRoot(root, rel string, forWrite bool) (string, error) {
 		}
 	}
 	real, err := filepath.EvalSymlinks(check)
-	if err != nil {
+	if err == nil {
+		relReal, rerr := filepath.Rel(root, real)
+		if rerr != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+			return "", errors.New("path escapes wiki folder")
+		}
+	} else if errors.Is(err, os.ErrPermission) {
+		// On Android, EvalSymlinks walks from / and may hit EACCES on /storage/emulated
+		// even when the vault root and its descendants are accessible. Verify every
+		// path component inside root directly.
+		if verr := verifyNoSymlinksUnderRoot(root, check); verr != nil {
+			return "", verr
+		}
+	} else {
 		return "", err
-	}
-	relReal, err := filepath.Rel(root, real)
-	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
-		return "", errors.New("path escapes wiki folder")
 	}
 	if forWrite {
 		if info, e := os.Lstat(full); e == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -274,6 +417,32 @@ func resolveInRoot(root, rel string, forWrite bool) (string, error) {
 		}
 	}
 	return full, nil
+}
+
+func verifyNoSymlinksUnderRoot(root, target string) error {
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("path escapes wiki folder")
+	}
+	if rel == "." {
+		_, err := os.Stat(root)
+		return err
+	}
+	cur := root
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("path escapes wiki folder")
+		}
+	}
+	return nil
 }
 
 func isValidSHA256(sha string) bool {

@@ -57,7 +57,46 @@ class MainActivity : AppCompatActivity() {
         if (granted) TimerNotificationService.sync(this)
         pushPlatformStateToWeb()
     }
+    private val legacyStoragePermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val shouldPick = pendingVaultPickAfterStorageGrant
+        val initialPath = pendingVaultInitialPath
+        pendingVaultPickAfterStorageGrant = false
+        pendingVaultInitialPath = null
+        pushPlatformStateToWeb()
+        if (shouldPick) {
+            if (AndroidVaultStorage.hasAllFilesAccess(this)) {
+                launchVaultDirectoryPicker(initialPath)
+            } else {
+                pushVaultDirectoryPickResult("permission_denied")
+            }
+        }
+    }
+    private val vaultTreePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) {
+            pushVaultDirectoryPickResult("cancelled")
+            return@registerForActivityResult
+        }
+        val uri = result.data?.data
+        if (uri == null) {
+            pushVaultDirectoryPickResult("cancelled")
+            return@registerForActivityResult
+        }
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        val path = AndroidVaultStorage.resolveTreeUriToPath(this, uri)
+        if (path != null) {
+            pushVaultDirectoryPickResult("selected", path = path)
+        } else {
+            pushVaultDirectoryPickResult("error", error = getString(R.string.vault_folder_unsupported))
+        }
+    }
     private var askedNotificationPermission = false
+    private var pendingVaultPickAfterStorageGrant = false
+    private var pendingVaultInitialPath: String? = null
     private var pendingPath: String = "/"
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,10 +129,23 @@ class MainActivity : AppCompatActivity() {
         schedulePendingWebPermissionGrant()
         if (config.paired || (config.useLocalNode && LocalNodeManager.isAvailable(this))) {
             TimerNotificationService.sync(this)
+            if (config.useLocalNode && LocalNodeManager.isRunning()) {
+                LocalNodeManager.nudgeMeshSync(reconnect = false, minIntervalMs = 5_000L)
+            }
         }
         StopwatchWidgetProvider.requestRefresh(this)
         HypothesisWidgetProvider.requestRefresh(this)
         pushPlatformStateToWeb()
+        if (pendingVaultPickAfterStorageGrant) {
+            val initialPath = pendingVaultInitialPath
+            pendingVaultPickAfterStorageGrant = false
+            pendingVaultInitialPath = null
+            if (AndroidVaultStorage.hasAllFilesAccess(this)) {
+                launchVaultDirectoryPicker(initialPath)
+            } else {
+                pushVaultDirectoryPickResult("permission_denied")
+            }
+        }
     }
 
     override fun onPause() {
@@ -153,6 +205,8 @@ class MainActivity : AppCompatActivity() {
         .put("liveNotificationsSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA)
         .put("liveNotifications", TimerNotificationService.canPostPromotedNotifications(this))
         .put("localNode", config.useLocalNode && LocalNodeManager.isAvailable(this))
+        .put("storageAccess", AndroidVaultStorage.hasAllFilesAccess(this))
+        .put("storageRoot", AndroidVaultStorage.primaryStorageRoot())
         .toString()
 
     internal fun pushPlatformStateToWeb() {
@@ -187,6 +241,49 @@ class MainActivity : AppCompatActivity() {
         )
         runCatching { startActivity(intent) }
             .onFailure { Toast.makeText(this, R.string.launcher_action_failed, Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun openStorageAccessSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appIntent = AndroidVaultStorage.buildAllFilesAccessIntent(packageName)
+            if (runCatching { startActivity(appIntent) }.isSuccess) return
+            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            if (runCatching { startActivity(fallback) }.isSuccess) return
+            if (pendingVaultPickAfterStorageGrant) {
+                pendingVaultPickAfterStorageGrant = false
+                pendingVaultInitialPath = null
+                pushVaultDirectoryPickResult("error", error = getString(R.string.launcher_action_failed))
+            }
+            openAppDetailsSettings()
+            return
+        }
+        legacyStoragePermission.launch(
+            arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ),
+        )
+    }
+
+    private fun launchVaultDirectoryPicker(currentPath: String?) {
+        runCatching {
+            vaultTreePicker.launch(AndroidVaultStorage.buildOpenTreeIntent(currentPath))
+        }.onFailure {
+            pushVaultDirectoryPickResult("error", error = getString(R.string.vault_picker_unavailable))
+        }
+    }
+
+    internal fun pushVaultDirectoryPickResult(status: String, path: String? = null, error: String? = null) {
+        val target = web ?: return
+        if (!active || !trustedOrigin) return
+        val payload = JSONObject().put("status", status).apply {
+            if (!path.isNullOrBlank()) put("path", path)
+            if (!error.isNullOrBlank()) put("error", error)
+        }.toString()
+        target.evaluateJavascript(
+            "window.__oslVaultDirectoryPicked?.($payload);",
+            null,
+        )
     }
 
     internal fun ensureMediaAudioRouting() {
@@ -281,6 +378,27 @@ class MainActivity : AppCompatActivity() {
                 this@MainActivity.ensureMediaAudioRouting()
             }
         }
+
+        @JavascriptInterface
+        fun openStorageAccessSettings() {
+            runTrustedUi {
+                this@MainActivity.openStorageAccessSettings()
+            }
+        }
+
+        @JavascriptInterface
+        fun pickVaultDirectory(currentPath: String) {
+            runTrustedUi {
+                val normalized = currentPath.trim().ifEmpty { null }
+                if (AndroidVaultStorage.hasAllFilesAccess(this@MainActivity)) {
+                    launchVaultDirectoryPicker(normalized)
+                } else {
+                    pendingVaultPickAfterStorageGrant = true
+                    pendingVaultInitialPath = normalized
+                    this@MainActivity.openStorageAccessSettings()
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -302,6 +420,8 @@ class MainActivity : AppCompatActivity() {
         webPermission = null
         pendingPermissionGrant?.deny()
         pendingPermissionGrant = null
+        pendingVaultPickAfterStorageGrant = false
+        pendingVaultInitialPath = null
         ui.archive.removeView(old)
         old.destroy()
         ensureMediaAudioRouting()

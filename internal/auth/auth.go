@@ -268,7 +268,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			failure(w, 421, "unrecognized_host")
 			return
 		}
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.URL.Path == "/widget" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			w.Header().Set("Content-Security-Policy", "frame-ancestors *")
@@ -279,9 +279,20 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		// No cross-origin CORS permission is emitted, including for public reads.
-		if r.Header.Get("Origin") != "" && r.Header.Get("Origin") != origin {
-			failure(w, 403, "untrusted_origin")
-			return
+		reqOrigin := r.Header.Get("Origin")
+		if reqOrigin != "" && reqOrigin != origin {
+			// Same-origin HTML form POSTs to /oauth/authorize can arrive with Origin: null
+			// when an upstream reverse proxy or strict browser setting sends Referrer-Policy: no-referrer.
+			// oauthAuthorizePost still enforces owner session + synchronizer CSRF token.
+			secFetchSite := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
+			allowNullOAuthForm := r.Method == http.MethodPost &&
+				r.URL.Path == "/oauth/authorize" &&
+				reqOrigin == "null" &&
+				(secFetchSite == "" || strings.EqualFold(secFetchSite, "same-origin"))
+			if !allowNullOAuthForm {
+				failure(w, 403, "untrusted_origin")
+				return
+			}
 		}
 		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" {
 			// Browser owner sign-in with cluster key is protected by Host, Origin, Content-Type, and rate limits.

@@ -22,3 +22,8 @@
 5. **Live-streaming freshness everywhere (zero stale derived state)**
    - Every view, calculation, aggregation, hypothesis metric/formula, timeline, summary, chart, widget, API endpoint, and MCP query **must** stay continuously up to date in real time like a live stream — never waiting for a timer to stop, a manual refresh, or a daily cache rollover.
    - Running timers (`time_entries` with empty/null `end_time`) must always contribute their live elapsed duration up to `now` across all backends, caches, formulas, timelines, cards, detail views, native widgets, and read-only SQL views; caches must never serve stale time-dependent results while a timer is active.
+
+6. **Material 3 Expressive UI everywhere, minimum components (DRY, universal)**
+   - Every user-facing page, dialog, settings panel, auth/OAuth flow, and surface **must** follow Material 3 Expressive using the shared design system (`web/src/app.scss`) and existing shared components (`web/src/lib/components/` such as `Switch`, `Select`, `Chip`, `Disclosure`, `ConfirmSheet`, `OwnerSignIn`, `Icon`, `Skeleton`).
+   - Never serve ad-hoc standalone HTML pages or inline-styled form controls from Go handlers when a user-facing screen can be rendered by the embedded SvelteKit app (`web/`).
+   - Keep the component and CSS surface minimal, DRY, and universal: reuse or promote shared M3 Expressive components and global SCSS primitives (`.surface-card`, `.m3-group-list`, `.list-box`, `.btn`, `.pill`, `.chip`, `.notice-*`, `.gate-shell`) instead of creating one-off components or duplicating styles across views.

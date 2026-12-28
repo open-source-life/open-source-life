@@ -16,6 +16,7 @@ import {
 import {
 	baseWidthForRenderedColumnWidth,
 	captureHorizontalScrollAnchor,
+	cardDensity,
 	clampColumnWidthPx,
 	clampColumnWidthScale,
 	clampSidebarWidth,
@@ -34,6 +35,7 @@ import {
 	MAX_SIDEBAR_WIDTH_PX,
 	MIN_COLUMN_WIDTH_PX,
 	MIN_COLUMN_WIDTH_SCALE,
+	MIN_INTERVAL_HEIGHT_PX,
 	MIN_SIDEBAR_WIDTH_PX,
 	remapHorizontalScrollPosition,
 	resolveHorizontalScrollAnchor,
@@ -146,6 +148,139 @@ describe('timeline geometry, layout, and URL restoration', () => {
 		expect(cards[0].leftPct).not.toBe(cards[1].leftPct);
 	});
 
+	it('sizes interval sessions proportionally to their real duration and avoids fake lane splits across all streams', () => {
+		const timeStream = {
+			...FIXTURE_STREAMS[0],
+			id: 'time_entries',
+			label: 'Time'
+		};
+		const genericStream = {
+			...FIXTURE_STREAMS[0],
+			id: 'calendar',
+			label: 'Calendar'
+		};
+		const winStart = Date.parse('2026-12-28T18:00:00Z');
+		const at = (mins: number) => new Date(winStart + mins * 60_000).toISOString();
+		const nowMs = winStart + (5 * 60 + 41) * 60_000; // 23:41
+
+		// Back-to-back sequential sessions: 30m, 113m, 3m, 25m, 15m, plus a 7m50s running session.
+		const sessions = [
+			{
+				...FIXTURE_RECORDS[0],
+				id: 's1',
+				stream_id: 'time_entries',
+				event_time: at(35),
+				end_time: at(65),
+				payload: { title: 'On the way', project: 'Commute', project_color: '#6366f1', status: 'tracked' }
+			},
+			{
+				...FIXTURE_RECORDS[0],
+				id: 's2',
+				stream_id: 'time_entries',
+				event_time: at(65),
+				end_time: at(178),
+				payload: { title: 'OSL updates', project: 'OSL', project_color: '#0b57d0', status: 'tracked' }
+			},
+			{
+				...FIXTURE_RECORDS[0],
+				id: 's3',
+				stream_id: 'time_entries',
+				event_time: at(194),
+				end_time: at(197), // 3 min -> rawH = 3.6px at zoom 1.2, clamped visually to MIN_INTERVAL_HEIGHT_PX
+				payload: { title: 'Quick check', status: 'tracked' }
+			},
+			{
+				...FIXTURE_RECORDS[0],
+				id: 's4',
+				stream_id: 'time_entries',
+				event_time: at(197),
+				end_time: at(222), // 25 min immediately after 3 min session
+				payload: { title: 'On the way', status: 'tracked' }
+			},
+			{
+				...FIXTURE_RECORDS[0],
+				id: 's5',
+				stream_id: 'time_entries',
+				event_time: at(222),
+				end_time: at(237), // 15 min
+				payload: { title: 'Shower', status: 'tracked' }
+			},
+			{
+				...FIXTURE_RECORDS[0],
+				id: 'live',
+				stream_id: 'time_entries',
+				event_time: new Date(nowMs - (7 * 60 + 50) * 1000).toISOString(),
+				end_time: null,
+				payload: { title: 'OSL updates', status: 'running', fields: { title: 'OSL updates', end_time: null } }
+			}
+		];
+
+		for (const zoom of [0.08, 0.45, 1.2, 1.8]) {
+			const cards = layoutStreamCards(sessions, timeStream, winStart, zoom, 204, undefined, undefined, nowMs);
+			expect(cards).toHaveLength(sessions.length);
+
+			// None of these sequential sessions overlap in time, so every one keeps 100% column width.
+			for (const card of cards) {
+				expect(card.isInterval).toBe(true);
+				expect(card.widthPct).toBe(100);
+				expect(card.leftPct).toBe(0);
+			}
+
+			// Exact proportional height for each session (clamped only to MIN_INTERVAL_HEIGHT_PX).
+			const byId = new Map(cards.map((c) => [c.id, c]));
+			expect(byId.get('s1')!.height).toBeCloseTo(Math.max(MIN_INTERVAL_HEIGHT_PX, 30 * zoom), 5);
+			expect(byId.get('s2')!.height).toBeCloseTo(Math.max(MIN_INTERVAL_HEIGHT_PX, 113 * zoom), 5);
+			expect(byId.get('s3')!.height).toBeCloseTo(Math.max(MIN_INTERVAL_HEIGHT_PX, 3 * zoom), 5);
+			expect(byId.get('s4')!.height).toBeCloseTo(Math.max(MIN_INTERVAL_HEIGHT_PX, 25 * zoom), 5);
+			expect(byId.get('s5')!.height).toBeCloseTo(Math.max(MIN_INTERVAL_HEIGHT_PX, 15 * zoom), 5);
+
+			// Running session (7m50s) never balloons to 42px; at zoom >= 1.2 its bottom sits flush with now.
+			const live = byId.get('live')!;
+			const liveMinutes = (7 * 60 + 50) / 60;
+			expect(live.height).toBeCloseTo(Math.max(MIN_INTERVAL_HEIGHT_PX, liveMinutes * zoom), 5);
+			if (liveMinutes * zoom >= MIN_INTERVAL_HEIGHT_PX) {
+				const nowY = HEADER_HEIGHT + ((nowMs - winStart) / 60_000) * zoom;
+				expect(live.top + live.height).toBeCloseTo(nowY, 5);
+			}
+
+			// Per-record project color propagates universally.
+			expect(byId.get('s1')!.sourceColor).toBe('#6366f1');
+			expect(byId.get('s2')!.sourceColor).toBe('#0b57d0');
+			expect(byId.get('s3')!.sourceColor).toBeUndefined();
+		}
+
+		// Universal check on a non-time_entries stream (e.g. calendar events with subtitles & custom color).
+		const calEvents = [
+			{
+				...FIXTURE_RECORDS[0],
+				id: 'cal-1',
+				stream_id: 'calendar',
+				event_time: at(0),
+				end_time: at(15),
+				payload: { color: '#14b8a6', presentation: { kind: 'event', primary: 'Standup', secondary: 'Meet' } }
+			},
+			{
+				...FIXTURE_RECORDS[0],
+				id: 'cal-2',
+				stream_id: 'calendar',
+				event_time: at(15),
+				end_time: at(45),
+				payload: { color: 'javascript:alert(1)', presentation: { kind: 'event', primary: 'Design review', secondary: 'Room B' } }
+			}
+		];
+		const calCards = layoutStreamCards(calEvents, genericStream, winStart, 1.2, 204);
+		expect(calCards.map((c) => c.height)).toEqual([18, 36]);
+		expect(calCards.map((c) => c.widthPct)).toEqual([100, 100]);
+		expect(calCards[0].sourceColor).toBe('#14b8a6');
+		expect(calCards[1].sourceColor).toBeUndefined();
+
+		// Density adapts cleanly across sliver, mark, compact, and full sizes.
+		expect(cardDensity(200, 8)).toBe('sliver');
+		expect(cardDensity(30, 30)).toBe('mark');
+		expect(cardDensity(200, 18)).toBe('compact');
+		expect(cardDensity(200, 36)).toBe('full');
+	});
+
 	it('keeps all-day entries compact and readable in source and combined columns at every detailed zoom', () => {
 		const source = FIXTURE_STREAMS[0];
 		const start = '2026-11-24T00:00:00Z';
@@ -177,7 +312,7 @@ describe('timeline geometry, layout, and URL restoration', () => {
 				const appointment = cards.find(card => card.record.id === timed.id)!;
 				expect(appointment.top).toBe(HEADER_HEIGHT + 12 * 60 * zoom);
 				expect(appointment.isInterval).toBe(true);
-				expect(appointment.height).toBe(Math.max(30, 60 * zoom));
+				expect(appointment.height).toBe(Math.max(MIN_INTERVAL_HEIGHT_PX, 60 * zoom));
 				expect(appointment.widthPct).toBe(100);
 				// Reloading in another order or prepending a day must not rearrange the rows.
 				expect(layout([...allRecords].reverse())).toEqual(cards);

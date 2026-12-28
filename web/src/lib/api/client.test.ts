@@ -288,4 +288,81 @@ describe('HTTP client, scientific formatting, and historical errors', () => {
 			vi.unstubAllGlobals();
 		}
 	});
+
+	it('reconnects zombie EventSource when heartbeat pings stop arriving', () => {
+		vi.useFakeTimers();
+		const instances: Array<{
+			url: string;
+			closed: boolean;
+			onopen: (() => void) | null;
+			onerror: (() => void) | null;
+			listeners: Map<string, Array<(ev: MessageEvent) => void>>;
+			emit(type: string, data?: string, lastEventId?: string): void;
+		}> = [];
+
+		class FakeEventSource {
+			url: string;
+			closed = false;
+			onopen: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
+			constructor(url: string) {
+				this.url = url;
+				instances.push(this);
+			}
+			addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+				const list = this.listeners.get(type) ?? [];
+				list.push(cb);
+				this.listeners.set(type, list);
+			}
+			emit(type: string, data = '{}', lastEventId = '') {
+				for (const cb of this.listeners.get(type) ?? []) {
+					cb({ data, lastEventId } as MessageEvent);
+				}
+			}
+			close() {
+				this.closed = true;
+			}
+		}
+
+		vi.stubGlobal('EventSource', FakeEventSource as unknown as typeof EventSource);
+		try {
+			const client = new OslApiClient();
+			const statuses: boolean[] = [];
+			const stop = client.connectEvents({
+				cursor: '10',
+				idleTimeoutMs: 1000,
+				onInvalidate: () => {},
+				onStatusChange: (ok) => statuses.push(ok)
+			});
+
+			expect(instances).toHaveLength(1);
+			expect(instances[0].url).toBe('/api/v1/events?cursor=10');
+			instances[0].onopen?.();
+			expect(statuses).toEqual([true]);
+
+			// Regular pings keep the connection alive without reconnecting.
+			vi.advanceTimersByTime(700);
+			instances[0].emit('ping');
+			vi.advanceTimersByTime(700);
+			expect(instances).toHaveLength(1);
+			expect(instances[0].closed).toBe(false);
+
+			// Advance last cursor on an invalidation, then simulate a silently dead socket.
+			instances[0].emit('invalidate', '{"stream_id":"time_entries"}', '12');
+			vi.advanceTimersByTime(1000);
+
+			expect(instances[0].closed).toBe(true);
+			expect(instances).toHaveLength(2);
+			expect(instances[1].url).toBe('/api/v1/events?cursor=12');
+			instances[1].onopen?.();
+			expect(statuses).toEqual([true, false, true]);
+
+			stop();
+			expect(instances[1].closed).toBe(true);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
 });

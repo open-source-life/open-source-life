@@ -261,10 +261,10 @@
 
 <div class="app-shell" data-ready={appStore.ready}>
 	{#if appStore.isPrivateLocked}
-		<main class="private-gate">
-			<section class="surface-card private-card">
-				<div class="private-head">
-					<span class="private-icon" aria-hidden="true">
+		<main class="gate-shell">
+			<section class="surface-card gate-card">
+				<div class="gate-head">
+					<span class="gate-icon" aria-hidden="true">
 						<Icon name="lock" size={22} />
 					</span>
 					<div>
@@ -468,14 +468,6 @@
 		box-shadow: var(--shadow-lg);
 	}
 
-	.private-gate {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		padding: 24px 16px;
-	}
-
 	.startup-shell {
 		position: relative;
 		flex: 1;
@@ -487,44 +479,6 @@
 
 	.startup-pad {
 		width: min(var(--paper-max-w, 880px), 100%);
-	}
-
-	.private-card {
-		width: 100%;
-		max-width: 420px;
-		padding: 28px;
-		display: flex;
-		flex-direction: column;
-		gap: 20px;
-	}
-
-	.private-head {
-		display: flex;
-		align-items: flex-start;
-		gap: 12px;
-	}
-
-	.private-head h1 {
-		margin: 0;
-		font-size: 20px;
-		font-weight: 600;
-		line-height: 26px;
-	}
-
-	.private-head p {
-		margin: 4px 0 0;
-	}
-
-	.private-icon {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 40px;
-		height: 40px;
-		border-radius: var(--radius-md);
-		background: var(--surface-container-high, var(--bg-control));
-		color: var(--text-primary);
-		flex: none;
 	}
 
 	.app-shell {

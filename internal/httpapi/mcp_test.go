@@ -291,7 +291,7 @@ func TestMCPOAuth21PKCEAndWikiKnowledgeBase(t *testing.T) {
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	redirectURI := "https://chatgpt.com/connector_platform_oauth_redirect"
 
-	// Unauthenticated /oauth/authorize preserves return_to in sign-in link.
+	// Unauthenticated /oauth/authorize serves embedded SPA with return_to in consent payload.
 	unauthGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/oauth/authorize?"+url.Values{
 		"client_id":             {regResp.ClientID},
 		"redirect_uri":          {redirectURI},
@@ -302,8 +302,8 @@ func TestMCPOAuth21PKCEAndWikiKnowledgeBase(t *testing.T) {
 	}.Encode(), nil)
 	unauthW := httptest.NewRecorder()
 	handler.ServeHTTP(unauthW, unauthGet)
-	if unauthW.Code != http.StatusOK || !strings.Contains(unauthW.Body.String(), "return_to=") {
-		t.Fatalf("expected return_to on unauthenticated authorize page: %d %s", unauthW.Code, unauthW.Body.String())
+	if unauthW.Code != http.StatusOK || unauthW.Header().Get("Cache-Control") != "no-store" || !strings.Contains(unauthW.Body.String(), "osl-oauth-consent") || !strings.Contains(unauthW.Body.String(), "return_to=") {
+		t.Fatalf("expected SPA with return_to on unauthenticated authorize page: %d %s", unauthW.Code, unauthW.Body.String())
 	}
 
 	authGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/oauth/authorize?"+url.Values{
@@ -317,14 +317,66 @@ func TestMCPOAuth21PKCEAndWikiKnowledgeBase(t *testing.T) {
 	authGet.AddCookie(ownerCookie)
 	authGetW := httptest.NewRecorder()
 	handler.ServeHTTP(authGetW, authGet)
-	if authGetW.Code != http.StatusOK || !strings.Contains(authGetW.Body.String(), "ChatGPT") || !strings.Contains(authGetW.Body.String(), `name="stream" value="hypotheses"`) || !strings.Contains(authGetW.Body.String(), `name="stream" value="time_entries"`) || !strings.Contains(authGetW.Body.String(), `value="item.delete"`) || !strings.Contains(authGetW.Body.String(), `value="archive:read"`) {
+	if authGetW.Code != http.StatusOK || authGetW.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("oauth authorize GET failed: %d %s", authGetW.Code, authGetW.Body.String())
 	}
-	if strings.Contains(authGetW.Body.String(), `value="observations"`) {
+	if got := authGetW.Header().Get("Referrer-Policy"); got != "same-origin" {
+		t.Fatalf("oauth authorize GET Referrer-Policy got %q want same-origin", got)
+	}
+	if !strings.Contains(authGetW.Body.String(), `<meta name="referrer" content="same-origin">`) {
+		t.Fatalf("oauth authorize GET missing same-origin referrer meta tag")
+	}
+	const consentMarker = `<script id="osl-oauth-consent" type="application/json">`
+	bodyStr := authGetW.Body.String()
+	startIdx := strings.Index(bodyStr, consentMarker)
+	if startIdx < 0 {
+		t.Fatalf("missing osl-oauth-consent payload in SPA HTML: %s", bodyStr)
+	}
+	jsonStart := startIdx + len(consentMarker)
+	jsonEnd := strings.Index(bodyStr[jsonStart:], "</script>")
+	if jsonEnd < 0 {
+		t.Fatalf("unterminated osl-oauth-consent script tag")
+	}
+	var consent struct {
+		Authenticated bool   `json:"authenticated"`
+		ClientName    string `json:"client_name"`
+		CSRFToken     string `json:"csrf_token"`
+		Permissions   []struct {
+			Field   string `json:"field"`
+			Value   string `json:"value"`
+			Checked bool   `json:"checked"`
+			Locked  bool   `json:"locked"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(bodyStr[jsonStart:jsonStart+jsonEnd]), &consent); err != nil {
+		t.Fatalf("invalid osl-oauth-consent JSON: %v", err)
+	}
+	if !consent.Authenticated || consent.ClientName != "ChatGPT" || consent.CSRFToken == "" {
+		t.Fatalf("unexpected consent payload: %+v", consent)
+	}
+	permsByKey := map[string]struct {
+		checked bool
+		locked  bool
+	}{}
+	for _, p := range consent.Permissions {
+		permsByKey[p.Field+":"+p.Value] = struct {
+			checked bool
+			locked  bool
+		}{checked: p.Checked, locked: p.Locked}
+	}
+	for _, reqKey := range []string{"perm:wiki:read", "perm:wiki:write", "perm:wiki:delete", "perm:archive:read", "stream:hypotheses", "stream:time_entries", "perm:item.delete"} {
+		if _, ok := permsByKey[reqKey]; !ok {
+			t.Fatalf("missing expected OAuth permission %s in %+v", reqKey, consent.Permissions)
+		}
+	}
+	if _, ok := permsByKey["stream:observations"]; ok {
 		t.Fatalf("imported stream observations must not be offered as editable on OAuth consent screen")
 	}
-	if strings.Contains(authGetW.Body.String(), `value="wiki:delete" checked`) || strings.Contains(authGetW.Body.String(), `value="archive:read" checked`) || strings.Contains(authGetW.Body.String(), `value="item.delete" checked`) {
-		t.Fatalf("wiki:delete, item.delete, and archive:read must not be pre-checked by default on consent screen")
+	if !permsByKey["perm:wiki:read"].checked || !permsByKey["perm:wiki:read"].locked || !permsByKey["perm:wiki:write"].checked {
+		t.Fatalf("expected wiki:read (locked) and wiki:write pre-checked by default: %+v", permsByKey)
+	}
+	if permsByKey["perm:wiki:delete"].checked || permsByKey["perm:archive:read"].checked || permsByKey["perm:item.delete"].checked {
+		t.Fatalf("wiki:delete, item.delete, and archive:read must not be pre-checked by default on consent screen: %+v", permsByKey)
 	}
 
 	form := url.Values{
@@ -337,6 +389,60 @@ func TestMCPOAuth21PKCEAndWikiKnowledgeBase(t *testing.T) {
 		"perm":           {"wiki:write", "item.delete"},
 		"stream":         {"time_entries"},
 	}
+
+	// Cross-origin and cross-site null-origin POSTs must still be rejected.
+	evilPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth/authorize", strings.NewReader(form.Encode()))
+	evilPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	evilPost.Header.Set("Origin", "https://evil.example")
+	evilPost.AddCookie(ownerCookie)
+	evilPostW := httptest.NewRecorder()
+	handler.ServeHTTP(evilPostW, evilPost)
+	if evilPostW.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin authorize POST expected 403, got %d %s", evilPostW.Code, evilPostW.Body.String())
+	}
+
+	crossSiteNullPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth/authorize", strings.NewReader(form.Encode()))
+	crossSiteNullPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	crossSiteNullPost.Header.Set("Origin", "null")
+	crossSiteNullPost.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossSiteNullPost.AddCookie(ownerCookie)
+	crossSiteNullW := httptest.NewRecorder()
+	handler.ServeHTTP(crossSiteNullW, crossSiteNullPost)
+	if crossSiteNullW.Code != http.StatusForbidden {
+		t.Fatalf("cross-site null-origin authorize POST expected 403, got %d %s", crossSiteNullW.Code, crossSiteNullW.Body.String())
+	}
+
+	badCSRFNullForm := url.Values{
+		"csrf_token":     {"wrong-csrf"},
+		"client_id":      {regResp.ClientID},
+		"redirect_uri":   {redirectURI},
+		"code_challenge": {challenge},
+		"state":          {"st-42"},
+		"decision":       {"approve"},
+	}
+	badCSRFNullPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth/authorize", strings.NewReader(badCSRFNullForm.Encode()))
+	badCSRFNullPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badCSRFNullPost.Header.Set("Origin", "null")
+	badCSRFNullPost.Header.Set("Sec-Fetch-Site", "same-origin")
+	badCSRFNullPost.AddCookie(ownerCookie)
+	badCSRFNullW := httptest.NewRecorder()
+	handler.ServeHTTP(badCSRFNullW, badCSRFNullPost)
+	if badCSRFNullW.Code != http.StatusForbidden || !strings.Contains(badCSRFNullW.Body.String(), "csrf_required") {
+		t.Fatalf("null-origin authorize POST with bad CSRF expected 403 csrf_required, got %d %s", badCSRFNullW.Code, badCSRFNullW.Body.String())
+	}
+
+	// Same-origin HTML form POST arriving with Origin: null (e.g. behind a proxy with no-referrer) succeeds with valid owner session + CSRF token.
+	nullOriginPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth/authorize", strings.NewReader(form.Encode()))
+	nullOriginPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	nullOriginPost.Header.Set("Origin", "null")
+	nullOriginPost.Header.Set("Sec-Fetch-Site", "same-origin")
+	nullOriginPost.AddCookie(ownerCookie)
+	nullOriginW := httptest.NewRecorder()
+	handler.ServeHTTP(nullOriginW, nullOriginPost)
+	if nullOriginW.Code != http.StatusFound {
+		t.Fatalf("same-origin null-origin authorize POST expected 302, got %d %s", nullOriginW.Code, nullOriginW.Body.String())
+	}
+
 	authPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth/authorize", strings.NewReader(form.Encode()))
 	authPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	authPost.Header.Set("Origin", "http://127.0.0.1:8080")

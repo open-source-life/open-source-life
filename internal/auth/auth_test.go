@@ -49,7 +49,7 @@ func TestLocalOwnershipBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		origin, csrf, host string
 		want               int
-	}{{"", "", "", 403}, {"http://evil.test", csrf, "", 403}, {"", csrf, "evil.test", 421}, {"http://127.0.0.1:8123", csrf, "", 204}} {
+	}{{"", "", "", 403}, {"http://evil.test", csrf, "", 403}, {"null", csrf, "", 403}, {"", csrf, "evil.test", 421}, {"http://127.0.0.1:8123", csrf, "", 204}} {
 		if got := do("POST", "/api/v1/operations", cookie, tc.origin, tc.csrf, tc.host).Code; got != tc.want {
 			t.Fatalf("got %d want %d", got, tc.want)
 		}

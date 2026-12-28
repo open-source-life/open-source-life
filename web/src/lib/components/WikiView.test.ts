@@ -133,9 +133,10 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		confirmBtn.click();
 		await vi.waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('Notes/Second.md'));
 
-		// Creating a new note via the + button writes a markdown file directly.
+		// Creating a new note via the + button writes into Inbox/ by default.
 		document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
 		flushSync();
+		expect(document.querySelector('.wiki-reader-head .wiki-crumb-dir')?.textContent?.trim()).toBe('Inbox');
 		const titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
 		const bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
 		titleInput.value = 'Quick idea';
@@ -148,17 +149,20 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		)!;
 		saveBtn.click();
 		await vi.waitFor(() =>
-			expect(putSpy).toHaveBeenCalledWith('Quick idea.md', 'Simple and minimal.', 'text/markdown; charset=utf-8', {
+			expect(putSpy).toHaveBeenCalledWith('Inbox/Quick idea.md', 'Simple and minimal.', 'text/markdown; charset=utf-8', {
 				unique: true
 			})
 		);
 	});
 
-	it('allocates a unique filename instead of overwriting an existing Untitled or same-titled note', async () => {
+	it('defaults new notes to Inbox/YYYY-MM-DD-HH-mm-ss.md, respects explicit folders, and never overwrites existing notes', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 28, 23, 35, 27));
+		const stamp = '2026-12-28-23-35-27';
 		let currentItems = [
-			{ path: 'Untitled.md', name: 'Untitled.md', is_dir: false, size: 20, mime: 'text/markdown' }
+			{ path: `Inbox/${stamp}.md`, name: `${stamp}.md`, is_dir: false, size: 20, mime: 'text/markdown' }
 		];
-		const savedBodies = new Map<string, string>([['Untitled.md', 'First note']]);
+		const savedBodies = new Map<string, string>([[`Inbox/${stamp}.md`, 'First note']]);
 		vi.spyOn(appStore.api, 'getWikiTree').mockImplementation(async () => ({
 			items: currentItems
 		}));
@@ -170,52 +174,79 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 			return { file: entry };
 		});
 
-		component = mount(WikiView, { target: document.body, props: { active: true } });
-		flushSync();
-		await flushAsync();
-		await flushAsync();
+		try {
+			component = mount(WikiView, { target: document.body, props: { active: true } });
+			flushSync();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
 
-		// Creating a new note with an empty title picks Untitled 2.md and never overwrites Untitled.md.
-		document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
-		flushSync();
-		let titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
-		let bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
-		expect(titleInput.placeholder).toBe('Untitled 2');
-		bodyInput.value = 'Second note';
-		bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
-		flushSync();
-		Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button'))
-			.find((b) => b.textContent?.trim() === 'Save')!
-			.click();
-		await vi.waitFor(() =>
-			expect(putSpy).toHaveBeenCalledWith('Untitled 2.md', 'Second note', 'text/markdown; charset=utf-8', {
+			// Creating a new note with an empty title picks Inbox/2026-12-28-23-35-27 2.md and never overwrites existing.
+			document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
+			flushSync();
+			let titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
+			let bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
+			expect(titleInput.placeholder).toBe(`${stamp} 2`);
+			bodyInput.value = 'Second note';
+			bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
+			flushSync();
+			Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button'))
+				.find((b) => b.textContent?.trim() === 'Save')!
+				.click();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			expect(putSpy).toHaveBeenCalledWith(`Inbox/${stamp} 2.md`, 'Second note', 'text/markdown; charset=utf-8', {
 				unique: true
-			})
-		);
-		await flushAsync();
+			});
 
-		// Explicitly typing "Untitled" when Untitled.md and Untitled 2.md exist creates Untitled 3.md instead.
-		document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
-		flushSync();
-		titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
-		bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
-		expect(titleInput.placeholder).toBe('Untitled 3');
-		titleInput.value = 'Untitled';
-		titleInput.dispatchEvent(new Event('input', { bubbles: true }));
-		bodyInput.value = 'Third note';
-		bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
-		flushSync();
-		Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button'))
-			.find((b) => b.textContent?.trim() === 'Save')!
-			.click();
-		await vi.waitFor(() =>
-			expect(putSpy).toHaveBeenCalledWith('Untitled 3.md', 'Third note', 'text/markdown; charset=utf-8', {
+			// Explicitly typing the colliding timestamp creates Inbox/... 3.md instead of overwriting.
+			document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
+			flushSync();
+			titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
+			bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
+			expect(titleInput.placeholder).toBe(`${stamp} 3`);
+			titleInput.value = stamp;
+			titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+			bodyInput.value = 'Third note';
+			bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
+			flushSync();
+			Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button'))
+				.find((b) => b.textContent?.trim() === 'Save')!
+				.click();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			expect(putSpy).toHaveBeenCalledWith(`Inbox/${stamp} 3.md`, 'Third note', 'text/markdown; charset=utf-8', {
 				unique: true
-			})
-		);
-		expect(savedBodies.get('Untitled.md')).toBe('First note');
-		expect(savedBodies.get('Untitled 2.md')).toBe('Second note');
-		expect(savedBodies.get('Untitled 3.md')).toBe('Third note');
+			});
+
+			// Typing an explicit folder path respects that folder instead of prepending Inbox/.
+			document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
+			flushSync();
+			titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
+			bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
+			titleInput.value = 'Documents/Project Spec';
+			titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+			bodyInput.value = 'Spec body';
+			bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
+			flushSync();
+			expect(document.querySelector('.wiki-reader-head .wiki-crumb-dir')).toBeNull();
+			Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button'))
+				.find((b) => b.textContent?.trim() === 'Save')!
+				.click();
+			await vi.advanceTimersByTimeAsync(0);
+			flushSync();
+			expect(putSpy).toHaveBeenCalledWith('Documents/Project Spec.md', 'Spec body', 'text/markdown; charset=utf-8', {
+				unique: true
+			});
+
+			expect(savedBodies.get(`Inbox/${stamp}.md`)).toBe('First note');
+			expect(savedBodies.get(`Inbox/${stamp} 2.md`)).toBe('Second note');
+			expect(savedBodies.get(`Inbox/${stamp} 3.md`)).toBe('Third note');
+			expect(savedBodies.get('Documents/Project Spec.md')).toBe('Spec body');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('links empty vault state to New note, Open vault in Obsidian, and Vault settings for owners', async () => {

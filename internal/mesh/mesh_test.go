@@ -929,3 +929,154 @@ func TestPeerAuthRecoveryOnKeyUpdate(t *testing.T) {
 	}
 	t.Fatalf("peer failed to recover after cluster key update: %+v", peers)
 }
+
+func TestStreamBurstNoDropsPushRetryAndWatchdogReconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	key := GenerateKey()
+
+	// 1. Burst of 120 ops (> previous 64-op channel buffer) must stream over SSE with zero drops.
+	nodeHub, srvHub, _ := newTestNode(t, "node-hub", key)
+	nodeHub.ssePingInterval = 100 * time.Millisecond
+	nodeClient, _, stateClient := newTestNode(t, "node-client", key)
+	nodeClient.streamIdleTimeout = 400 * time.Millisecond
+	nodeClient.streamReconnect = 40 * time.Millisecond
+	nodeHub.Start(ctx)
+	nodeClient.Start(ctx, srvHub.URL)
+
+	waitConnected := func(n *Node) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			peers, _ := n.Peers(ctx)
+			if len(peers) > 0 && peers[0].Status == "connected" {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("node did not connect in time")
+	}
+	waitConnected(nodeClient)
+
+	ops := make([]LocalOp, 120)
+	for i := range ops {
+		ops[i] = LocalOp{
+			Kind:     KindItemPut,
+			EntityID: "burst-" + strings.Repeat("x", i%5) + "-" + string(rune('a'+i%26)) + "-" + time.Duration(i).String(),
+			Payload:  map[string]string{"body": "ok"},
+		}
+	}
+	if _, err := nodeHub.RecordLocalBatch(ctx, ops); err != nil {
+		t.Fatal(err)
+	}
+	lastID := ops[len(ops)-1].EntityID
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		stateClient.mu.Lock()
+		got := stateClient.items[lastID].body
+		stateClient.mu.Unlock()
+		if got == "ok" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stateClient.mu.Lock()
+	if stateClient.items[lastID].body != "ok" {
+		stateClient.mu.Unlock()
+		t.Fatalf("client missed op after 120-op burst")
+	}
+	stateClient.mu.Unlock()
+
+	// 2. Transient push failure must be retried automatically by pushLoop without another write,
+	// and a silently stalled SSE stream must be recovered by the idle watchdog.
+	var (
+		mu          sync.Mutex
+		failPushCnt = 0
+		stallFirst  = true
+		streamReqs  = 0
+	)
+	hubMux := http.NewServeMux()
+	nodeHub.RegisterHTTP(hubMux, func(*http.Request) bool { return true })
+	flakySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/mesh/ops" {
+			mu.Lock()
+			if failPushCnt > 0 {
+				failPushCnt--
+				mu.Unlock()
+				http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+				return
+			}
+			mu.Unlock()
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/mesh/stream" {
+			mu.Lock()
+			streamReqs++
+			shouldStall := stallFirst
+			stallFirst = false
+			mu.Unlock()
+			if shouldStall {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if f, ok := w.(http.Flusher); ok {
+					_, _ = w.Write([]byte(": connected\n\n"))
+					f.Flush()
+				}
+				<-r.Context().Done()
+				return
+			}
+		}
+		hubMux.ServeHTTP(w, r)
+	}))
+	defer flakySrv.Close()
+
+	nodeMobile, _, stateMobile := newTestNode(t, "node-mobile", key)
+	nodeMobile.streamIdleTimeout = 350 * time.Millisecond
+	nodeMobile.pushRetryInitial = 60 * time.Millisecond
+	nodeMobile.streamReconnect = 40 * time.Millisecond
+	nodeMobile.Start(ctx, flakySrv.URL)
+	waitConnected(nodeMobile)
+
+	// Push from mobile while server rejects first two POST /api/v1/mesh/ops with 503.
+	mu.Lock()
+	failPushCnt = 2
+	mu.Unlock()
+	if _, err := nodeMobile.RecordLocal(ctx, KindItemPut, "retry-timer", map[string]string{"body": "started"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	foundRetry := false
+	for time.Now().Before(deadline) {
+		opsOnHub, _ := nodeHub.OpsAfter(ctx, 0, 500)
+		for _, op := range opsOnHub {
+			if op.EntityID == "retry-timer" {
+				foundRetry = true
+				break
+			}
+		}
+		if foundRetry {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !foundRetry {
+		t.Fatal("hub never received retry-timer after transient 503 push failures")
+	}
+
+	// Confirm the stalled first SSE connection timed out via watchdog, reconnected, and receives a new hub op.
+	if _, err := nodeHub.RecordLocal(ctx, KindItemPut, "after-stall", map[string]string{"body": "stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		stateMobile.mu.Lock()
+		got := stateMobile.items["after-stall"].body
+		stateMobile.mu.Unlock()
+		mu.Lock()
+		reqs := streamReqs
+		mu.Unlock()
+		if got == "stopped" && reqs >= 2 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("mobile node did not recover stalled SSE stream via watchdog (streamReqs=%d)", streamReqs)
+}

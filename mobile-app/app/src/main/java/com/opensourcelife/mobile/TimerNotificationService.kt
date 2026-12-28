@@ -34,6 +34,7 @@ class TimerNotificationService : Service() {
     private val alive = AtomicBoolean(true)
     private val currentState = AtomicReference(TimerState())
     private val activeClient = AtomicReference<TimerSyncClient?>(null)
+    private val activeSnapshot = AtomicReference<ConnectionSnapshot?>(null)
     private val sseRunning = AtomicBoolean(false)
 
     override fun onCreate() {
@@ -283,7 +284,14 @@ class TimerNotificationService : Service() {
     }
 
     private fun ensureSseWatcher() {
-        if (!sseRunning.compareAndSet(false, true)) return
+        if (!sseRunning.compareAndSet(false, true)) {
+            val currentSnap = runCatching { ServerConfig(this).snapshot() }.getOrNull()
+            val watching = activeSnapshot.get()
+            if (currentSnap != null && watching != null && currentSnap != watching) {
+                activeClient.get()?.disconnectStream()
+            }
+            return
+        }
         sseActiveFlag.set(true)
         sseExecutor.execute {
             var backoffMs = 2_000L
@@ -305,6 +313,8 @@ class TimerNotificationService : Service() {
 
                     val client = TimerSyncClient(snap.origin, snap.token)
                     activeClient.set(client)
+                    activeSnapshot.set(snap)
+                    var cleanExit = false
                     try {
                         // Refresh immediately upon (re)connecting so we never stay stale.
                         runCatching { client.fetchState() }.onSuccess { state ->
@@ -318,19 +328,25 @@ class TimerNotificationService : Service() {
                                 WatchEventKind.HYPOTHESES -> handleHypothesisRefresh()
                             }
                         }
+                        cleanExit = true
                     } catch (_: Exception) {
                         // Back off cleanly when offline or server restarts.
                     } finally {
                         activeClient.compareAndSet(client, null)
+                        activeSnapshot.compareAndSet(snap, null)
                     }
 
                     if (!alive.get()) break
+                    if (cleanExit && !config.isCurrent(snap)) continue
+                    val sleepMs = if (cleanExit) 250L else backoffMs
                     try {
-                        Thread.sleep(backoffMs)
+                        Thread.sleep(sleepMs)
                     } catch (_: InterruptedException) {
                         break
                     }
-                    backoffMs = minOf(backoffMs * 2, 30_000L)
+                    if (!cleanExit) {
+                        backoffMs = minOf(backoffMs * 2, 30_000L)
+                    }
                 }
             } finally {
                 sseRunning.set(false)

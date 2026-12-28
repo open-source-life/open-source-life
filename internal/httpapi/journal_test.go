@@ -50,6 +50,7 @@ func seedJournalFixture(t *testing.T, ctx context.Context, a *app.App) {
 		Method:     "Measure daily focus sessions.",
 		Metrics: []journal.Metric{{
 			Key:         "focus_time",
+			Stream:      "time_entries",
 			DailyTarget: &journal.DailyTarget{Series: []float64{goal, goal, goal, goal, goal, goal, 0}},
 			Values:      []*float64{f(4200), f(3800), nil, nil, nil, nil, nil},
 			Baseline: [][]*float64{

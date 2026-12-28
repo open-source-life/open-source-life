@@ -1,6 +1,13 @@
 <script lang="ts">
 	import type { MeshPeer, MeshStatus, OpenAISettings, ProxySettings } from '../api/types';
 	import { journalStore } from '../journal/store.svelte';
+	import {
+		openAndroidStorageAccess,
+		pickAndroidVaultDirectory,
+		readPlatformSettings,
+		subscribePlatformSettings,
+		type PlatformSettingsState
+	} from '../platform/settings';
 	import { formatExactTimestamp, syncStatusLabel } from '../registry/formatting';
 	import { appStore } from '../state/store.svelte';
 	import CopyChip from './CopyChip.svelte';
@@ -23,7 +30,7 @@
 	let joinKey = $state('');
 	let showJoinKey = $state(false);
 	let adding = $state(false);
-	let copied = $state<'key' | 'deploy' | 'widget' | ''>('');
+	let copied = $state<'key' | 'deploy' | 'widget' | 'mcp' | ''>('');
 	let deployDomain = $state('');
 	let deployVisibility = $state<'public' | 'private'>('public');
 	let embedFormat = $state<'script' | 'iframe'>('script');
@@ -34,7 +41,9 @@
 	let vaultDir = $state('');
 	let vaultDirInput = $state('');
 	let savingVault = $state(false);
+	let pickingVault = $state(false);
 	let vaultError = $state('');
+	let platformState = $state<PlatformSettingsState | null>(readPlatformSettings());
 	let contactEmail = $state('');
 	let contactEmailInput = $state('');
 	let journalPrefRevision = $state('');
@@ -58,6 +67,25 @@
 	let syncInfo = $derived(boot ? syncStatusLabel(boot.sync.state) : { label: 'Loading', tone: 'muted' as const });
 	let isPublic = $derived(mesh?.public ?? boot?.public ?? true);
 	let vaultDirty = $derived(Boolean(vaultDirInput.trim()) && vaultDirInput.trim() !== vaultDir);
+	let isAndroidLocalNode = $derived(
+		platformState?.platform === 'android' && platformState.localNode
+	);
+	let androidStorageAccess = $derived(
+		platformState?.platform === 'android' ? platformState.storageAccess : true
+	);
+	let androidStorageRoot = $derived(
+		platformState?.platform === 'android' ? platformState.storageRoot || '/storage/emulated/0' : ''
+	);
+	let vaultPlaceholder = $derived(
+		isAndroidLocalNode
+			? `${androidStorageRoot}/Documents/ObsidianVault`
+			: '~/Documents/ObsidianVault'
+	);
+	let vaultInsideAndroidApp = $derived(
+		isAndroidLocalNode &&
+			Boolean(vaultDir) &&
+			(vaultDir.startsWith('/data/user/') || vaultDir.startsWith('/data/data/'))
+	);
 	let emailDirty = $derived(contactEmailInput.trim() !== contactEmail);
 	let openaiActive = $derived(Boolean(openai?.configured && openai?.enabled));
 	let openaiDirty = $derived(
@@ -160,6 +188,20 @@
 		return self && !isLoopbackOrigin(self) ? self : '';
 	});
 
+	let mcpEndpoint = $derived.by(() => {
+		const browserOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+		const origin =
+			peerHint ||
+			(browserOrigin && !isLoopbackOrigin(browserOrigin) ? browserOrigin : '') ||
+			browserOrigin ||
+			mesh?.self_url ||
+			'http://127.0.0.1:8080';
+		return `${origin.replace(/\/+$/, '')}/mcp`;
+	});
+	let mcpSetupPrompt = $derived(
+		`Call get_setup_guide from Open Source Life (${mcpEndpoint}) and follow its instructions to set up.`
+	);
+
 	let widgetOrigin = $derived.by(() => {
 		if (peerHint) return peerHint.replace(/\/+$/, '');
 		if (deployDomain.trim()) return `https://${cleanDomain(deployDomain)}`;
@@ -186,6 +228,14 @@
 	);
 
 	let activeWidgetSnippet = $derived(embedFormat === 'script' ? widgetScriptSnippet : widgetIframeSnippet);
+
+	$effect(() => {
+		const initial = readPlatformSettings();
+		if (initial) platformState = initial;
+		return subscribePlatformSettings((next) => {
+			platformState = next;
+		});
+	});
 
 	$effect(() => {
 		if (!embedOpen || typeof window === 'undefined') return;
@@ -244,9 +294,8 @@
 		}
 	}
 
-	async function handleSaveVault(e: Event) {
-		e.preventDefault();
-		const next = vaultDirInput.trim();
+	async function saveVaultDirectory(nextPath: string) {
+		const next = nextPath.trim();
 		if (!next || savingVault) return;
 		savingVault = true;
 		vaultError = '';
@@ -260,6 +309,31 @@
 			vaultError = appStore.describeError(err);
 		} finally {
 			savingVault = false;
+		}
+	}
+
+	async function handleSaveVault(e: Event) {
+		e.preventDefault();
+		await saveVaultDirectory(vaultDirInput);
+	}
+
+	async function handlePickAndroidVault() {
+		if (pickingVault || savingVault) return;
+		pickingVault = true;
+		vaultError = '';
+		try {
+			const current = vaultInsideAndroidApp ? '' : vaultDirInput.trim() || vaultDir;
+			const result = await pickAndroidVaultDirectory(current);
+			if (result.status === 'selected') {
+				vaultDirInput = result.path;
+				await saveVaultDirectory(result.path);
+			} else if (result.status === 'permission_denied') {
+				vaultError = 'Allow All files access in Android settings to choose a vault folder on device storage.';
+			} else if (result.status === 'error') {
+				vaultError = result.error;
+			}
+		} finally {
+			pickingVault = false;
 		}
 	}
 
@@ -544,7 +618,7 @@
 		}
 	});
 
-	async function copyText(kind: 'key' | 'deploy' | 'widget', value: string, message: string) {
+	async function copyText(kind: 'key' | 'deploy' | 'widget' | 'mcp', value: string, message: string) {
 		try {
 			await navigator.clipboard?.writeText(value);
 			copied = kind;
@@ -1016,15 +1090,49 @@
 						id="settings-vault-input"
 						class="input mono"
 						type="text"
+						autocapitalize="off"
+						autocomplete="off"
+						spellcheck="false"
 						aria-label="Obsidian vault folder"
-						placeholder="~/Documents/ObsidianVault"
+						placeholder={vaultPlaceholder}
 						bind:value={vaultDirInput}
 						required
 					/>
-					<button type="submit" class="btn btn-primary" disabled={savingVault || !vaultDirty}>
+					<button type="submit" class="btn btn-primary" disabled={savingVault || pickingVault || !vaultDirty}>
 						{savingVault ? 'Saving…' : 'Save'}
 					</button>
 				</div>
+				{#if isAndroidLocalNode}
+					<div class="action-row">
+						<button
+							type="button"
+							class="btn btn-subtle btn-sm"
+							disabled={pickingVault || savingVault}
+							onclick={() => void handlePickAndroidVault()}
+						>
+							<Icon name="folder-open" size={14} />
+							<span>{pickingVault ? 'Choosing…' : 'Choose folder'}</span>
+						</button>
+						{#if !androidStorageAccess}
+							<button
+								type="button"
+								class="btn btn-sm"
+								onclick={openAndroidStorageAccess}
+							>
+								<span>Allow file access</span>
+							</button>
+						{/if}
+					</div>
+					{#if !androidStorageAccess}
+						<p class="hint-text">
+							Allow All files access so Open Source Life can sync your Obsidian vault folder on device storage.
+						</p>
+					{:else if vaultInsideAndroidApp}
+						<p class="hint-text">
+							Currently stored inside the app. Choose a folder on device storage to share with Obsidian.
+						</p>
+					{/if}
+				{/if}
 				{#if vaultError}
 					<div class="notice-error" role="alert">{vaultError}</div>
 				{/if}
@@ -1049,6 +1157,35 @@
 					<div class="notice-error" role="alert">{emailError}</div>
 				{/if}
 			</form>
+		</section>
+
+		<section class="surface-card">
+			<h2>MCP</h2>
+			<div class="detail-row">
+				<span class="detail-label">URL</span>
+				<CopyChip
+					text={mcpEndpoint}
+					label={mcpEndpoint}
+					title="Copy MCP URL"
+					successMessage="MCP URL copied"
+					surface="control"
+					compact
+				/>
+			</div>
+			<div class="field-group">
+				<div class="block-head">
+					<span class="section-label">Setup prompt</span>
+					<button
+						type="button"
+						class="btn btn-subtle btn-sm"
+						onclick={() => copyText('mcp', mcpSetupPrompt, 'Setup prompt copied')}
+					>
+						<Icon name={copied === 'mcp' ? 'check' : 'copy'} size={14} />
+						<span>{copied === 'mcp' ? 'Copied' : 'Copy'}</span>
+					</button>
+				</div>
+				<p class="mcp-prompt">{mcpSetupPrompt}</p>
+			</div>
 		</section>
 
 		<section class="surface-card">
@@ -1372,29 +1509,6 @@
 		color: var(--text-muted);
 	}
 
-	/* Material 3 Expressive segmented tonal list */
-	.m3-group-list {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.m3-group-item {
-		background: var(--bg-subtle);
-		border-radius: var(--radius-xs);
-		transition: background var(--motion-effect-fast);
-	}
-
-	.m3-group-item:first-child {
-		border-top-left-radius: var(--radius-md);
-		border-top-right-radius: var(--radius-md);
-	}
-
-	.m3-group-item:last-child {
-		border-bottom-left-radius: var(--radius-md);
-		border-bottom-right-radius: var(--radius-md);
-	}
-
 	.peer-row {
 		display: flex;
 		align-items: center;
@@ -1500,6 +1614,22 @@
 		gap: 12px;
 		min-height: 28px;
 		font-size: 13px;
+	}
+
+	.detail-row > :global(.copy-chip) {
+		min-width: 0;
+	}
+
+	.mcp-prompt {
+		margin: 0;
+		padding: 10px 12px;
+		border-radius: var(--radius-sm);
+		background: var(--bg-subtle);
+		color: var(--text-primary);
+		font-size: 13px;
+		line-height: 1.45;
+		overflow-wrap: anywhere;
+		user-select: all;
 	}
 
 	.detail-label {

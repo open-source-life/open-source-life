@@ -35,6 +35,7 @@ enum class CaptureMode { AUDIO, VIDEO, NOTE }
 
 object RecordingFilenames {
     const val MIN_DURATION_MS = 1_000L
+    const val WIKI_INBOX_DIR = "Inbox"
 
     private val stampFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd-HH-mm-ss")
@@ -42,9 +43,9 @@ object RecordingFilenames {
     fun create(mode: CaptureMode, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
         val stamp = stampFormatter.format(now.atZone(zone))
         return when (mode) {
-            CaptureMode.VIDEO -> "recording-$stamp.mp4"
-            CaptureMode.AUDIO -> "recording-$stamp.m4a"
-            CaptureMode.NOTE -> "note-$stamp.md"
+            CaptureMode.VIDEO -> "$stamp.mp4"
+            CaptureMode.AUDIO -> "$stamp.m4a"
+            CaptureMode.NOTE -> "$stamp.md"
         }
     }
 
@@ -65,17 +66,10 @@ object RecordingFilenames {
     }
 
     /**
-     * Maps queued capture filenames to their universal Wiki path:
-     * Markdown/text notes at the Wiki root, binary media under `media/`.
+     * Maps queued capture filenames to their universal Wiki path inside `Inbox/`
+     * so fast-created notes and media stay organized in one chronological Obsidian folder.
      */
-    fun wikiPathFor(fileName: String): String {
-        val lower = fileName.lowercase()
-        val isNote = lower.endsWith(".md") ||
-            lower.endsWith(".markdown") ||
-            lower.endsWith(".mdx") ||
-            lower.endsWith(".txt")
-        return if (isNote) fileName else "media/$fileName"
-    }
+    fun wikiPathFor(fileName: String): String = "$WIKI_INBOX_DIR/$fileName"
 
     fun formatDuration(elapsedMs: Long): String {
         val totalSec = (elapsedMs / 1000L).coerceAtLeast(0L)

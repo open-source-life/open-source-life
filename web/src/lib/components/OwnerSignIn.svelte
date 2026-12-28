@@ -2,14 +2,35 @@
 	import { appStore } from '../state/store.svelte';
 
 	let {
-		onSignedIn
+		onSignedIn,
+		returnTo
 	}: {
 		onSignedIn?: () => void | Promise<void>;
+		returnTo?: string;
 	} = $props();
 
 	let secret = $state('');
 	let busy = $state(false);
 	let error = $state('');
+
+	function safeReturnTo(raw: string | null | undefined): string {
+		const trimmed = (raw ?? '').trim();
+		if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || /[\r\n]/.test(trimmed)) {
+			return '';
+		}
+		return trimmed;
+	}
+
+	let resolvedReturnTo = $derived.by(() => {
+		const explicit = safeReturnTo(returnTo);
+		if (explicit) return explicit;
+		if (typeof window === 'undefined') return '';
+		return safeReturnTo(new URLSearchParams(window.location.search).get('return_to'));
+	});
+
+	let googleLoginHref = $derived(
+		resolvedReturnTo ? `/auth/login?return_to=${encodeURIComponent(resolvedReturnTo)}` : '/auth/login'
+	);
 
 	async function handleSubmit(e: Event) {
 		e.preventDefault();
@@ -24,6 +45,10 @@
 				await appStore.api.loginWithKey(value);
 			}
 			secret = '';
+			if (resolvedReturnTo && !onSignedIn) {
+				window.location.assign(resolvedReturnTo);
+				return;
+			}
 			await appStore.init();
 			await onSignedIn?.();
 		} catch (err) {
@@ -36,7 +61,7 @@
 
 <div class="owner-signin">
 	{#if appStore.canGoogleAuth}
-		<a class="btn btn-primary signin-google" href="/auth/login">Sign in with Google</a>
+		<a class="btn btn-primary signin-google" href={googleLoginHref}>Sign in with Google</a>
 	{/if}
 
 	{#if appStore.canKeyAuth || appStore.isLocalMode}
