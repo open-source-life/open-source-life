@@ -32,27 +32,19 @@ describe('PlatformSettingsView', () => {
 		expect(document.querySelector('section.platform-card')).toBeNull();
 	});
 
-	it('renders Android controls, toggles default home app via AndroidBridge, and syncs live OS updates', () => {
+	it('renders minimal Android app controls without duplicating launcher settings and syncs live OS updates', () => {
 		let androidState = {
 			platform: 'android',
-			defaultHome: false,
-			favoriteAppsCount: 2,
-			favoriteAppsMax: 5,
 			timerNotification: true,
 			liveNotificationsSupported: true,
 			liveNotifications: false,
-			usageAccess: false,
 			localNode: true
 		};
 
 		const bridge = {
 			getPlatformState: vi.fn(() => JSON.stringify(androidState)),
-			toggleDefaultHome: vi.fn(),
-			openHomeApps: vi.fn(),
 			setTimerNotificationEnabled: vi.fn(),
 			openLiveNotificationSettings: vi.fn(),
-			openUsageAccessSettings: vi.fn(),
-			openLauncher: vi.fn(),
 			openConnectionSettings: vi.fn(),
 			openAppSettings: vi.fn()
 		};
@@ -63,59 +55,37 @@ describe('PlatformSettingsView', () => {
 
 		const section = document.querySelector('section[aria-label="Android"]');
 		expect(section).not.toBeNull();
-		expect(section?.textContent).toContain('Default home app');
-		expect(section?.textContent).toContain('2 of 5 chosen');
-		expect(section?.querySelector('.pill')).toBeNull();
+		expect(section?.textContent).not.toContain('Default home app');
+		expect(section?.textContent).not.toContain('Home apps');
+		expect(section?.textContent).not.toContain('App usage access');
+		expect(section?.textContent).not.toContain('Open launcher');
 
 		const switches = Array.from(document.querySelectorAll<HTMLInputElement>('input[role="switch"]'));
-		expect(switches).toHaveLength(3);
-		const [homeSwitch, timerSwitch, usageSwitch] = switches;
-		expect(homeSwitch.checked).toBe(false);
+		expect(switches).toHaveLength(1);
+		const [timerSwitch] = switches;
 		expect(timerSwitch.checked).toBe(true);
-		expect(usageSwitch.checked).toBe(false);
 
-		// Clicking Default home app launches Android chooser without faking active state before OS confirms.
-		homeSwitch.click();
-		flushSync();
-		expect(bridge.toggleDefaultHome).toHaveBeenCalledTimes(1);
-		expect(homeSwitch.checked).toBe(false);
-
-		// When Android confirms the role change, the toggle and status pill update immediately.
-		androidState = { ...androidState, defaultHome: true, favoriteAppsCount: 4 };
-		win.__oslPlatformStateChanged?.(androidState);
-		flushSync();
-		expect(homeSwitch.checked).toBe(true);
-		expect(section?.querySelector('.pill')?.textContent?.trim()).toBe('Home app');
-		expect(section?.textContent).toContain('4 of 5 chosen');
-
-		// Stopwatch notification toggle forwards desired boolean.
+		// Stopwatch notification toggle forwards desired boolean without faking state before OS confirms.
 		timerSwitch.click();
 		flushSync();
 		expect(bridge.setTimerNotificationEnabled).toHaveBeenCalledWith(false);
-
-		// Usage access toggle opens Android settings.
-		usageSwitch.click();
-		flushSync();
-		expect(bridge.openUsageAccessSettings).toHaveBeenCalledTimes(1);
+		expect(timerSwitch.checked).toBe(true);
 
 		// Action rows & buttons invoke corresponding AndroidBridge methods.
 		const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'));
-		buttons.find((b) => b.textContent?.includes('Home apps'))!.click();
 		buttons.find((b) => b.textContent?.includes('Live notifications'))!.click();
-		buttons.find((b) => b.textContent?.includes('Open launcher'))!.click();
 		buttons.find((b) => b.textContent?.includes('Connection'))!.click();
 		buttons.find((b) => b.textContent?.includes('App settings'))!.click();
 
-		expect(bridge.openHomeApps).toHaveBeenCalledTimes(1);
 		expect(bridge.openLiveNotificationSettings).toHaveBeenCalledTimes(1);
-		expect(bridge.openLauncher).toHaveBeenCalledTimes(1);
 		expect(bridge.openConnectionSettings).toHaveBeenCalledTimes(1);
 		expect(bridge.openAppSettings).toHaveBeenCalledTimes(1);
 
 		// Once Live notifications / Now Bar permission is granted, the extra setup row hides cleanly.
-		androidState = { ...androidState, liveNotifications: true };
+		androidState = { ...androidState, timerNotification: false, liveNotifications: true };
 		win.__oslPlatformStateChanged?.(androidState);
 		flushSync();
+		expect(timerSwitch.checked).toBe(false);
 		expect(section?.textContent).not.toContain('Live notifications');
 	});
 

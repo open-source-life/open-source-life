@@ -103,7 +103,7 @@ Every running `open-source-life serve` instance (local desktop service or hosted
 - `POST /oauth/register` (Dynamic Client Registration)
 - `GET` / `POST /oauth/authorize` (Owner consent screen with PKCE S256, `return_to` login redirect, safe default scopes without pre-checked delete, and optional stream write checkboxes)
 - `POST /oauth/token` (Supports `authorization_code` and rotating `refresh_token` with a 30-second concurrent-refresh grace window, issuing a real revocable `osl_agent_...` token visible with usage stats in **Settings → Agents**)
-- **MCP Tool Profiles (`/mcp?profile=kb|metrics|full` or `--profile kb`):** Pass `?profile=kb` for a lean knowledge-base surface (cutting Turn-1 tool schema tokens by >50%), `?profile=metrics` for structured streams/SQL/sources, or omit for `full`.
+- **MCP Tool Profiles (`/mcp?profile=wiki|metrics|full` or `--profile wiki`):** Pass `?profile=wiki` for a lean Wiki surface (cutting Turn-1 tool schema tokens by >50%), `?profile=metrics` for structured streams/SQL/sources, or omit for `full`.
 - Unauthenticated `401` responses include `WWW-Authenticate: Bearer realm="OAuth", resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp", scope="default"`.
 - **Direct Bearer tokens** (`Authorization: Bearer <OSL_AGENT_TOKEN>` without a browser `Origin` header) enforce explicit scopes (`wiki:read`, `wiki:write`, `wiki:delete`, `archive:read`, `sources:*`, `item.*`, `status.change`) and filter `tools/list` accordingly. External collector archives require opt-in `archive:read`.
 - **Owner bearer token** or same-origin owner cookie + `X-CSRF-Token`: full owner access.
@@ -158,7 +158,7 @@ Useful flags:
 - `--owner` — authenticate locally as owner (uses `<data-dir>/private/widget-token` when bridging locally)
 - `--read-only` — force public read-only mode
 - `--direct` — skip `service-url` discovery and open local storage directly
-- `--profile <full|kb|metrics>` / `OSL_MCP_PROFILE` — select MCP tool profile
+- `--profile <full|wiki|metrics>` / `OSL_MCP_PROFILE` — select MCP tool profile
 - `open-source-life mcp context [--query "..."] [--max-chars 12000] [--format markdown|json]` — single-call token-budgeted session boot bundle for Claude Code / Cursor `SessionStart` hooks
 
 ### Exposed MCP capabilities

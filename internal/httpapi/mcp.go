@@ -80,7 +80,7 @@ func (a *API) registerMCPPrompts(m *http.ServeMux) {
 			"protocolVersion": mcp.DefaultProtocolVersion,
 			"transport":       "streamable-http",
 			"endpoint":        endpoint,
-			"profiles":        []string{"full", "kb", "metrics"},
+			"profiles":        []string{"full", "wiki", "metrics"},
 			"authentication": map[string]any{
 				"types":             []string{"oauth2", "bearer"},
 				"resource_metadata": oauthMeta,

@@ -191,6 +191,17 @@ export class OslApiClient {
 		return this.request<{metrics: import('../journal/model').MeasuredMetric[]}>('/journal/preview', {method:'POST', body, signal});
 	}
 
+	async getWeekHistory(
+		weekId: string,
+		at?: string,
+		signal?: AbortSignal
+	): Promise<import('../journal/model').WeekHistoryResponse> {
+		return this.request(`/journal/weeks/${encodeURIComponent(weekId)}/history`, {
+			query: at ? { at } : undefined,
+			signal
+		});
+	}
+
 	async evaluateJournalMetrics(
 		weekId: string,
 		metrics: Record<string, unknown>[],

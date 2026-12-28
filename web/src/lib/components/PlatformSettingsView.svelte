@@ -2,10 +2,7 @@
 	import {
 		openAndroidAppSettings,
 		openAndroidConnection,
-		openAndroidHomeApps,
-		openAndroidLauncher,
 		openAndroidLiveNotifications,
-		openAndroidUsageAccess,
 		openMacOSSystemSettings,
 		readPlatformSettings,
 		revealMacOSDataDir,
@@ -13,7 +10,6 @@
 		setMacOSLaunchAtLogin,
 		setMacOSMenuBarStopwatch,
 		subscribePlatformSettings,
-		toggleAndroidDefaultHome,
 		type PlatformSettingsState
 	} from '../platform/settings';
 	import Icon from './Icon.svelte';
@@ -23,12 +19,10 @@
 	let platformState = $state<PlatformSettingsState | null>(initialPlatform);
 
 	// Mirror booleans for M3 Switch controls so OS-confirmed settings always stay
-	// aligned with the real system role/permission state if the user cancels a dialog.
-	let defaultHome = $state(initialPlatform?.platform === 'android' ? initialPlatform.defaultHome : false);
+	// aligned with the real system permission state if the user cancels a dialog.
 	let timerNotification = $state(
 		initialPlatform?.platform === 'android' ? initialPlatform.timerNotification : false
 	);
-	let usageAccess = $state(initialPlatform?.platform === 'android' ? initialPlatform.usageAccess : false);
 	let menuBarStopwatch = $state(
 		initialPlatform?.platform === 'macos' ? initialPlatform.menuBarStopwatch : true
 	);
@@ -37,9 +31,7 @@
 	function syncLocalSwitches(state: PlatformSettingsState | null) {
 		if (!state) return;
 		if (state.platform === 'android') {
-			defaultHome = state.defaultHome;
 			timerNotification = state.timerNotification;
-			usageAccess = state.usageAccess;
 		} else {
 			menuBarStopwatch = state.menuBarStopwatch;
 			launchAtLogin = state.launchAtLogin;
@@ -65,26 +57,11 @@
 		}
 	}
 
-	function handleAndroidDefaultHome(_next: boolean, event: Event) {
-		if (platformState?.platform !== 'android') return;
-		// Keep synced to the current Android role until the system dialog finishes.
-		defaultHome = platformState.defaultHome;
-		revertInputChecked(event, platformState.defaultHome);
-		toggleAndroidDefaultHome();
-	}
-
 	function handleAndroidTimerNotification(next: boolean, event: Event) {
 		if (platformState?.platform !== 'android') return;
 		timerNotification = platformState.timerNotification;
 		revertInputChecked(event, platformState.timerNotification);
 		setAndroidTimerNotification(next);
-	}
-
-	function handleAndroidUsageAccess(_next: boolean, event: Event) {
-		if (platformState?.platform !== 'android') return;
-		usageAccess = platformState.usageAccess;
-		revertInputChecked(event, platformState.usageAccess);
-		openAndroidUsageAccess();
 	}
 
 	function handleMacOSMenuBar(next: boolean) {
@@ -105,43 +82,9 @@
 	<section class="surface-card platform-card" aria-label="Android">
 		<div class="platform-head">
 			<h2>Android</h2>
-			{#if platformState.defaultHome}
-				<span class="pill pill-success">Home app</span>
-			{/if}
 		</div>
 
 		<div class="m3-group-list">
-			<div class="m3-group-item platform-switch-item">
-				<Switch
-					bind:checked={defaultHome}
-					label="Default home app"
-					description={platformState.defaultHome
-						? 'Open Source Life is your Android home launcher'
-						: 'Use Open Source Life as your home launcher'}
-					onchange={handleAndroidDefaultHome}
-				/>
-			</div>
-
-			<button
-				type="button"
-				class="m3-group-item platform-action-item"
-				onclick={openAndroidHomeApps}
-			>
-				<span class="platform-item-copy">
-					<span class="platform-item-label">Home apps</span>
-					<span class="platform-item-desc tabular">
-						{#if platformState.favoriteAppsCount > 0}
-							{platformState.favoriteAppsCount} of {platformState.favoriteAppsMax} chosen
-						{:else}
-							Choose up to {platformState.favoriteAppsMax} apps for your launcher
-						{/if}
-					</span>
-				</span>
-				<span class="platform-item-chevron" aria-hidden="true">
-					<Icon name="chevron-right" size={16} />
-				</span>
-			</button>
-
 			<div class="m3-group-item platform-switch-item">
 				<Switch
 					bind:checked={timerNotification}
@@ -166,21 +109,9 @@
 					</span>
 				</button>
 			{/if}
-
-			<div class="m3-group-item platform-switch-item">
-				<Switch
-					bind:checked={usageAccess}
-					label="App usage access"
-					description="Show today’s usage time in launcher search"
-					onchange={handleAndroidUsageAccess}
-				/>
-			</div>
 		</div>
 
 		<div class="action-row">
-			<button type="button" class="btn btn-subtle btn-sm" onclick={openAndroidLauncher}>
-				<span>Open launcher</span>
-			</button>
 			<button type="button" class="btn btn-sm" onclick={openAndroidConnection}>
 				<span>Connection</span>
 			</button>

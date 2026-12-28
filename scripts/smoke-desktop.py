@@ -95,8 +95,8 @@ def main():
                         stream += line
                         assert len(stream) < 65536
                 content = b"0123456789abcdef" * 128
-                kb_file = "/api/v1/wiki/file?path=media/original.mp4"
-                c.json("PUT", kb_file, content, {"Content-Type": "video/mp4"})
+                wiki_file = "/api/v1/wiki/file?path=media/original.mp4"
+                c.json("PUT", wiki_file, content, {"Content-Type": "video/mp4"})
                 # Kill after acknowledged commits: the restart must preserve local
                 # content, operation receipt, history, and wiki files.
                 proc.kill()
@@ -107,7 +107,7 @@ def main():
                 assert current["body"] == op["payload"]["body"]
                 assert current["revision"] == saved["item"]["revision"]
                 assert c.json("POST", "/api/v1/operations", op) == saved
-                with c.request("GET", kb_file, headers={"Range": "bytes=8-23"}) as response:
+                with c.request("GET", wiki_file, headers={"Range": "bytes=8-23"}) as response:
                     assert response.status == 206
                     assert response.read() == content[8:24]
                 export = c.json("POST", "/api/v1/exports", {})

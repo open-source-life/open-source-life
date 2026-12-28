@@ -300,44 +300,10 @@ func Load(ctx context.Context, a *app.App, archive *ingest.Archive, publicURL st
 		if _, exists := data.Weeks[weekID]; exists {
 			continue
 		}
-		liveRec, liveUpdated := projectLiveWeek(ctx, a, archive, streamLabels, allMeasures, weekID, loc, now, &week, rec)
+		liveRec, liveUpdated := projectLiveWeek(ctx, a, archive, streamLabels, allMeasures, weekID, loc, now, time.Time{}, &week, rec)
 		data.Weeks[weekID] = week
-		addMeasure := func(key string) {
-			if def, ok := allMeasures[key]; ok {
-				data.Measures[key] = def
-			}
-		}
-		for _, m := range week.Metrics {
-			if def, ok := resolveMeasure(Data{Measures: allMeasures}, m); ok {
-				data.Measures[m.Key] = def
-			} else {
-				addMeasure(m.Key)
-			}
-		}
-		for _, k := range week.HighlightedMetrics {
-			addMeasure(k)
-		}
-		for _, k := range week.AllDataMetrics {
-			addMeasure(k)
-		}
+		populateWeekMeasuresAndReadings(&data, allMeasures, week, liveRec)
 		if liveRec != nil {
-			for i := range liveRec.Sources {
-				src := &liveRec.Sources[i]
-				def, ok := data.Measures[src.Metric]
-				if !ok {
-					continue
-				}
-				var daily [7][]*float64
-				for _, r := range src.Records {
-					if r.Day >= 1 && r.Day <= 7 && r.Value != nil {
-						daily[r.Day-1] = append(daily[r.Day-1], r.Value)
-					}
-				}
-				src.Readings = make([]*float64, 7)
-				for day, values := range daily {
-					src.Readings[day] = Summarize(values, def.Summary)
-				}
-			}
 			records[weekID] = liveRec
 		}
 		for _, ts := range []time.Time{parseTimestamp(item.UpdatedAt), liveUpdated} {
@@ -371,7 +337,7 @@ func EvaluateWeek(ctx context.Context, a *app.App, archive *ingest.Archive, week
 		now = time.Now()
 	}
 	_, loc, streamLabels, allMeasures := loadSiteContext(ctx, a, "")
-	dataset, buckets, _, err := collectWeekData(ctx, a, archive, streamLabels, allMeasures, weekID, loc, now)
+	dataset, buckets, _, err := collectWeekData(ctx, a, archive, streamLabels, allMeasures, weekID, loc, now, time.Time{})
 	if err != nil {
 		return nil, err
 	}
@@ -403,6 +369,7 @@ func collectWeekData(
 	weekID string,
 	loc *time.Location,
 	now time.Time,
+	cutoff time.Time,
 ) (*WeekDataset, map[string]*liveStreamBucket, time.Time, error) {
 	mondayUTC, err := Monday(weekID)
 	if err != nil {
@@ -418,10 +385,19 @@ func collectWeekData(
 		Now:   now.In(loc),
 	}
 
-	startISO := edges[0].UTC().Format(time.RFC3339Nano)
-	endISO := edges[7].UTC().Format(time.RFC3339Nano)
-
 	buckets := map[string]*liveStreamBucket{}
+	// If reconstructing a historical snapshot before this week started, no stream records existed yet.
+	if !cutoff.IsZero() && cutoff.Before(edges[0]) {
+		return dataset, buckets, time.Time{}, nil
+	}
+
+	startISO := edges[0].UTC().Format(time.RFC3339Nano)
+	queryEnd := edges[7]
+	if !cutoff.IsZero() && cutoff.Before(queryEnd) {
+		queryEnd = cutoff
+	}
+	endISO := queryEnd.UTC().Format(time.RFC3339Nano)
+
 	seenIDs := map[string]bool{}
 	var latest time.Time
 	ingestRecord := func(rec model.Record) {
@@ -450,12 +426,23 @@ func collectWeekData(
 				}
 			}
 		}
+		if !cutoff.IsZero() {
+			if fromUTC.After(cutoff) {
+				return
+			}
+			if !endUTC.IsZero() && endUTC.After(cutoff) {
+				endUTC = cutoff
+			}
+		}
 		from := fromUTC.In(loc)
 		var end time.Time
 		if !endUTC.IsZero() && endUTC.After(fromUTC) {
 			end = endUTC.In(loc)
 		} else if rec.StreamID == "time_entries" && now.After(fromUTC) && fromUTC.Before(edges[7]) {
 			end = now.In(loc)
+			if !cutoff.IsZero() && end.After(cutoff.In(loc)) {
+				end = cutoff.In(loc)
+			}
 			if end.After(edges[7]) {
 				end = edges[7]
 			}
@@ -790,6 +777,46 @@ func applyBucketToMetric(m *Metric, b *liveStreamBucket, measures map[string]Mea
 	}
 }
 
+func populateWeekMeasuresAndReadings(data *Data, allMeasures map[string]Measure, week Week, liveRec *RecordsFile) {
+	addMeasure := func(key string) {
+		if def, ok := allMeasures[key]; ok {
+			data.Measures[key] = def
+		}
+	}
+	for _, m := range week.Metrics {
+		if def, ok := resolveMeasure(Data{Measures: allMeasures}, m); ok {
+			data.Measures[m.Key] = def
+		} else {
+			addMeasure(m.Key)
+		}
+	}
+	for _, k := range week.HighlightedMetrics {
+		addMeasure(k)
+	}
+	for _, k := range week.AllDataMetrics {
+		addMeasure(k)
+	}
+	if liveRec != nil {
+		for i := range liveRec.Sources {
+			src := &liveRec.Sources[i]
+			def, ok := data.Measures[src.Metric]
+			if !ok {
+				continue
+			}
+			var daily [7][]*float64
+			for _, r := range src.Records {
+				if r.Day >= 1 && r.Day <= 7 && r.Value != nil {
+					daily[r.Day-1] = append(daily[r.Day-1], r.Value)
+				}
+			}
+			src.Readings = make([]*float64, 7)
+			for day, values := range daily {
+				src.Readings[day] = Summarize(values, def.Summary)
+			}
+		}
+	}
+}
+
 func projectLiveWeek(
 	ctx context.Context,
 	a *app.App,
@@ -799,10 +826,11 @@ func projectLiveWeek(
 	weekID string,
 	loc *time.Location,
 	now time.Time,
+	cutoff time.Time,
 	week *Week,
 	saved *RecordsFile,
 ) (*RecordsFile, time.Time) {
-	dataset, buckets, latest, err := collectWeekData(ctx, a, archive, streamLabels, measures, weekID, loc, now)
+	dataset, buckets, latest, err := collectWeekData(ctx, a, archive, streamLabels, measures, weekID, loc, now, cutoff)
 	if err != nil {
 		return saved, time.Time{}
 	}

@@ -17,12 +17,14 @@
 		type MetricDraft,
 		type WeekDraft
 	} from '$lib/journal/editor';
+	import { diffText } from '$lib/journal/diff';
 	import {
 		buildTimelineModel,
 		currentIsoWeekId,
 		DAY_MS,
 		defaultChartFor,
 		formatValue,
+		hydrateJournal,
 		isWeekId,
 		monday,
 		splitParagraphs,
@@ -37,6 +39,8 @@
 		type ParsedJournal,
 		type SummaryKind,
 		type TargetOp,
+		type WeekEditEntry,
+		type WeekHistoricalSnapshot,
 		type WeekInput
 	} from '$lib/journal/model';
 	import { buildAiPrompt, buildFormulaAgentInstructions, writeClipboard, type FormulaSourceInfo } from '$lib/journal/prompt';
@@ -46,6 +50,7 @@
 	import Icon from '../Icon.svelte';
 	import SegmentedControl from '../SegmentedControl.svelte';
 	import Select, { type SelectOption } from '../Select.svelte';
+	import VersionsBar, { type VersionBarItem } from '../VersionsBar.svelte';
 	import BaselineFigure from './BaselineFigure.svelte';
 	import FloatingSaveBar from './FloatingSaveBar.svelte';
 	import HighlightedDataTable from './HighlightedDataTable.svelte';
@@ -77,6 +82,10 @@
 	}: Props = $props();
 
 	let dialog = $state<JournalDialogState>(null);
+	let historyEdits = $state.raw<WeekEditEntry[]>([]);
+	let snapshotAt = $state('');
+	let historySnapshot = $state.raw<WeekHistoricalSnapshot | null>(null);
+	let historyAbort: AbortController | null = null;
 	let saving = $state(false);
 	let deleting = $state(false);
 	let confirmDelete = $state(false);
@@ -99,7 +108,41 @@
 		week && previousWeek && previousWeek.start === week.start - 7 * DAY_MS ? previousWeek.metrics : []
 	);
 
-	let canEditDoc = $derived(appStore.canEdit && (isNewDraft || Boolean(week)));
+	let snapshotJournal = $derived(historySnapshot ? hydrateJournal(historySnapshot.view) : null);
+	let snapshotWeek = $derived(
+		snapshotJournal ? (snapshotJournal.weeks.find((w) => w.id === weekId) ?? snapshotJournal.weeks[0] ?? null) : null
+	);
+	let isViewingSnapshot = $derived(Boolean(snapshotAt && snapshotWeek));
+	let displayJournal = $derived(isViewingSnapshot && snapshotJournal ? snapshotJournal : journal);
+	let displayWeek = $derived(isViewingSnapshot && snapshotWeek ? snapshotWeek : week);
+	let showInlineDiff = $derived(Boolean(isViewingSnapshot && historySnapshot?.previousText));
+	let prevText = $derived(showInlineDiff ? historySnapshot?.previousText : undefined);
+
+	let liveEdit = $derived(historyEdits.length > 0 ? historyEdits[historyEdits.length - 1] : null);
+	let olderVersionItems = $derived<VersionBarItem[]>(
+		historyEdits
+			.slice(0, -1)
+			.reverse()
+			.map((edit) => {
+				const summary =
+					edit.kind === 'created'
+						? 'Created'
+						: edit.changedFields?.length
+							? `Edited ${edit.changedFields.join(', ')}`
+							: edit.kind === 'deleted'
+								? 'Deleted'
+								: 'Edited';
+				return {
+					id: edit.revision,
+					at: edit.editedAt,
+					badge: edit.kind === 'deleted' ? 'Deleted' : undefined,
+					title: summary,
+					deleted: edit.kind === 'deleted'
+				};
+			})
+	);
+
+	let canEditDoc = $derived(!isViewingSnapshot && appStore.canEdit && (isNewDraft || Boolean(week)));
 
 	let draft = $state<WeekDraft>({
 		weekId: '',
@@ -151,6 +194,8 @@
 			baselineDraft = cloneDraft(next);
 			errorMsg = '';
 			confirmDelete = false;
+			exitSnapshot();
+			historyEdits = [];
 			metricsEditorOpen = isNewDraft;
 
 			if (isNewDraft) {
@@ -253,7 +298,9 @@
 
 	let preview = $state.raw<import('$lib/journal/model').MeasuredMetric[] | null>(null);
 	let liveMetrics = $derived(
-		(canEditDoc && (isNewDraft || isDirty) && preview) || week?.metrics || (canEditDoc && preview) || []
+		isViewingSnapshot
+			? (snapshotWeek?.metrics ?? [])
+			: (canEditDoc && (isNewDraft || isDirty) && preview) || week?.metrics || (canEditDoc && preview) || []
 	);
 	$effect(() => {
 		if (!canEditDoc) { preview = null; return; }
@@ -360,19 +407,80 @@
 	});
 
 	let records = $derived(week ? (journalStore.recordsByWeek[week.id] ?? null) : null);
+	let displayRecords = $derived(isViewingSnapshot ? (historySnapshot?.records ?? null) : records);
 	let timeline = $derived.by(() => {
-		if (!week) return null;
+		const targetWeek = displayWeek;
+		if (!targetWeek) return null;
 		const effectiveWeek = canEditDoc
 			? {
-					...week,
+					...targetWeek,
 					metrics: liveMetrics,
 					highlightedMetrics: draft.highlightedMetrics,
 					allDataMetrics: draft.allDataMetrics
 				}
-			: week;
-		return buildTimelineModel(effectiveWeek, journal.data.days, records, journal.today, availableMeasureDefs);
+			: targetWeek;
+		const measureDefs = isViewingSnapshot
+			? { ...availableMeasureDefs, ...displayJournal.data.measures }
+			: availableMeasureDefs;
+		return buildTimelineModel(
+			effectiveWeek,
+			displayJournal.data.days,
+			displayRecords,
+			displayJournal.today,
+			measureDefs
+		);
 	});
 	let canonicalUrl = $derived(`${journal.data.site}${weekId}/`);
+
+	function exitSnapshot() {
+		historyAbort?.abort();
+		historyAbort = null;
+		snapshotAt = '';
+		historySnapshot = null;
+	}
+
+	async function loadWeekHistory(targetWeekId: string, at?: string) {
+		historyAbort?.abort();
+		const ctrl = new AbortController();
+		historyAbort = ctrl;
+		try {
+			const res = await appStore.api.getWeekHistory(targetWeekId, at, ctrl.signal);
+			if (ctrl.signal.aborted) return;
+			historyEdits = res.edits ?? [];
+			if (at) {
+				historySnapshot = res.snapshot ?? null;
+			}
+		} catch {
+			// History is progressive enhancement; keep current view untouched if offline/unavailable.
+		}
+	}
+
+	function openSnapshotAt(at: string) {
+		if (!at || !week) {
+			exitSnapshot();
+			return;
+		}
+		if (snapshotAt === at) return;
+		const targetWeekId = week.id;
+		guardLeave(() => {
+			confirmDelete = false;
+			snapshotAt = at;
+			void loadWeekHistory(targetWeekId, at);
+		});
+	}
+
+	$effect(() => {
+		const id = !isNewDraft ? week?.id : undefined;
+		const refresh = appStore.refreshSignal;
+		const epoch = appStore.vaultEpoch;
+		void refresh;
+		void epoch;
+		if (!id) return;
+		untrack(() => {
+			if (!snapshotAt) void loadWeekHistory(id);
+		});
+		return () => historyAbort?.abort();
+	});
 
 	function shiftDraftWeek(deltaWeeks: number) {
 		const baseId = draftWeekValid
@@ -799,6 +907,30 @@
 				{/if}
 			</div>
 
+			{#if !isNewDraft && week && historyEdits.length > 0}
+				<VersionsBar
+					class="week-versions-bar"
+					label="Article versions"
+					versions={olderVersionItems}
+					activeAt={snapshotAt}
+					liveAt={liveEdit?.editedAt}
+					liveTitle={liveEdit?.changedFields?.length ? `Live · Edited ${liveEdit.changedFields.join(', ')}` : undefined}
+					timeZone={journal.data.timeZone}
+					onSelectLive={exitSnapshot}
+					onSelectVersion={(item) => openSnapshotAt(item.at)}
+				/>
+			{/if}
+
+			{#snippet inlineDiff(current: string, previous: string | undefined)}
+				{#if showInlineDiff && previous !== undefined && previous.trim() !== current.trim()}
+					{#each diffText(previous, current) as part, pi (pi)}
+						{#if part.type === 'del'}<del class="diff-del">{part.text}</del>{:else if part.type === 'add'}<ins class="diff-add">{part.text}</ins>{:else}{part.text}{/if}
+					{/each}
+				{:else}
+					{current}
+				{/if}
+			{/snippet}
+
 			{#if canEditDoc}
 				<div id="heading" class="editable-heading" class:long={draft.title.length > 96}>
 					<textarea
@@ -821,9 +953,13 @@
 					bind:value={draft.hypothesis}
 					use:autosize={draft.hypothesis}
 				></textarea>
-			{:else if week}
-				<h1 id="heading" class:long={week.title.length > 96}>{week.title}</h1>
-				<p class="prediction">{week.hypothesis}</p>
+			{:else if displayWeek}
+				<h1 id="heading" class:long={displayWeek.title.length > 96}>
+					{@render inlineDiff(displayWeek.title, prevText?.title)}
+				</h1>
+				<p class="prediction">
+					{@render inlineDiff(displayWeek.hypothesis, prevText?.hypothesis)}
+				</p>
 			{/if}
 
 			{#if !isNewDraft && week}
@@ -866,9 +1002,9 @@
 				</div>
 			{/if}
 
-			{#if canEditDoc || week?.background || week?.baseline?.length}
+			{#if canEditDoc || displayWeek?.background || (showInlineDiff && prevText?.background) || displayWeek?.baseline?.length}
 				<div class="paper-row">
-					{#if canEditDoc || week?.background}
+					{#if canEditDoc || displayWeek?.background || (showInlineDiff && prevText?.background)}
 						<section class="reading">
 							<h2>Background</h2>
 							{#if canEditDoc}
@@ -880,15 +1016,17 @@
 									bind:value={draft.background}
 									use:autosize={draft.background}
 								></textarea>
-							{:else if week?.background}
-								{#each splitParagraphs(week.background) as para, i (i)}
+							{:else if showInlineDiff && prevText && (prevText.background ?? '').trim() !== (displayWeek?.background ?? '').trim()}
+								<p class="diff-prose">{@render inlineDiff(displayWeek?.background ?? '', prevText.background ?? '')}</p>
+							{:else if displayWeek?.background}
+								{#each splitParagraphs(displayWeek.background) as para, i (i)}
 									<p>{para}</p>
 								{/each}
 							{/if}
 						</section>
 					{/if}
-					{#if week}
-						<BaselineFigure {week} days={journal.data.days} onSelectWeek={(id) => guardLeave(() => onSelectWeek(id))} />
+					{#if displayWeek}
+						<BaselineFigure week={displayWeek} days={displayJournal.data.days} onSelectWeek={(id) => guardLeave(() => onSelectWeek(id))} />
 					{/if}
 				</div>
 			{/if}
@@ -906,13 +1044,15 @@
 							bind:value={draft.method}
 							use:autosize={draft.method}
 						></textarea>
-					{:else if week}
-						{#each splitParagraphs(week.method) as para, i (i)}
+					{:else if showInlineDiff && prevText && (prevText.method ?? '').trim() !== (displayWeek?.method ?? '').trim()}
+						<p id="method" class="diff-prose">{@render inlineDiff(displayWeek?.method ?? '', prevText.method ?? '')}</p>
+					{:else if displayWeek}
+						{#each splitParagraphs(displayWeek.method) as para, i (i)}
 							<p id={i === 0 ? 'method' : undefined}>{para}</p>
 						{/each}
 					{/if}
 				</section>
-				{#if canEditDoc || week?.measurement}
+				{#if canEditDoc || displayWeek?.measurement || (showInlineDiff && prevText?.measurement)}
 					<section class="reading">
 						<h2>Measures</h2>
 						{#if canEditDoc}
@@ -924,14 +1064,16 @@
 								bind:value={draft.measurement}
 								use:autosize={draft.measurement}
 							></textarea>
-						{:else if week?.measurement}
-							{#each splitParagraphs(week.measurement) as para, i (i)}
+						{:else if showInlineDiff && prevText && (prevText.measurement ?? '').trim() !== (displayWeek?.measurement ?? '').trim()}
+							<p class="diff-prose">{@render inlineDiff(displayWeek?.measurement ?? '', prevText.measurement ?? '')}</p>
+						{:else if displayWeek?.measurement}
+							{#each splitParagraphs(displayWeek.measurement) as para, i (i)}
 								<p>{para}</p>
 							{/each}
 						{/if}
 					</section>
 				{/if}
-				{#if canEditDoc || week?.reviewPlan}
+				{#if canEditDoc || displayWeek?.reviewPlan || (showInlineDiff && prevText?.reviewPlan)}
 					<section class="reading">
 						<h2>Review plan</h2>
 						{#if canEditDoc}
@@ -943,8 +1085,10 @@
 								bind:value={draft.reviewPlan}
 								use:autosize={draft.reviewPlan}
 							></textarea>
-						{:else if week?.reviewPlan}
-							{#each splitParagraphs(week.reviewPlan) as para, i (i)}
+						{:else if showInlineDiff && prevText && (prevText.reviewPlan ?? '').trim() !== (displayWeek?.reviewPlan ?? '').trim()}
+							<p class="diff-prose">{@render inlineDiff(displayWeek?.reviewPlan ?? '', prevText.reviewPlan ?? '')}</p>
+						{:else if displayWeek?.reviewPlan}
+							{#each splitParagraphs(displayWeek.reviewPlan) as para, i (i)}
 								<p>{para}</p>
 							{/each}
 						{/if}
@@ -979,7 +1123,7 @@
 					<MetricCard
 						{metric}
 						prior={priorMetrics.find((p) => p.key === metric.key)}
-						days={journal.data.days}
+						days={displayJournal.data.days}
 						secondary={idx > 0}
 					/>
 				{/each}
@@ -1324,13 +1468,15 @@
 									bind:value={draft.discussion}
 									use:autosize={draft.discussion}
 								></textarea>
-							{:else if week}
-								{#each splitParagraphs(week.discussion || 'Review pending.') as para, i (i)}
+							{:else if showInlineDiff && prevText && (prevText.discussion ?? '').trim() !== (displayWeek?.discussion ?? '').trim()}
+								<p id="discussion" class="diff-prose">{@render inlineDiff(displayWeek?.discussion ?? '', prevText.discussion ?? '')}</p>
+							{:else if displayWeek}
+								{#each splitParagraphs(displayWeek.discussion || 'Review pending.') as para, i (i)}
 									<p id={i === 0 ? 'discussion' : undefined}>{para}</p>
 								{/each}
 							{/if}
 						</section>
-						{#if canEditDoc || week?.limitations}
+						{#if canEditDoc || displayWeek?.limitations || (showInlineDiff && prevText?.limitations)}
 							<section class="reading">
 								<h2>Limitations</h2>
 								{#if canEditDoc}
@@ -1342,8 +1488,10 @@
 										bind:value={draft.limitations}
 										use:autosize={draft.limitations}
 									></textarea>
-								{:else if week?.limitations}
-									{#each splitParagraphs(week.limitations) as para, i (i)}
+								{:else if showInlineDiff && prevText && (prevText.limitations ?? '').trim() !== (displayWeek?.limitations ?? '').trim()}
+									<p class="diff-prose">{@render inlineDiff(displayWeek?.limitations ?? '', prevText.limitations ?? '')}</p>
+								{:else if displayWeek?.limitations}
+									{#each splitParagraphs(displayWeek.limitations) as para, i (i)}
 										<p>{para}</p>
 									{/each}
 								{/if}
@@ -1744,6 +1892,30 @@
 	.week-id:hover .copy-ico,
 	.week-id:focus-visible .copy-ico {
 		display: inline-flex;
+	}
+
+	:global(.week-versions-bar) {
+		margin-top: 12px;
+	}
+
+	.diff-prose {
+		white-space: pre-wrap;
+	}
+
+	.diff-del {
+		background: var(--tone-danger-bg);
+		color: var(--tone-danger-on-container);
+		text-decoration: line-through;
+		border-radius: 4px;
+		padding: 0 3px;
+	}
+
+	.diff-add {
+		background: var(--tone-success-bg);
+		color: var(--tone-success-on-container);
+		text-decoration: none;
+		border-radius: 4px;
+		padding: 0 3px;
 	}
 
 	h1,

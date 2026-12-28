@@ -27,6 +27,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:taskAffinity="${applicationId}"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout">
             <intent-filter>
@@ -40,6 +41,8 @@
             android:name=".LauncherActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.launcher"
+            android:excludeFromRecents="true"
             android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout">
@@ -53,11 +56,15 @@
         <activity
             android:name=".AppSearchActivity"
             android:exported="false"
+            android:taskAffinity="${applicationId}.launcher"
+            android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize|stateVisible" />
 
         <activity
             android:name=".LauncherSettingsActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:taskAffinity="${applicationId}.launcher"
+            android:excludeFromRecents="true" />
 
         <service
             android:name=".TimerNotificationService"

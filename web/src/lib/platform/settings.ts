@@ -1,12 +1,8 @@
 export interface AndroidPlatformState {
 	platform: 'android';
-	defaultHome: boolean;
-	favoriteAppsCount: number;
-	favoriteAppsMax: number;
 	timerNotification: boolean;
 	liveNotificationsSupported: boolean;
 	liveNotifications: boolean;
-	usageAccess: boolean;
 	localNode: boolean;
 }
 
@@ -23,12 +19,8 @@ export type PlatformSettingsState = AndroidPlatformState | MacOSPlatformState;
 
 interface AndroidSettingsBridge {
 	getPlatformState?: () => string;
-	toggleDefaultHome?: () => void;
-	openHomeApps?: () => void;
 	setTimerNotificationEnabled?: (enabled: boolean) => void;
 	openLiveNotificationSettings?: () => void;
-	openUsageAccessSettings?: () => void;
-	openLauncher?: () => void;
 	openConnectionSettings?: () => void;
 	openAppSettings?: () => void;
 	ensureMediaAudioRouting?: () => void;
@@ -70,19 +62,9 @@ export function normalizePlatformState(raw: unknown): PlatformSettingsState | nu
 	if (obj.platform === 'android') {
 		return {
 			platform: 'android',
-			defaultHome: Boolean(obj.defaultHome),
-			favoriteAppsCount:
-				typeof obj.favoriteAppsCount === 'number' && Number.isFinite(obj.favoriteAppsCount)
-					? Math.max(0, Math.floor(obj.favoriteAppsCount))
-					: 0,
-			favoriteAppsMax:
-				typeof obj.favoriteAppsMax === 'number' && Number.isFinite(obj.favoriteAppsMax) && obj.favoriteAppsMax > 0
-					? Math.floor(obj.favoriteAppsMax)
-					: 5,
 			timerNotification: Boolean(obj.timerNotification),
 			liveNotificationsSupported: Boolean(obj.liveNotificationsSupported),
 			liveNotifications: obj.liveNotifications !== false,
-			usageAccess: Boolean(obj.usageAccess),
 			localNode: Boolean(obj.localNode)
 		};
 	}
@@ -188,28 +170,12 @@ export function subscribePlatformSettings(
 	};
 }
 
-export function toggleAndroidDefaultHome(): void {
-	getPlatformWindow()?.AndroidBridge?.toggleDefaultHome?.();
-}
-
-export function openAndroidHomeApps(): void {
-	getPlatformWindow()?.AndroidBridge?.openHomeApps?.();
-}
-
 export function setAndroidTimerNotification(enabled: boolean): void {
 	getPlatformWindow()?.AndroidBridge?.setTimerNotificationEnabled?.(enabled);
 }
 
 export function openAndroidLiveNotifications(): void {
 	getPlatformWindow()?.AndroidBridge?.openLiveNotificationSettings?.();
-}
-
-export function openAndroidUsageAccess(): void {
-	getPlatformWindow()?.AndroidBridge?.openUsageAccessSettings?.();
-}
-
-export function openAndroidLauncher(): void {
-	getPlatformWindow()?.AndroidBridge?.openLauncher?.();
 }
 
 export function openAndroidConnection(): void {

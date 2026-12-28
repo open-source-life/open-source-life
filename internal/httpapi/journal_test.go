@@ -778,3 +778,189 @@ func TestJournalLiveRunningTimerNeverServesStaleCache(t *testing.T) {
 		t.Fatalf("expected view.Live=false after stopping timer")
 	}
 }
+
+func TestJournalWeekHistoryAndPointInTimeSnapshots(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := storage.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a, err := app.New(ctx, st, "hosted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedJournalFixture(t, ctx, a)
+	mgr, err := auth.New(auth.Config{
+		Mode:      "hosted",
+		DataDir:   filepath.Join(dir, "private"),
+		PublicURL: "https://open-source-life.com",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &API{App: a, Auth: mgr, PublicURL: "https://open-source-life.com"}
+	h := api.Handler()
+
+	req := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "https://open-source-life.com"+path, nil)
+		r.Host = "open-source-life.com"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// Private node blocks anonymous reads of week history.
+	if w := req("/api/v1/journal/weeks/2026-w51/history"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("private GET history = %d, want 401", w.Code)
+	}
+
+	if err := a.SetPublic(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add a 2-hour Wednesday time entry (09:00–11:00 UTC) so we can verify point-in-time clipping!
+	if _, err := a.Apply(ctx, model.Operation{
+		ID:            "op-wed-focus",
+		DeviceID:      "dev",
+		Kind:          "item.create",
+		ItemID:        "te-wed-1",
+		SchemaVersion: 1,
+		EditedAt:      "2026-12-16T11:00:00Z",
+		Dependencies:  []string{},
+		Payload: model.Object{
+			"stream_id":          "time_entries",
+			"definition_version": 1,
+			"fields": model.Object{
+				"title":      "Wednesday focus",
+				"start_time": "2026-12-16T09:00:00Z",
+				"end_time":   "2026-12-16T11:00:00Z",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Apply two edits to the hypothesis article: one on Tue Dec 15, one on Fri Dec 18.
+	current, err := a.Item(ctx, "week-2026-w51", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields1 := model.Object{}
+	for k, v := range current.Fields {
+		fields1[k] = v
+	}
+	fields1["title"] = "Deferred Optimization (Revised)"
+	fields1["method"] = "Measure daily focus sessions and log notes."
+	res1, err := a.Apply(ctx, model.Operation{
+		ID:            "op-edit-1",
+		DeviceID:      "dev",
+		Kind:          "item.update",
+		ItemID:        current.ID,
+		BaseRevision:  current.Revision,
+		SchemaVersion: 1,
+		EditedAt:      "2026-12-15T10:00:00Z",
+		Dependencies:  []string{},
+		Payload:       model.Object{"fields": fields1, "body": current.Body},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fields2 := model.Object{}
+	for k, v := range fields1 {
+		fields2[k] = v
+	}
+	fields2["discussion"] = "Deferring optimization worked on 5 of 6 days."
+	fields2["status"] = "Inference"
+	if _, err := a.Apply(ctx, model.Operation{
+		ID:            "op-edit-2",
+		DeviceID:      "dev",
+		Kind:          "item.update",
+		ItemID:        current.ID,
+		BaseRevision:  res1.Revision,
+		SchemaVersion: 1,
+		EditedAt:      "2026-12-18T18:30:00Z",
+		Dependencies:  []string{},
+		Payload:       model.Object{"fields": fields2, "body": current.Body},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// View reports revisionCount=3.
+	vRes := req("/api/v1/journal/view")
+	var view journal.View
+	if err := json.Unmarshal(vRes.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Weeks) != 1 || view.Weeks[0].RevisionCount != 3 {
+		t.Fatalf("expected revisionCount=3 after two edits, got %+v", view.Weeks)
+	}
+
+	// 1. Metadata-only history call lists all 3 chronological edits with changed section labels.
+	listRes := req("/api/v1/journal/weeks/2026-w51/history")
+	if listRes.Code != http.StatusOK {
+		t.Fatalf("GET history = %d %s", listRes.Code, listRes.Body.String())
+	}
+	var list journal.WeekHistoryResponse
+	if err := json.Unmarshal(listRes.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Edits) != 3 || list.Edits[0].Kind != "created" || list.Edits[1].Revision != "op-edit-1" || list.Edits[2].Revision != "op-edit-2" {
+		t.Fatalf("unexpected edits list: %+v", list.Edits)
+	}
+	if !strings.Contains(strings.Join(list.Edits[1].ChangedFields, ","), "Title") {
+		t.Fatalf("expected Title in edit 1 changedFields, got %+v", list.Edits[1].ChangedFields)
+	}
+
+	// 2. Point-in-time snapshot mid-session on Wednesday 10:00 UTC:
+	//    - Article must be op-edit-1 (from Tue Dec 15, NOT Fri Dec 18's discussion!)
+	//    - Wednesday focus timer (09:00–11:00) must be clipped to 3600s (1h), NOT 7200s (2h)!
+	midRes := req("/api/v1/journal/weeks/2026-w51/history?at=2026-12-16T10:00:00Z")
+	if midRes.Code != http.StatusOK {
+		t.Fatalf("GET snapshot at mid-Wednesday = %d %s", midRes.Code, midRes.Body.String())
+	}
+	var mid journal.WeekHistoryResponse
+	if err := json.Unmarshal(midRes.Body.Bytes(), &mid); err != nil {
+		t.Fatal(err)
+	}
+	if mid.Snapshot == nil {
+		t.Fatalf("expected snapshot in response")
+	}
+	if mid.Snapshot.Revision != "op-edit-1" {
+		t.Fatalf("expected revision op-edit-1 at Wed 10:00, got %s", mid.Snapshot.Revision)
+	}
+	if mid.Snapshot.PreviousText == nil || mid.Snapshot.PreviousText.Title != "Deferred Optimization" {
+		t.Fatalf("expected previousText title from v1, got %+v", mid.Snapshot.PreviousText)
+	}
+	snapWeek := mid.Snapshot.View.Data.Weeks["2026-w51"]
+	if snapWeek.Title != "Deferred Optimization (Revised)" || snapWeek.Discussion != nil {
+		t.Fatalf("unexpected article state at Wed 10:00: %+v", snapWeek)
+	}
+	wedVal := snapWeek.Metrics[0].Values[2]
+	if wedVal == nil || *wedVal != 3600 {
+		t.Fatalf("expected Wednesday live timer clipped to 3600s at 10:00, got %v", wedVal)
+	}
+
+	// 3. Snapshot on Tuesday 10:00 UTC (before Wednesday's session started): Wednesday must be nil!
+	tueRes := req("/api/v1/journal/weeks/2026-w51/history?at=2026-12-15T10:00:00Z")
+	var tue journal.WeekHistoryResponse
+	if err := json.Unmarshal(tueRes.Body.Bytes(), &tue); err != nil {
+		t.Fatal(err)
+	}
+	if tue.Snapshot.View.Data.Weeks["2026-w51"].Metrics[0].Values[2] != nil {
+		t.Fatalf("future Wednesday reading leaked into Tuesday snapshot: %v", tue.Snapshot.View.Data.Weeks["2026-w51"].Metrics[0].Values[2])
+	}
+
+	// 4. Invalid week ID / invalid timestamp / missing week return 400 and 404.
+	if w := req("/api/v1/journal/weeks/not-a-week/history"); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid week id = %d, want 400", w.Code)
+	}
+	if w := req("/api/v1/journal/weeks/2026-w51/history?at=not-a-date"); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid at = %d, want 400", w.Code)
+	}
+	if w := req("/api/v1/journal/weeks/2026-w01/history"); w.Code != http.StatusNotFound {
+		t.Fatalf("missing week id = %d, want 404", w.Code)
+	}
+}

@@ -14,12 +14,13 @@ type View struct {
 	Live          bool                    `json:"live,omitempty"`
 }
 type WeekView struct {
-	ID       string         `json:"id"`
-	Title    string         `json:"title"`
-	URL      string         `json:"url"`
-	Start    int64          `json:"start"`
-	Metrics  []MetricView   `json:"metrics"`
-	Baseline []BaselineView `json:"baseline,omitempty"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	URL           string         `json:"url"`
+	Start         int64          `json:"start"`
+	Metrics       []MetricView   `json:"metrics"`
+	Baseline      []BaselineView `json:"baseline,omitempty"`
+	RevisionCount int            `json:"revisionCount,omitempty"`
 }
 type BaselineView struct {
 	ID     string      `json:"id"`

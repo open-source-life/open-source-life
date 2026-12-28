@@ -441,14 +441,14 @@ func TestMCPOAuth21PKCEAndWikiKnowledgeBase(t *testing.T) {
 		t.Fatalf("expected concurrent refresh grace replay to return same rotated token, got %d %s", refW2.Code, refW2.Body.String())
 	}
 
-	// /mcp?profile=kb returns lean KB tool surface over HTTP.
-	kbReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/mcp?profile=kb", strings.NewReader(`{"jsonrpc":"2.0","id":31,"method":"tools/list"}`))
-	kbReq.Header.Set("Content-Type", "application/json")
-	kbReq.Header.Set("Authorization", "Bearer "+refResp.AccessToken)
-	kbW := httptest.NewRecorder()
-	handler.ServeHTTP(kbW, kbReq)
-	if kbW.Code != http.StatusOK || !strings.Contains(kbW.Body.String(), `"assemble_context"`) || strings.Contains(kbW.Body.String(), `"query_streams"`) {
-		t.Fatalf("expected lean kb profile over HTTP, got %d %s", kbW.Code, kbW.Body.String())
+	// /mcp?profile=wiki returns lean wiki tool surface over HTTP.
+	wikiReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/mcp?profile=wiki", strings.NewReader(`{"jsonrpc":"2.0","id":31,"method":"tools/list"}`))
+	wikiReq.Header.Set("Content-Type", "application/json")
+	wikiReq.Header.Set("Authorization", "Bearer "+refResp.AccessToken)
+	wikiW := httptest.NewRecorder()
+	handler.ServeHTTP(wikiW, wikiReq)
+	if wikiW.Code != http.StatusOK || !strings.Contains(wikiW.Body.String(), `"assemble_context"`) || strings.Contains(wikiW.Body.String(), `"query_streams"`) {
+		t.Fatalf("expected lean wiki profile over HTTP, got %d %s", wikiW.Code, wikiW.Body.String())
 	}
 	// Old access token is now rejected.
 	oldTokReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
@@ -550,7 +550,7 @@ func TestNodeActionDiscoveryAndDispatch(t *testing.T) {
 	if strings.Contains(scoped, `"name":"delete_item"`) || !strings.Contains(scoped, `"name":"update_item"`) {
 		t.Fatal("incorrect action grants")
 	}
-	for _, pair := range [][2]string{{owner, "kb"}, {token, "full"}} {
+	for _, pair := range [][2]string{{owner, "wiki"}, {token, "full"}} {
 		for _, name := range []string{"start_timer", "get_preferences", "delete_vault"} {
 			if strings.Contains(call(pair[0], pair[1], "", ""), `"name":"`+name+`"`) {
 				t.Fatal("exposed", name)

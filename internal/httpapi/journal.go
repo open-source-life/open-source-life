@@ -31,9 +31,18 @@ func (a *API) registerJournal(m *http.ServeMux) {
 			err = parseErr
 		}
 		view := journal.BuildView(data, parsed, now)
+		if err == nil && a.App != nil {
+			counts := journal.LoadRevisionCounts(r.Context(), a.App)
+			for i := range view.Weeks {
+				if n := counts[view.Weeks[i].ID]; n > 0 {
+					view.Weeks[i].RevisionCount = n
+				}
+			}
+		}
 		view.Live = running
 		write(w, view, err)
 	})
+	m.HandleFunc("GET /api/v1/journal/weeks/{id}/history", a.journalWeekHistory)
 	m.HandleFunc("POST /api/v1/journal/preview", func(w http.ResponseWriter, r *http.Request) {
 		if !a.owner(w, r) {
 			return
@@ -145,6 +154,13 @@ func (a *API) journalData(w http.ResponseWriter, r *http.Request) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(data)
+}
+
+func (a *API) journalWeekHistory(w http.ResponseWriter, r *http.Request) {
+	weekID := strings.TrimSpace(strings.ToLower(r.PathValue("id")))
+	at := strings.TrimSpace(r.URL.Query().Get("at"))
+	history, err := journal.LoadWeekHistory(r.Context(), a.App, a.Archive, a.PublicURL, weekID, at)
+	write(w, history, err)
 }
 
 func (a *API) journalEvaluate(w http.ResponseWriter, r *http.Request) {

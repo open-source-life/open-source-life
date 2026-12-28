@@ -167,12 +167,12 @@ def discover(request):
         scanned,more=discover_source(store,path,'records')
     with database(STATE/'open-source-life.sqlite') as app:
         dir_row=app.execute("SELECT value FROM meta WHERE key='wiki_dir'").fetchone()
-        kb_root=Path(dir_row['value']) if dir_row and dir_row['value'] else (STATE/'wiki')
+        wiki_root=Path(dir_row['value']) if dir_row and dir_row['value'] else (STATE/'wiki')
         for row in app.execute("SELECT path,mime,sha256 FROM wiki_files WHERE deleted=0"):
             if not str(row['mime'] or '').startswith(('audio/','video/')):continue
-            kpath=kb_root/row['path']
-            if not kpath.is_file():continue
-            key=store.enqueue(kpath)
+            wiki_path=wiki_root/row['path']
+            if not wiki_path.is_file():continue
+            key=store.enqueue(wiki_path)
             if row['sha256']:
                 with store.connect() as db:
                     db.execute("UPDATE media SET digest=? WHERE path=? AND status!='running' AND digest IS NOT ?",

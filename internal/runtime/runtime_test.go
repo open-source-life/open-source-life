@@ -304,15 +304,15 @@ func TestRuntimeSSEAndMediaResumeRange(t *testing.T) {
 	response.Body.Close()
 	data := []byte("0123456789-original-media")
 	headers := map[string]string{"X-CSRF-Token": f.csrf, "Origin": f.service.URL, "Content-Type": "text/plain"}
-	kbURL := f.service.URL + "/api/v1/wiki/file?path=media/sample.txt"
-	response, raw := request(t, f.owner, "PUT", kbURL, data, headers)
+	wikiURL := f.service.URL + "/api/v1/wiki/file?path=media/sample.txt"
+	response, raw := request(t, f.owner, "PUT", wikiURL, data, headers)
 	status(t, response, raw, 200)
-	response, raw = request(t, f.owner, "HEAD", kbURL, nil, nil)
+	response, raw = request(t, f.owner, "HEAD", wikiURL, nil, nil)
 	status(t, response, raw, 200)
 	if len(raw) != 0 || response.ContentLength != int64(len(data)) {
 		t.Fatal("HEAD wiki file response is not seekable")
 	}
-	response, raw = request(t, f.owner, "GET", kbURL, nil, map[string]string{"Range": "bytes=3-7"})
+	response, raw = request(t, f.owner, "GET", wikiURL, nil, map[string]string{"Range": "bytes=3-7"})
 	status(t, response, raw, 206)
 	if string(raw) != "34567" || response.Header.Get("Content-Range") != fmt.Sprintf("bytes 3-7/%d", len(data)) {
 		t.Fatalf("wiki file seeking returned wrong bytes: %s %s", response.Header.Get("Content-Range"), raw)

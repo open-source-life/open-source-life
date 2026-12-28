@@ -36,8 +36,7 @@
 	let currentView = $derived<WorkspaceView>(appStore.preferences.view ?? 'main');
 	let currentIndex = $derived(Math.max(0, VIEWS.indexOf(currentView)));
 	let dockVisible = $derived(
-		appStore.sidebar.kind === 'closed' &&
-			!appStore.bootstrapError &&
+		!appStore.bootstrapError &&
 			(appStore.canEdit || Boolean(appStore.timeTracker.activeEntry))
 	);
 
@@ -410,7 +409,7 @@
 		</div>
 	{/if}
 
-	<div class="bottom-dock" class:is-hidden={!dockVisible} inert={!dockVisible}>
+	<div class="bottom-dock" class:is-hidden={!dockVisible} inert={!dockVisible || modalOpen}>
 		<TimerBar />
 		<QuickAddFab bind:this={quickAdd} />
 	</div>

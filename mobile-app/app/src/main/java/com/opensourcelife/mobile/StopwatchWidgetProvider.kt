@@ -234,10 +234,7 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_stopwatch)
 
-            val openIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(TimerNotificationService.EXTRA_OPEN_PATH, TimerNotificationService.TIME_PANEL_PATH)
-            }
+            val openIntent = MainActivity.createStandaloneIntent(context, TimerNotificationService.TIME_PANEL_PATH)
             val openPending = PendingIntent.getActivity(
                 context,
                 101,

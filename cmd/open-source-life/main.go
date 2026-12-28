@@ -69,7 +69,7 @@ func mainRun() error {
 	mcpOwner := flags.Bool("owner", false, "Authenticate mcp as local owner (reads private widget-token when bridging locally)")
 	mcpDirect := flags.Bool("direct", false, "Run mcp directly against local SQLite/archive without bridging to service-url")
 	mcpReadOnly := flags.Bool("read-only", false, "Restrict mcp session to public read-only access")
-	mcpProfile := flags.String("profile", os.Getenv("OSL_MCP_PROFILE"), "MCP tool profile: full (default), kb, or metrics")
+	mcpProfile := flags.String("profile", os.Getenv("OSL_MCP_PROFILE"), "MCP tool profile: full (default), wiki, or metrics")
 	mcpQuery := flags.String("query", "", "Optional focus query for `mcp context`")
 	mcpMaxChars := flags.Int("max-chars", 12000, "Max character budget for `mcp context`")
 	if err := flags.Parse(args); err != nil {

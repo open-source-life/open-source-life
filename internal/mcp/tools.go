@@ -39,8 +39,8 @@ func destructAnnot(title string) *ToolAnnotations {
 
 func normalizedProfile(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "kb", "wiki":
-		return "kb"
+	case "wiki":
+		return "wiki"
 	case "metrics", "streams":
 		return "metrics"
 	default:
@@ -50,12 +50,12 @@ func normalizedProfile(raw string) string {
 
 func (s *Server) listToolsFor(principal Principal) []Tool {
 	profile := normalizedProfile(principal.Profile)
-	includeKB := profile == "full" || profile == "kb"
+	includeWiki := profile == "full" || profile == "wiki"
 	includeMetrics := profile == "full" || profile == "metrics"
 
-	canWikiRead := includeKB && s.wiki != nil && principal.AllowsWiki("wiki:read")
-	canWikiWrite := includeKB && s.wiki != nil && principal.AllowsWiki("wiki:write")
-	canWikiDelete := includeKB && s.wiki != nil && principal.AllowsWiki("wiki:delete")
+	canWikiRead := includeWiki && s.wiki != nil && principal.AllowsWiki("wiki:read")
+	canWikiWrite := includeWiki && s.wiki != nil && principal.AllowsWiki("wiki:write")
+	canWikiDelete := includeWiki && s.wiki != nil && principal.AllowsWiki("wiki:delete")
 	canStreamsWrite := includeMetrics && (principal.IsOwner() || (principal.Agent != nil && len(principal.Agent.Streams) > 0))
 	canSources := includeMetrics && s.sources != nil && (principal.IsOwner() || (principal.Agent != nil && len(principal.Agent.Sources) > 0))
 
@@ -97,7 +97,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 		})
 	}
 
-	if includeKB {
+	if includeWiki {
 		tools = append(tools,
 			Tool{
 				Name:        "get_setup_guide",
@@ -283,7 +283,8 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 					"type": "object",
 					"properties": map[string]any{
 						"path":  map[string]any{"type": "string", "description": "Optional Wiki file path (omit for whole-folder snapshot points)."},
-						"at":    map[string]any{"type": "string", "description": "Optional RFC3339 timestamp to read that file's exact historical version."},
+						"id":    map[string]any{"type": "string", "description": "Alternative to path: 'wiki:<path>' or Wiki URL."},
+						"at":    map[string]any{"type": "string", "description": "Optional RFC3339 snapshot timestamp to read that file's exact historical version."},
 						"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "Max snapshot points (default 200)."},
 					},
 				},

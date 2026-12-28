@@ -25,7 +25,7 @@ type Principal struct {
 	Owner   bool
 	Agent   *auth.Agent
 	ActorID string
-	Profile string // "full" (default), "kb", or "metrics"
+	Profile string // "full" (default), "wiki", or "metrics"
 }
 
 func (p Principal) IsOwner() bool { return p.Owner }

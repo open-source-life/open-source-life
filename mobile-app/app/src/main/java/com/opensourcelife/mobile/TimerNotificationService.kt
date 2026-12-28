@@ -533,10 +533,7 @@ class TimerNotificationService : Service() {
             state: TimerState,
             nowMs: Long = System.currentTimeMillis(),
         ): Notification {
-            val openIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_OPEN_PATH, TIME_PANEL_PATH)
-            }
+            val openIntent = MainActivity.createStandaloneIntent(context, TIME_PANEL_PATH)
             val contentPending = PendingIntent.getActivity(
                 context,
                 0,

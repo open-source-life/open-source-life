@@ -2233,6 +2233,42 @@ paths:
                   today: {type: integer, format: int64}
                   baselinePages: {type: object, additionalProperties: true}
                   live: {type: boolean}
+  /api/v1/journal/weeks/{id}/history:
+    get:
+      operationId: getJournalWeekHistory
+      x-mcp-tool: get_journal_week_history
+      summary: Read recorded edit timeline and optional point-in-time full snapshot for a weekly hypothesis
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: at
+          in: query
+          required: false
+          description: Optional RFC3339 timestamp to reconstruct the full historical snapshot as of that exact moment
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Edit timeline and optional full point-in-time snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [weekId, itemId, edits]
+                properties:
+                  weekId: {type: string}
+                  itemId: {type: string}
+                  edits: {type: array, items: {type: object, additionalProperties: true}}
+                  snapshot: {type: object, additionalProperties: true}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/journal/preview:
     post:
       operationId: previewJournal

@@ -14,6 +14,7 @@ async function flushAsync() {
 
 beforeEach(() => {
 	appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: true };
+	vi.spyOn(appStore.api, 'getWikiSnapshots').mockResolvedValue({ snapshots: [] });
 });
 
 afterEach(async () => {
@@ -69,22 +70,24 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		await flushAsync();
 		await flushAsync();
 
-		// No snapshot bar or folder-path clutter on the Wiki screen.
+		// No snapshot bar, folder-path clutter, or collapsible history icon button on the Wiki screen.
 		expect(document.body.textContent).not.toContain('Live folder');
 		expect(document.body.textContent).not.toContain('/Users/test/ObsidianVault');
 		expect(document.querySelector('[aria-label="Vault snapshots"]')).toBeNull();
+		expect(document.querySelector('[aria-label="File history"]')).toBeNull();
+		expect(document.querySelector('[aria-label="File versions"]')).toBeTruthy();
 		expect(document.querySelector('[aria-label="New note"]')).toBeTruthy();
 		expect(document.querySelector('[aria-label="Edit"]')).toBeTruthy();
 		expect(document.querySelector('[aria-label="Delete"]')).toBeTruthy();
 
 		// Explorer header always provides a vault-level Open vault in Obsidian button (desktop & mobile).
-		const vaultObsidianLink = document.querySelector<HTMLAnchorElement>('.kb-explorer-head a[aria-label="Open vault in Obsidian"]')!;
+		const vaultObsidianLink = document.querySelector<HTMLAnchorElement>('.wiki-explorer-head a[aria-label="Open vault in Obsidian"]')!;
 		expect(vaultObsidianLink).toBeTruthy();
-		expect(vaultObsidianLink.classList.contains('kb-mobile-only')).toBe(false);
+		expect(vaultObsidianLink.classList.contains('wiki-mobile-only')).toBe(false);
 		expect(vaultObsidianLink.getAttribute('href')).toBe('obsidian://open?vault=ObsidianVault');
 
 		// Open in Obsidian button in reader header targets the selected file via official Obsidian URI.
-		const obsidianLink = document.querySelector<HTMLAnchorElement>('.kb-head-actions a[aria-label="Open in Obsidian"]')!;
+		const obsidianLink = document.querySelector<HTMLAnchorElement>('.wiki-head-actions a[aria-label="Open in Obsidian"]')!;
 		expect(obsidianLink).toBeTruthy();
 		expect(obsidianLink.getAttribute('href')).toBe(
 			'obsidian://open?path=%2FUsers%2Ftest%2FObsidianVault%2FNotes%2FDaily.md'
@@ -101,10 +104,10 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		expect(fileRows[1].querySelector('.tree-ext')).toBeNull();
 
 		// Note title deduplicates leading H1, renders frontmatter tags & properties, callouts & highlights.
-		expect(document.querySelector('.kb-note-title')?.textContent?.trim()).toBe('Daily');
-		expect(document.querySelectorAll('.kb-markdown h1')).toHaveLength(0);
-		expect(document.querySelector('.kb-frontmatter')?.textContent).toContain('#focus');
-		expect(document.querySelector('.kb-props-toggle')?.textContent).toContain('Properties');
+		expect(document.querySelector('.wiki-note-title')?.textContent?.trim()).toBe('Daily');
+		expect(document.querySelectorAll('.wiki-markdown h1')).toHaveLength(0);
+		expect(document.querySelector('.wiki-frontmatter')?.textContent).toContain('#focus');
+		expect(document.querySelector('.wiki-props-toggle')?.textContent).toContain('Properties');
 		expect(document.querySelector('.obs-callout-success')?.textContent).toContain('Keep it simple');
 		expect(document.querySelector('.obs-mark')?.textContent).toBe('key insight');
 
@@ -116,16 +119,16 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		await flushAsync();
 		await flushAsync();
 
-		expect(document.querySelector('.kb-note-title')?.textContent?.trim()).toBe('Second');
-		expect(document.querySelector('.kb-markdown')?.textContent).toContain('Linked note body.');
+		expect(document.querySelector('.wiki-note-title')?.textContent?.trim()).toBe('Second');
+		expect(document.querySelector('.wiki-markdown')?.textContent).toContain('Linked note body.');
 		expect(
-			document.querySelector<HTMLAnchorElement>('.kb-head-actions a[aria-label="Open in Obsidian"]')?.getAttribute('href')
+			document.querySelector<HTMLAnchorElement>('.wiki-head-actions a[aria-label="Open in Obsidian"]')?.getAttribute('href')
 		).toBe('obsidian://open?path=%2FUsers%2Ftest%2FObsidianVault%2FNotes%2FSecond.md');
 
 		// Two-tap direct delete removes the currently open note cleanly.
 		document.querySelector<HTMLButtonElement>('[aria-label="Delete"]')!.click();
 		flushSync();
-		const confirmBtn = document.querySelector<HTMLButtonElement>('.kb-delete-confirm .btn-danger')!;
+		const confirmBtn = document.querySelector<HTMLButtonElement>('.wiki-delete-confirm .btn-danger')!;
 		expect(confirmBtn).toBeTruthy();
 		confirmBtn.click();
 		await vi.waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('Notes/Second.md'));
@@ -140,7 +143,7 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		bodyInput.value = 'Simple and minimal.';
 		bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
 		flushSync();
-		const saveBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.kb-head-actions button')).find(
+		const saveBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button')).find(
 			(b) => b.textContent?.trim() === 'Save'
 		)!;
 		saveBtn.click();
@@ -181,7 +184,7 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		bodyInput.value = 'Second note';
 		bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
 		flushSync();
-		Array.from(document.querySelectorAll<HTMLButtonElement>('.kb-head-actions button'))
+		Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button'))
 			.find((b) => b.textContent?.trim() === 'Save')!
 			.click();
 		await vi.waitFor(() =>
@@ -202,7 +205,7 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		bodyInput.value = 'Third note';
 		bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
 		flushSync();
-		Array.from(document.querySelectorAll<HTMLButtonElement>('.kb-head-actions button'))
+		Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button'))
 			.find((b) => b.textContent?.trim() === 'Save')!
 			.click();
 		await vi.waitFor(() =>
@@ -226,7 +229,7 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		flushSync();
 		await flushAsync();
 
-		const settingsBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.kb-empty button')).find((b) =>
+		const settingsBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-empty button')).find((b) =>
 			b.textContent?.includes('Vault settings')
 		)!;
 		expect(settingsBtn).toBeTruthy();
@@ -234,12 +237,12 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		expect(openSidebar).toHaveBeenCalledWith({ kind: 'sync' });
 
 		const explorerVaultObsidian = document.querySelector<HTMLAnchorElement>(
-			'.kb-explorer-head a[aria-label="Open vault in Obsidian"]'
+			'.wiki-explorer-head a[aria-label="Open vault in Obsidian"]'
 		)!;
 		expect(explorerVaultObsidian).toBeTruthy();
 		expect(explorerVaultObsidian.getAttribute('href')).toBe('obsidian://open?vault=My%20Vault');
 
-		const emptyObsidian = document.querySelector<HTMLAnchorElement>('.kb-empty a[aria-label="Open vault in Obsidian"]')!;
+		const emptyObsidian = document.querySelector<HTMLAnchorElement>('.wiki-empty a[aria-label="Open vault in Obsidian"]')!;
 		expect(emptyObsidian).toBeTruthy();
 		expect(emptyObsidian.getAttribute('href')).toBe('obsidian://open?vault=My%20Vault');
 	});
@@ -259,7 +262,7 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		await flushAsync();
 		await flushAsync();
 
-		const link = document.querySelector<HTMLAnchorElement>('.kb-head-actions a[aria-label="Open in Obsidian"]')!;
+		const link = document.querySelector<HTMLAnchorElement>('.wiki-head-actions a[aria-label="Open in Obsidian"]')!;
 		expect(link.getAttribute('href')).toBe('obsidian://open?path=%2FUsers%2Ftest%2FMy%20Vault%2FNotes%2FDaily.md');
 		link.click();
 		expect(externalSpy).toHaveBeenCalledWith('obsidian://open?path=%2FUsers%2Ftest%2FMy%20Vault%2FNotes%2FDaily.md');
@@ -301,7 +304,7 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		flushSync();
 
 		// Clicking Cancel opens the confirmation sheet instead of exiting immediately
-		const cancelBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.kb-head-actions button')).find(
+		const cancelBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.wiki-head-actions button')).find(
 			(b) => b.textContent?.trim() === 'Cancel'
 		)!;
 		cancelBtn.click();
@@ -339,7 +342,7 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		await flushAsync();
 		expect(putSpy).not.toHaveBeenCalled();
 		expect(dialog.hasAttribute('open')).toBe(false);
-		expect(document.querySelector('.kb-note-title')?.textContent?.trim()).toBe('Second');
+		expect(document.querySelector('.wiki-note-title')?.textContent?.trim()).toBe('Second');
 
 		// External workspace switch guard also triggers the approval sheet
 		document.querySelector<HTMLButtonElement>('[aria-label="Edit"]')!.click();
@@ -359,5 +362,110 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		flushSync();
 		expect(navigated).toHaveBeenCalledTimes(1);
 		expect(dialog.hasAttribute('open')).toBe(false);
+	});
+
+	it('always shows all file versions inline without a history icon button and supports switching, keyboard nav, and restore', async () => {
+		const latestAt = '2026-12-28T16:30:00Z';
+		const olderAt = '2026-12-27T10:15:00Z';
+		const deletedAt = '2026-12-26T08:00:00Z';
+
+		vi.spyOn(appStore.api, 'getWikiTree').mockResolvedValue({
+			items: [
+				{
+					path: 'Notes/Daily.md',
+					name: 'Daily.md',
+					is_dir: false,
+					size: 120,
+					mime: 'text/markdown',
+					sha256: 'sha-latest'
+				}
+			]
+		});
+		const snapshotsSpy = vi.spyOn(appStore.api, 'getWikiSnapshots').mockResolvedValue({
+			snapshots: [
+				{ at: latestAt, summary: 'Updated Daily.md', count: 1, paths: ['Notes/Daily.md'], sha256: 'sha-latest' },
+				{ at: olderAt, summary: 'Updated Daily.md', count: 1, paths: ['Notes/Daily.md'], sha256: 'sha-older' },
+				{ at: deletedAt, summary: 'Deleted Daily.md', count: 1, paths: ['Notes/Daily.md'], sha256: '', deleted: true }
+			]
+		});
+		const fileSpy = vi.spyOn(appStore.api, 'getWikiFileText').mockImplementation(async (_path, at) => {
+			if (at === olderAt) return '# Daily\nOlder snapshot body.';
+			if (at === deletedAt) throw new Error('File not found');
+			return '# Daily\nCurrent live body.';
+		});
+		const restoreSpy = vi.spyOn(appStore.api, 'restoreWikiFile').mockResolvedValue({
+			file: {
+				path: 'Notes/Daily.md',
+				name: 'Daily.md',
+				is_dir: false,
+				size: 120,
+				mime: 'text/markdown',
+				sha256: 'sha-restored'
+			}
+		});
+
+		component = mount(WikiView, { target: document.body, props: { active: true } });
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+
+		// History icon button is gone; versions toggle bar is immediately visible and expanded.
+		expect(document.querySelector('[aria-label="File history"]')).toBeNull();
+		expect(snapshotsSpy).toHaveBeenCalledWith('Notes/Daily.md', 100, expect.any(AbortSignal));
+
+		const versionButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-version-btn]'));
+		// Latest matching snapshot merges into Live rather than duplicating it: [Live, older, deleted]
+		expect(versionButtons).toHaveLength(3);
+		expect(versionButtons[0].getAttribute('aria-pressed')).toBe('true');
+		expect(versionButtons[0].textContent).toContain('Live');
+		expect(versionButtons[1].getAttribute('aria-pressed')).toBe('false');
+		expect(versionButtons[2].textContent).toContain('Deleted');
+		expect(document.querySelector('.wiki-restore-btn')).toBeNull();
+		expect(document.querySelector('.wiki-markdown')?.textContent).toContain('Current live body.');
+
+		// Clicking an older version switches directly without a second banner and shows Restore.
+		versionButtons[1].click();
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+
+		expect(fileSpy).toHaveBeenCalledWith('Notes/Daily.md', olderAt, expect.any(AbortSignal));
+		expect(versionButtons[0].getAttribute('aria-pressed')).toBe('false');
+		expect(versionButtons[1].getAttribute('aria-pressed')).toBe('true');
+		expect(document.querySelector('.wiki-markdown')?.textContent).toContain('Older snapshot body.');
+		const restoreBtn = document.querySelector<HTMLButtonElement>('.wiki-restore-btn')!;
+		expect(restoreBtn).toBeTruthy();
+
+		// Keyboard navigation switches to the deleted version (where Restore is hidden) and back to Live via Home.
+		versionButtons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+		flushSync();
+		await flushAsync();
+		expect(versionButtons[2].getAttribute('aria-pressed')).toBe('true');
+		expect(document.querySelector('.wiki-restore-btn')).toBeNull();
+
+		versionButtons[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+		expect(versionButtons[0].getAttribute('aria-pressed')).toBe('true');
+		expect(document.querySelector('.wiki-markdown')?.textContent).toContain('Current live body.');
+
+		// Restoring an older version calls restoreWikiFile and returns to Live.
+		versionButtons[1].click();
+		flushSync();
+		await flushAsync();
+		document.querySelector<HTMLButtonElement>('.wiki-restore-btn')!.click();
+		await vi.waitFor(() => expect(restoreSpy).toHaveBeenCalledWith('Notes/Daily.md', olderAt));
+		await flushAsync();
+		expect(versionButtons[0].getAttribute('aria-pressed')).toBe('true');
+
+		// Non-owners can still browse versions but do not see Restore.
+		appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: false };
+		flushSync();
+		versionButtons[1].click();
+		flushSync();
+		await flushAsync();
+		expect(versionButtons[1].getAttribute('aria-pressed')).toBe('true');
+		expect(document.querySelector('.wiki-restore-btn')).toBeNull();
 	});
 });

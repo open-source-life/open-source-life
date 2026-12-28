@@ -20,12 +20,12 @@
 		splitMarkdownBaseSegments
 	} from '../wiki/obsidian';
 	import { commandKey, consumeKey, plainKey } from '../keyboard';
-	import { formatExactTimestamp } from '../registry/formatting';
 	import { stripDuplicateLeadingHeading } from '../registry/markdown';
 	import { appStore } from '../state/store.svelte';
 	import Icon from './Icon.svelte';
 	import ConfirmSheet from './ConfirmSheet.svelte';
 	import Skeleton from './Skeleton.svelte';
+	import VersionsBar, { type VersionBarItem } from './VersionsBar.svelte';
 	import WikiBaseView from './WikiBaseView.svelte';
 
 	let { active = true }: { active?: boolean } = $props();
@@ -41,12 +41,11 @@
 	let explorerOpen = $state(true);
 	let mobileExplorerOpen = $state(true);
 
-	// Optional per-file version history (live by default)
+	// Per-file version history (always visible, live by default)
 	let snapshotAt = $state('');
 	let fileText = $state('');
 	let loadingFile = $state(false);
 	let fileError = $state('');
-	let fileHistoryOpen = $state(false);
 	let fileHistory = $state.raw<WikiSnapshot[]>([]);
 	let pendingHeading = $state('');
 	let embeddedNotes = $state<Record<string, string>>({});
@@ -77,6 +76,23 @@
 	let canEditFiles = $derived(appStore.canEdit);
 	let treeNodes = $derived(buildWikiTree(entries, filter));
 	let selectedEntry = $derived(entries.find((e) => !e.is_dir && e.path === selectedPath) ?? null);
+	let liveSnapshot = $derived.by(() => {
+		const first = fileHistory[0];
+		if (!first || first.deleted || !selectedEntry?.sha256 || !first.sha256) return null;
+		return first.sha256 === selectedEntry.sha256 ? first : null;
+	});
+	let olderVersions = $derived(liveSnapshot ? fileHistory.slice(1) : fileHistory);
+	let versionItems = $derived<VersionBarItem[]>(
+		olderVersions.map((rev, idx) => ({
+			id: `${rev.at}-${rev.sha256 ?? ''}-${idx}`,
+			at: rev.at,
+			badge: rev.deleted ? 'Deleted' : undefined,
+			deleted: Boolean(rev.deleted)
+		}))
+	);
+	let selectedSnapshot = $derived(
+		snapshotAt ? (fileHistory.find((rev) => rev.at === snapshotAt) ?? null) : null
+	);
 	let selectedKind = $derived(selectedEntry ? classifyWikiFile(selectedEntry) : null);
 	let canEditSelected = $derived(
 		Boolean(canEditFiles && selectedEntry && (selectedKind === 'markdown' || selectedKind === 'text'))
@@ -161,8 +177,10 @@
 	let lastRefresh = -1;
 	let lastEpoch = appStore.vaultEpoch;
 	let lastRequestSeq = 0;
+	let lastHistoryPath = '';
 	let treeAbort: AbortController | null = null;
 	let fileAbort: AbortController | null = null;
+	let historyAbort: AbortController | null = null;
 	let embedAbort: AbortController | null = null;
 	let metaAbort: AbortController | null = null;
 
@@ -195,6 +213,7 @@
 				lastRefresh = -1;
 				treeAbort?.abort();
 				fileAbort?.abort();
+				historyAbort?.abort();
 				embedAbort?.abort();
 				metaAbort?.abort();
 				entries = [];
@@ -206,7 +225,7 @@
 				fileText = '';
 				fileError = '';
 				treeError = '';
-				fileHistoryOpen = false;
+				lastHistoryPath = '';
 				fileHistory = [];
 				embeddedNotes = {};
 				embeddedBases = {};
@@ -251,10 +270,29 @@
 			if (kind === 'base') {
 				void ensureMetaEntries(at);
 			}
-			if (fileHistoryOpen) {
-				void loadFileHistory(entry.path);
-			}
 		});
+	});
+
+	$effect(() => {
+		const path = active ? (selectedEntry?.path ?? '') : '';
+		const refresh = appStore.recordRefreshSignal;
+		void refresh;
+		if (!path) {
+			historyAbort?.abort();
+			lastHistoryPath = '';
+			fileHistory = [];
+			return;
+		}
+		untrack(() => {
+			if (path !== lastHistoryPath) {
+				lastHistoryPath = path;
+				fileHistory = [];
+			}
+			void loadFileHistory(path);
+		});
+		return () => {
+			historyAbort?.abort();
+		};
 	});
 
 	$effect(() => {
@@ -408,11 +446,15 @@
 	}
 
 	async function loadFileHistory(path: string) {
+		historyAbort?.abort();
+		const ctrl = new AbortController();
+		historyAbort = ctrl;
 		try {
-			const res = await appStore.api.getWikiSnapshots(path, 100);
+			const res = await appStore.api.getWikiSnapshots(path, 100, ctrl.signal);
+			if (ctrl.signal.aborted) return;
 			fileHistory = res.snapshots ?? [];
 		} catch {
-			fileHistory = [];
+			if (!ctrl.signal.aborted) fileHistory = [];
 		}
 	}
 
@@ -421,28 +463,16 @@
 			exitSnapshot();
 			return;
 		}
+		if (snapshotAt === iso) return;
 		editorMode = null;
 		confirmDelete = false;
 		snapshotAt = iso;
-		if (selectedPath) {
-			const entry = entries.find((e) => !e.is_dir && e.path === selectedPath);
-			const kind = entry ? classifyWikiFile(entry) : null;
-			if (kind === 'markdown' || kind === 'text' || kind === 'canvas' || kind === 'base') {
-				void loadFileText(selectedPath, iso);
-			}
-		}
 	}
 
 	function exitSnapshot() {
+		if (!snapshotAt) return;
 		snapshotAt = '';
 		void loadTree('');
-		if (selectedPath) {
-			const entry = entries.find((e) => !e.is_dir && e.path === selectedPath);
-			const kind = entry ? classifyWikiFile(entry) : null;
-			if (kind === 'markdown' || kind === 'text' || kind === 'canvas' || kind === 'base') {
-				void loadFileText(selectedPath, '');
-			}
-		}
 	}
 
 	function sanitizeNotePath(rawTitle: string, folder = ''): string {
@@ -478,7 +508,6 @@
 	function doStartCreateNote() {
 		if (!canEditFiles) return;
 		snapshotAt = '';
-		fileHistoryOpen = false;
 		confirmDelete = false;
 		saveError = '';
 		draftTitle = '';
@@ -606,7 +635,6 @@
 			confirmDelete = false;
 			editorMode = null;
 			snapshotAt = '';
-			fileHistoryOpen = false;
 			selectedPath = null;
 			fileText = '';
 			appStore.bumpRecordRefresh();
@@ -648,7 +676,6 @@
 	}
 
 	function doSelectFile(path: string, heading = '') {
-		fileHistoryOpen = false;
 		confirmDelete = false;
 		editorMode = null;
 		snapshotAt = '';
@@ -773,19 +800,19 @@
 	{/each}
 {/snippet}
 
-<div class="kb-shell" class:is-snapshot={isSnapshot}>
-	<div class="kb-body">
+<div class="wiki-shell" class:is-snapshot={isSnapshot}>
+	<div class="wiki-body">
 		<aside
-			class="kb-explorer"
+			class="wiki-explorer"
 			class:is-collapsed={!explorerOpen}
 			class:is-mobile-hidden={!mobileExplorerOpen}
 			aria-label="Vault files"
 		>
-			<div class="kb-explorer-head">
-				<div class="kb-search">
+			<div class="wiki-explorer-head">
+				<div class="wiki-search">
 					<Icon name="search" size={15} />
 					<input
-						class="kb-search-input"
+						class="wiki-search-input"
 						type="search"
 						placeholder="Search…"
 						aria-label="Search vault"
@@ -794,7 +821,7 @@
 					{#if filter}
 						<button
 							type="button"
-							class="kb-search-clear"
+							class="wiki-search-clear"
 							aria-label="Clear search"
 							onclick={() => (filter = '')}
 						>
@@ -827,23 +854,23 @@
 				{/if}
 			</div>
 
-			<div class="kb-tree" role="tree" aria-label="Vault">
+			<div class="wiki-tree" role="tree" aria-label="Vault">
 				{#if loadingTree}
-					<div class="kb-tree-pad">
+					<div class="wiki-tree-pad">
 						<Skeleton variant="rows" count={6} label="Loading vault" />
 					</div>
 				{:else if treeError}
-					<div class="kb-tree-empty">
-						<p class="kb-muted">{treeError}</p>
+					<div class="wiki-tree-empty">
+						<p class="wiki-muted">{treeError}</p>
 						<button type="button" class="btn btn-sm btn-subtle" onclick={() => void loadTree()}>
 							Retry
 						</button>
 					</div>
 				{:else if treeNodes.length === 0}
-					<div class="kb-tree-empty">
-						<p class="kb-muted">{filter.trim() ? 'No matches' : 'No notes yet'}</p>
+					<div class="wiki-tree-empty">
+						<p class="wiki-muted">{filter.trim() ? 'No matches' : 'No notes yet'}</p>
 						{#if appStore.isOwner && !filter.trim()}
-							<div class="kb-empty-actions kb-mobile-only">
+							<div class="wiki-empty-actions wiki-mobile-only">
 								<a
 									class="btn btn-sm btn-subtle"
 									href={obsidianVaultUrl}
@@ -872,24 +899,24 @@
 		</aside>
 
 		<section
-			class="kb-reader"
+			class="wiki-reader"
 			class:is-mobile-hidden={mobileExplorerOpen}
 			aria-label="Note viewer"
 		>
 			{#if editorMode}
-				<header class="kb-reader-head">
-					<div class="kb-head-left">
+				<header class="wiki-reader-head">
+					<div class="wiki-head-left">
 						<button
 							type="button"
-							class="btn btn-sm btn-icon kb-mobile-back"
+							class="btn btn-sm btn-icon wiki-mobile-back"
 							aria-label="Files"
 							onclick={requestMobileBack}
 						>
 							<Icon name="arrow-left" size={16} />
 						</button>
-						<span class="kb-crumb-name">{editorMode === 'create' ? 'New note' : selectedTitle}</span>
+						<span class="wiki-crumb-name">{editorMode === 'create' ? 'New note' : selectedTitle}</span>
 					</div>
-					<div class="kb-head-actions">
+					<div class="wiki-head-actions">
 						<button type="button" class="btn btn-sm" disabled={saving} onclick={cancelEdit}>
 							Cancel
 						</button>
@@ -904,21 +931,21 @@
 					</div>
 				</header>
 
-				<div class="kb-content kb-editor-wrap" onkeydown={handleEditorKeydown} role="presentation">
-					<div class="kb-note kb-editor">
+				<div class="wiki-content wiki-editor-wrap" onkeydown={handleEditorKeydown} role="presentation">
+					<div class="wiki-note wiki-editor">
 						{#if saveError}
 							<div class="notice-error" role="alert">{saveError}</div>
 						{/if}
 						<input
 							bind:this={titleInputEl}
-							class="input kb-editor-title"
+							class="input wiki-editor-title"
 							type="text"
 							aria-label="Note title"
 							placeholder={editorMode === 'create' ? defaultCreateTitle : 'Untitled'}
 							bind:value={draftTitle}
 						/>
 						<textarea
-							class="textarea kb-editor-body"
+							class="textarea wiki-editor-body"
 							aria-label="Note content"
 							placeholder="Write in Markdown…"
 							bind:value={draftBody}
@@ -926,11 +953,11 @@
 					</div>
 				</div>
 			{:else if selectedEntry}
-				<header class="kb-reader-head">
-					<div class="kb-head-left">
+				<header class="wiki-reader-head">
+					<div class="wiki-head-left">
 						<button
 							type="button"
-							class="btn btn-sm btn-icon kb-mobile-back"
+							class="btn btn-sm btn-icon wiki-mobile-back"
 							aria-label="Files"
 							onclick={() => (mobileExplorerOpen = true)}
 						>
@@ -938,33 +965,33 @@
 						</button>
 						<button
 							type="button"
-							class="btn btn-sm btn-icon kb-desktop-toggle"
+							class="btn btn-sm btn-icon wiki-desktop-toggle"
 							aria-label={explorerOpen ? 'Hide files' : 'Show files'}
 							title={explorerOpen ? 'Hide files' : 'Show files'}
 							onclick={() => (explorerOpen = !explorerOpen)}
 						>
 							<Icon name="columns" size={16} />
 						</button>
-						<div class="kb-crumb" title={selectedEntry.path}>
+						<div class="wiki-crumb" title={selectedEntry.path}>
 							{#each selectedFolders as folder}
-								<span class="kb-crumb-dir">{folder}</span>
-								<span class="kb-crumb-sep" aria-hidden="true">/</span>
+								<span class="wiki-crumb-dir">{folder}</span>
+								<span class="wiki-crumb-sep" aria-hidden="true">/</span>
 							{/each}
-							<span class="kb-crumb-name">{selectedTitle}</span>
+							<span class="wiki-crumb-name">{selectedTitle}</span>
 						</div>
 					</div>
 
-					<div class="kb-head-actions">
+					<div class="wiki-head-actions">
 						{#if appStore.isOwner}
 							<a
-								class="btn btn-sm btn-subtle kb-obsidian-btn"
+								class="btn btn-sm btn-subtle wiki-obsidian-btn"
 								href={obsidianFileUrl}
 								title="Open in Obsidian"
 								aria-label="Open in Obsidian"
 								onclick={(e) => openInObsidian(e, obsidianFileUrl)}
 							>
 								<Icon name="external" size={14} />
-								<span class="kb-obsidian-label">Obsidian</span>
+								<span class="wiki-obsidian-label">Obsidian</span>
 							</a>
 						{/if}
 						{#if canEditSelected}
@@ -981,7 +1008,7 @@
 						{/if}
 						{#if canEditFiles}
 							{#if confirmDelete}
-								<div class="kb-delete-confirm" role="group" aria-label="Confirm delete">
+								<div class="wiki-delete-confirm" role="group" aria-label="Confirm delete">
 									<button
 										type="button"
 										class="btn btn-sm btn-danger"
@@ -1002,7 +1029,7 @@
 							{:else}
 								<button
 									type="button"
-									class="btn btn-sm btn-icon kb-delete-btn"
+									class="btn btn-sm btn-icon wiki-delete-btn"
 									title="Delete"
 									aria-label="Delete"
 									onclick={() => void handleDeleteSelected()}
@@ -1011,19 +1038,6 @@
 								</button>
 							{/if}
 						{/if}
-						<button
-							type="button"
-							class="btn btn-sm btn-icon"
-							class:is-active={fileHistoryOpen || isSnapshot}
-							title="History"
-							aria-label="File history"
-							onclick={() => {
-								fileHistoryOpen = !fileHistoryOpen;
-								if (fileHistoryOpen && selectedEntry) void loadFileHistory(selectedEntry.path);
-							}}
-						>
-							<Icon name="clock" size={16} />
-						</button>
 						<a
 							class="btn btn-sm btn-icon"
 							href={selectedFileUrl}
@@ -1036,75 +1050,50 @@
 					</div>
 				</header>
 
-				{#if isSnapshot}
-					<div class="kb-version-banner" role="status">
-						<span>Older version · {formatExactTimestamp(snapshotAt)}</span>
-						<div class="kb-version-actions">
-							{#if canEditFiles}
-								<button
-									type="button"
-									class="btn btn-sm btn-subtle"
-									disabled={restoring}
-									onclick={() => void handleRestoreSnapshot()}
-								>
-									{restoring ? 'Restoring…' : 'Restore'}
-								</button>
-							{/if}
-							<button type="button" class="btn btn-sm btn-primary" onclick={exitSnapshot}>
-								Live
-							</button>
-						</div>
-					</div>
-				{/if}
-
-				{#if fileHistoryOpen}
-					<div class="kb-history-strip" role="region" aria-label="File versions">
-						{#if fileHistory.length === 0}
-							<span class="kb-muted">No history</span>
-						{:else}
+				<VersionsBar
+					class="wiki-versions-bar"
+					label="File versions"
+					versions={versionItems}
+					activeAt={snapshotAt}
+					liveAt={liveSnapshot?.at}
+					onSelectLive={exitSnapshot}
+					onSelectVersion={(item) => openSnapshotAt(item.at)}
+				>
+					{#snippet actions()}
+						{#if isSnapshot && canEditFiles && !selectedSnapshot?.deleted}
 							<button
 								type="button"
-								class="kb-ver-chip"
-								class:is-active={!isSnapshot}
-								onclick={exitSnapshot}
+								class="btn btn-xs btn-primary wiki-restore-btn"
+								disabled={restoring}
+								onclick={() => void handleRestoreSnapshot()}
 							>
-								Live
+								{restoring ? 'Restoring…' : 'Restore'}
 							</button>
-							{#each fileHistory as rev (rev.at + rev.sha256)}
-								<button
-									type="button"
-									class="kb-ver-chip tabular"
-									class:is-active={snapshotAt === rev.at}
-									onclick={() => openSnapshotAt(rev.at)}
-								>
-									{formatExactTimestamp(rev.at)}{rev.deleted ? ' · deleted' : ''}
-								</button>
-							{/each}
 						{/if}
-					</div>
-				{/if}
+					{/snippet}
+				</VersionsBar>
 
-				<div class="kb-content" bind:this={readerContentEl}>
+				<div class="wiki-content" bind:this={readerContentEl}>
 					{#if loadingFile}
-						<div class="kb-note">
+						<div class="wiki-note">
 							<Skeleton variant="card" count={1} label="Loading note" />
 						</div>
 					{:else if fileError}
-						<div class="kb-empty">
-							<p class="kb-muted">{fileError}</p>
+						<div class="wiki-empty">
+							<p class="wiki-muted">{fileError}</p>
 						</div>
 					{:else if selectedKind === 'markdown'}
-						<div class="kb-note">
-							<h1 class="kb-note-title">{selectedTitle}</h1>
+						<div class="wiki-note">
+							<h1 class="wiki-note-title">{selectedTitle}</h1>
 
 							{#if (parsedFrontmatter?.tags.length ?? 0) > 0 || extraProperties.length > 0}
-								<div class="kb-frontmatter">
+								<div class="wiki-frontmatter">
 									{#if parsedFrontmatter && parsedFrontmatter.tags.length > 0}
-										<div class="kb-tag-list">
+										<div class="wiki-tag-list">
 											{#each parsedFrontmatter.tags as tag}
 												<button
 													type="button"
-													class="kb-tag-pill"
+													class="wiki-tag-pill"
 													onclick={() => {
 														filter = tag;
 														explorerOpen = true;
@@ -1116,12 +1105,12 @@
 										</div>
 									{/if}
 									{#if extraProperties.length > 0}
-										<details class="kb-props">
-											<summary class="kb-props-toggle">
+										<details class="wiki-props">
+											<summary class="wiki-props-toggle">
 												<span>Properties</span>
-												<span class="kb-props-count">{extraProperties.length}</span>
+												<span class="wiki-props-count">{extraProperties.length}</span>
 											</summary>
-											<dl class="kb-props-grid">
+											<dl class="wiki-props-grid">
 												{#each extraProperties as prop (prop.key)}
 													<dt>{prop.key}</dt>
 													<dd>{prop.values.join(', ')}</dd>
@@ -1135,7 +1124,7 @@
 							{#each noteSegments as seg, idx (idx)}
 								{#if seg.kind === 'markdown'}
 									<article
-										class="kb-markdown osl-markdown"
+										class="wiki-markdown osl-markdown"
 										role="presentation"
 										onclick={handleMarkdownClick}
 									>
@@ -1162,8 +1151,8 @@
 							{/each}
 						</div>
 					{:else if selectedKind === 'base'}
-						<div class="kb-base-stage">
-							<h1 class="kb-note-title">{selectedTitle}</h1>
+						<div class="wiki-base-stage">
+							<h1 class="wiki-note-title">{selectedTitle}</h1>
 							<WikiBaseView
 								source={fileText}
 								entries={baseEntries}
@@ -1172,12 +1161,12 @@
 							/>
 						</div>
 					{:else if selectedKind === 'canvas' && parsedCanvas}
-						<div class="kb-canvas">
+						<div class="wiki-canvas">
 							{#each parsedCanvas.nodes as node (node.id)}
 								{#if node.type === 'file' && node.file}
 									<button
 										type="button"
-										class="kb-canvas-card kb-canvas-link-card"
+										class="wiki-canvas-card wiki-canvas-link-card"
 										onclick={() => openCanvasFile(node.file!, node.subpath)}
 									>
 										<Icon name="file-text" size={16} />
@@ -1185,7 +1174,7 @@
 									</button>
 								{:else if node.type === 'link' && node.url}
 									<a
-										class="kb-canvas-card kb-canvas-link-card"
+										class="wiki-canvas-card wiki-canvas-link-card"
 										href={node.url}
 										target="_blank"
 										rel="noopener noreferrer"
@@ -1195,10 +1184,10 @@
 									</a>
 								{:else if node.type === 'group'}
 									{#if node.label}
-										<div class="kb-canvas-group">{node.label}</div>
+										<div class="wiki-canvas-group">{node.label}</div>
 									{/if}
 								{:else if node.text}
-									<div class="kb-canvas-card osl-markdown" role="presentation" onclick={handleMarkdownClick}>
+									<div class="wiki-canvas-card osl-markdown" role="presentation" onclick={handleMarkdownClick}>
 										{@html renderObsidianMarkdown(node.text, {
 											entries,
 											currentPath: selectedEntry.path,
@@ -1209,36 +1198,36 @@
 							{/each}
 						</div>
 					{:else if selectedKind === 'text' || selectedKind === 'canvas'}
-						<pre class="kb-pre"><code>{fileText}</code></pre>
+						<pre class="wiki-pre"><code>{fileText}</code></pre>
 					{:else if selectedKind === 'image'}
-						<div class="kb-media-stage">
-							<img class="kb-media-img" src={selectedFileUrl} alt={selectedEntry.name} />
+						<div class="wiki-media-stage">
+							<img class="wiki-media-img" src={selectedFileUrl} alt={selectedEntry.name} />
 						</div>
 					{:else if selectedKind === 'audio'}
-						<div class="kb-media-stage">
-							<div class="kb-media-card">
-								<span class="kb-media-icon" aria-hidden="true">
+						<div class="wiki-media-stage">
+							<div class="wiki-media-card">
+								<span class="wiki-media-icon" aria-hidden="true">
 									<Icon name="mic" size={24} />
 								</span>
 								<strong>{selectedEntry.name}</strong>
-								<audio class="kb-audio" controls src={selectedFileUrl}></audio>
+								<audio class="wiki-audio" controls src={selectedFileUrl}></audio>
 							</div>
 						</div>
 					{:else if selectedKind === 'video'}
-						<div class="kb-media-stage">
+						<div class="wiki-media-stage">
 							<!-- svelte-ignore a11y_media_has_caption -->
-							<video class="kb-video" controls src={selectedFileUrl}></video>
+							<video class="wiki-video" controls src={selectedFileUrl}></video>
 						</div>
 					{:else if selectedKind === 'pdf'}
-						<iframe class="kb-pdf" src={selectedFileUrl} title={selectedEntry.name}></iframe>
+						<iframe class="wiki-pdf" src={selectedFileUrl} title={selectedEntry.name}></iframe>
 					{:else}
-						<div class="kb-media-stage">
-							<div class="kb-media-card">
-								<span class="kb-media-icon" aria-hidden="true">
+						<div class="wiki-media-stage">
+							<div class="wiki-media-card">
+								<span class="wiki-media-icon" aria-hidden="true">
 									<Icon name="paperclip" size={24} />
 								</span>
 								<strong>{selectedEntry.name}</strong>
-								<span class="kb-muted">{formatBytes(selectedEntry.size)}</span>
+								<span class="wiki-muted">{formatBytes(selectedEntry.size)}</span>
 								<a class="btn btn-sm btn-primary" href={selectedFileUrl} download={selectedEntry.name}>
 									<Icon name="download" size={14} />
 									<span>Download</span>
@@ -1248,12 +1237,12 @@
 					{/if}
 				</div>
 			{:else}
-				<div class="kb-empty">
+				<div class="wiki-empty">
 					<span class="empty-icon" aria-hidden="true">
 						<Icon name="book-open" size={28} />
 					</span>
 					<h2>No notes yet</h2>
-					<div class="kb-empty-actions">
+					<div class="wiki-empty-actions">
 						{#if canEditFiles}
 							<button type="button" class="btn btn-sm btn-primary" onclick={startCreateNote}>
 								<Icon name="plus" size={14} />
@@ -1297,7 +1286,7 @@
 />
 
 <style>
-	.kb-shell {
+	.wiki-shell {
 		position: relative;
 		display: flex;
 		flex-direction: column;
@@ -1310,18 +1299,17 @@
 		container-name: wiki;
 	}
 
-	.kb-delete-btn {
+	.wiki-delete-btn {
 		color: var(--text-muted);
 	}
 
-	.kb-delete-btn:hover {
+	.wiki-delete-btn:hover {
 		background: var(--tone-danger-bg);
 		color: var(--tone-danger-on-container);
 	}
 
-	.kb-delete-confirm,
-	.kb-version-actions,
-	.kb-empty-actions {
+	.wiki-delete-confirm,
+	.wiki-empty-actions {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -1329,28 +1317,12 @@
 		gap: 6px;
 	}
 
-	.kb-version-banner {
-		flex: none;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		flex-wrap: wrap;
-		gap: 8px;
-		margin: 0 18px 8px;
-		padding: 10px 14px;
-		border-radius: var(--radius-lg);
-		background: var(--tone-warning-bg);
-		color: var(--tone-warning-on-container);
-		font-size: 13px;
-		font-weight: 500;
-	}
-
-	.kb-editor-wrap {
+	.wiki-editor-wrap {
 		display: flex;
 		flex-direction: column;
 	}
 
-	.kb-editor {
+	.wiki-editor {
 		width: 100%;
 		flex: 1;
 		display: flex;
@@ -1358,7 +1330,7 @@
 		gap: 12px;
 	}
 
-	.kb-editor-title {
+	.wiki-editor-title {
 		height: auto;
 		min-height: 48px;
 		padding: 12px 16px;
@@ -1368,7 +1340,7 @@
 		font-weight: 600;
 	}
 
-	.kb-editor-body {
+	.wiki-editor-body {
 		flex: 1;
 		min-height: 360px;
 		padding: 16px;
@@ -1379,7 +1351,7 @@
 		resize: vertical;
 	}
 
-	.kb-body {
+	.wiki-body {
 		flex: 1;
 		min-height: 0;
 		display: flex;
@@ -1387,7 +1359,7 @@
 	}
 
 	/* Left pane: Obsidian-style file explorer on tonal surface */
-	.kb-explorer {
+	.wiki-explorer {
 		flex: none;
 		width: clamp(220px, 28cqi, 272px);
 		min-width: 0;
@@ -1398,13 +1370,13 @@
 		transition: width var(--motion-spatial-default), opacity var(--motion-effect-default);
 	}
 
-	.kb-explorer.is-collapsed {
+	.wiki-explorer.is-collapsed {
 		width: 0;
 		opacity: 0;
 		pointer-events: none;
 	}
 
-	.kb-explorer-head {
+	.wiki-explorer-head {
 		flex: none;
 		display: flex;
 		align-items: center;
@@ -1412,7 +1384,7 @@
 		padding: 12px 10px 8px 12px;
 	}
 
-	.kb-search {
+	.wiki-search {
 		flex: 1;
 		min-width: 0;
 		display: flex;
@@ -1426,12 +1398,12 @@
 		transition: background var(--motion-effect-fast);
 	}
 
-	.kb-search:focus-within {
+	.wiki-search:focus-within {
 		outline: var(--focus-ring-width) solid var(--focus-ring);
 		outline-offset: var(--focus-ring-inset-offset);
 	}
 
-	.kb-search-input {
+	.wiki-search-input {
 		flex: 1;
 		min-width: 0;
 		border: 0;
@@ -1443,15 +1415,15 @@
 		appearance: none;
 	}
 
-	.kb-search-input::placeholder {
+	.wiki-search-input::placeholder {
 		color: var(--text-faint);
 	}
 
-	.kb-search-input:focus-visible {
+	.wiki-search-input:focus-visible {
 		outline: none;
 	}
 
-	.kb-search-clear {
+	.wiki-search-clear {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -1462,19 +1434,18 @@
 		flex: none;
 	}
 
-	.kb-search-clear:hover {
+	.wiki-search-clear:hover {
 		background: var(--state-hover);
 		color: var(--text-primary);
 	}
 
-	.kb-explorer-head .btn-icon.is-active,
-	.kb-head-actions .btn-icon.is-active {
+	.wiki-explorer-head .btn-icon.is-active {
 		background: var(--tonal-bg);
 		color: var(--tonal-fg);
 		border-radius: var(--radius-btn-selected-sm);
 	}
 
-	.kb-tree {
+	.wiki-tree {
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
@@ -1482,8 +1453,8 @@
 		overscroll-behavior: contain;
 	}
 
-	.kb-tree-pad,
-	.kb-tree-empty {
+	.wiki-tree-pad,
+	.wiki-tree-empty {
 		padding: 20px 12px;
 		text-align: center;
 		display: flex;
@@ -1580,7 +1551,7 @@
 	}
 
 	/* Right pane: Calm M3 Expressive rounded reading surface */
-	.kb-reader {
+	.wiki-reader {
 		flex: 1;
 		min-width: 0;
 		min-height: 0;
@@ -1593,11 +1564,11 @@
 		transition: margin var(--motion-spatial-default);
 	}
 
-	.kb-explorer.is-collapsed + .kb-reader {
+	.wiki-explorer.is-collapsed + .wiki-reader {
 		margin-left: 14px;
 	}
 
-	.kb-reader-head {
+	.wiki-reader-head {
 		flex: none;
 		display: flex;
 		align-items: center;
@@ -1607,19 +1578,19 @@
 		padding: 10px 18px;
 	}
 
-	.kb-head-left,
-	.kb-head-actions {
+	.wiki-head-left,
+	.wiki-head-actions {
 		display: flex;
 		align-items: center;
 		gap: 4px;
 		min-width: 0;
 	}
 
-	.kb-head-left {
+	.wiki-head-left {
 		flex: 1;
 	}
 
-	.kb-crumb {
+	.wiki-crumb {
 		display: flex;
 		align-items: center;
 		gap: 5px;
@@ -1629,13 +1600,13 @@
 		overflow: hidden;
 	}
 
-	.kb-crumb-dir,
-	.kb-crumb-sep {
+	.wiki-crumb-dir,
+	.wiki-crumb-sep {
 		flex: none;
 		color: var(--text-faint);
 	}
 
-	.kb-crumb-name {
+	.wiki-crumb-name {
 		color: var(--text-secondary);
 		font-weight: 500;
 		overflow: hidden;
@@ -1643,41 +1614,15 @@
 		white-space: nowrap;
 	}
 
-	.kb-history-strip {
+	:global(.wiki-versions-bar) {
+		padding: 0 18px 10px;
+	}
+
+	.wiki-restore-btn {
 		flex: none;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		overflow-x: auto;
-		padding: 4px 16px 12px;
-		-webkit-overflow-scrolling: touch;
 	}
 
-	.kb-ver-chip {
-		flex: none;
-		height: 32px;
-		padding: 0 12px;
-		border-radius: var(--radius-pill);
-		background: var(--surface-container);
-		color: var(--text-secondary);
-		font-size: 12px;
-		font-weight: 500;
-		white-space: nowrap;
-		transition: background var(--motion-effect-fast), color var(--motion-effect-fast);
-	}
-
-	.kb-ver-chip:hover {
-		background: var(--surface-container-high);
-		color: var(--text-primary);
-	}
-
-	.kb-ver-chip.is-active {
-		background: var(--tonal-bg);
-		color: var(--tonal-fg);
-		border-radius: var(--radius-btn-selected-sm);
-	}
-
-	.kb-content {
+	.wiki-content {
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
@@ -1686,17 +1631,17 @@
 		-webkit-overflow-scrolling: touch;
 	}
 
-	.kb-note {
+	.wiki-note {
 		max-width: 720px;
 		margin: 0 auto;
 	}
 
-	.kb-base-stage {
+	.wiki-base-stage {
 		max-width: 1120px;
 		margin: 0 auto;
 	}
 
-	.kb-note-title {
+	.wiki-note-title {
 		margin: 0 0 14px;
 		font-size: clamp(22px, 3.8cqi, 32px);
 		font-weight: 650;
@@ -1708,20 +1653,20 @@
 	}
 
 	/* Obsidian Frontmatter Properties */
-	.kb-frontmatter {
+	.wiki-frontmatter {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
 		margin-bottom: 22px;
 	}
 
-	.kb-tag-list {
+	.wiki-tag-list {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
 	}
 
-	.kb-tag-pill {
+	.wiki-tag-pill {
 		display: inline-flex;
 		align-items: center;
 		height: var(--btn-h-xs);
@@ -1736,21 +1681,21 @@
 			border-radius var(--motion-shape);
 	}
 
-	.kb-tag-pill:active {
+	.wiki-tag-pill:active {
 		border-radius: var(--radius-btn-pressed-xs);
 	}
 
-	.kb-tag-pill:hover {
+	.wiki-tag-pill:hover {
 		background: var(--tonal-bg-hover);
 	}
 
-	.kb-props {
+	.wiki-props {
 		border-radius: var(--radius-md);
 		background: var(--surface-container-low);
 		padding: 8px 12px;
 	}
 
-	.kb-props-toggle {
+	.wiki-props-toggle {
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
@@ -1761,11 +1706,11 @@
 		list-style: none;
 	}
 
-	.kb-props-toggle::-webkit-details-marker {
+	.wiki-props-toggle::-webkit-details-marker {
 		display: none;
 	}
 
-	.kb-props-count {
+	.wiki-props-count {
 		font-size: 11px;
 		padding: 1px 7px;
 		border-radius: var(--radius-pill);
@@ -1773,7 +1718,7 @@
 		color: var(--text-muted);
 	}
 
-	.kb-props-grid {
+	.wiki-props-grid {
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr);
 		gap: 6px 14px;
@@ -1781,12 +1726,12 @@
 		font-size: 13px;
 	}
 
-	.kb-props-grid dt {
+	.wiki-props-grid dt {
 		color: var(--text-muted);
 		font-weight: 500;
 	}
 
-	.kb-props-grid dd {
+	.wiki-props-grid dd {
 		margin: 0;
 		color: var(--text-primary);
 		overflow-wrap: anywhere;
@@ -1795,12 +1740,12 @@
 	}
 
 	/* Obsidian Markdown reading typography & syntax — pure tonal M3 Expressive */
-	.kb-markdown {
+	.wiki-markdown {
 		font-size: 15px;
 		line-height: 1.72;
 	}
 
-	.kb-markdown :global(blockquote) {
+	.wiki-markdown :global(blockquote) {
 		border: 0;
 		padding: 12px 16px;
 		border-radius: var(--radius-md);
@@ -1808,11 +1753,11 @@
 		color: var(--text-secondary);
 	}
 
-	.kb-markdown :global(blockquote > :last-child) {
+	.wiki-markdown :global(blockquote > :last-child) {
 		margin-bottom: 0;
 	}
 
-	.kb-markdown :global(table) {
+	.wiki-markdown :global(table) {
 		border-collapse: separate;
 		border-spacing: 0 2px;
 		padding: 4px;
@@ -1820,59 +1765,59 @@
 		background: var(--surface-container-low);
 	}
 
-	.kb-markdown :global(th),
-	.kb-markdown :global(td) {
+	.wiki-markdown :global(th),
+	.wiki-markdown :global(td) {
 		border: 0;
 		padding: 8px 12px;
 	}
 
-	.kb-markdown :global(th) {
+	.wiki-markdown :global(th) {
 		background: transparent;
 		color: var(--text-muted);
 		font-size: 12px;
 	}
 
-	.kb-markdown :global(tbody tr) {
+	.wiki-markdown :global(tbody tr) {
 		background: var(--bg-card);
 	}
 
-	.kb-markdown :global(tbody tr td:first-child) {
+	.wiki-markdown :global(tbody tr td:first-child) {
 		border-top-left-radius: var(--radius-sm);
 		border-bottom-left-radius: var(--radius-sm);
 	}
 
-	.kb-markdown :global(tbody tr td:last-child) {
+	.wiki-markdown :global(tbody tr td:last-child) {
 		border-top-right-radius: var(--radius-sm);
 		border-bottom-right-radius: var(--radius-sm);
 	}
 
-	.kb-markdown :global(hr) {
+	.wiki-markdown :global(hr) {
 		height: 3px;
 		border-radius: var(--radius-pill);
 		background: var(--surface-container-high);
 	}
 
-	.kb-markdown :global(.kb-embed-img) {
+	.wiki-markdown :global(.wiki-embed-img) {
 		max-width: 100%;
 		height: auto;
 		border-radius: var(--radius-md);
 		margin: 12px 0;
 	}
 
-	.kb-markdown :global(.kb-embed-audio) {
+	.wiki-markdown :global(.wiki-embed-audio) {
 		width: 100%;
 		max-width: 480px;
 		margin: 10px 0;
 	}
 
-	.kb-markdown :global(.kb-embed-video) {
+	.wiki-markdown :global(.wiki-embed-video) {
 		max-width: 100%;
 		max-height: 480px;
 		border-radius: var(--radius-md);
 		margin: 12px 0;
 	}
 
-	.kb-markdown :global(.kb-embed-missing) {
+	.wiki-markdown :global(.wiki-embed-missing) {
 		display: inline-flex;
 		padding: 2px 8px;
 		border-radius: var(--radius-sm);
@@ -1881,7 +1826,7 @@
 		font-size: 13px;
 	}
 
-	.kb-markdown :global(.osl-wikilink.is-unresolved) {
+	.wiki-markdown :global(.osl-wikilink.is-unresolved) {
 		background: transparent;
 		color: var(--text-muted);
 		text-decoration: underline dashed;
@@ -1889,14 +1834,14 @@
 		padding-inline: 2px;
 	}
 
-	.kb-markdown :global(.obs-mark) {
+	.wiki-markdown :global(.obs-mark) {
 		background: var(--tone-warning-bg);
 		color: var(--tone-warning-on-container);
 		padding: 1px 4px;
 		border-radius: var(--radius-xs);
 	}
 
-	.kb-markdown :global(.obs-tag) {
+	.wiki-markdown :global(.obs-tag) {
 		display: inline-block;
 		padding: 1px 8px;
 		border-radius: var(--radius-pill);
@@ -1907,12 +1852,12 @@
 		text-decoration: none;
 	}
 
-	.kb-markdown :global(.obs-tag:hover) {
+	.wiki-markdown :global(.obs-tag:hover) {
 		background: var(--tonal-bg-hover);
 		text-decoration: none;
 	}
 
-	.kb-markdown :global(.obs-task-check) {
+	.wiki-markdown :global(.obs-task-check) {
 		vertical-align: -3px;
 		margin-right: 6px;
 		pointer-events: none;
@@ -1920,7 +1865,7 @@
 	}
 
 	/* Obsidian Callouts — M3 Expressive tonal cards */
-	.kb-markdown :global(.obs-callout) {
+	.wiki-markdown :global(.obs-callout) {
 		margin: 14px 0;
 		padding: 12px 16px;
 		border-radius: var(--radius-md);
@@ -1928,55 +1873,55 @@
 		color: var(--tone-info-on-container);
 	}
 
-	.kb-markdown :global(.obs-callout-accent) {
+	.wiki-markdown :global(.obs-callout-accent) {
 		background: var(--tone-accent-bg);
 		color: var(--tone-accent-on-container);
 	}
 
-	.kb-markdown :global(.obs-callout-success) {
+	.wiki-markdown :global(.obs-callout-success) {
 		background: var(--tone-success-bg);
 		color: var(--tone-success-on-container);
 	}
 
-	.kb-markdown :global(.obs-callout-warning) {
+	.wiki-markdown :global(.obs-callout-warning) {
 		background: var(--tone-warning-bg);
 		color: var(--tone-warning-on-container);
 	}
 
-	.kb-markdown :global(.obs-callout-danger) {
+	.wiki-markdown :global(.obs-callout-danger) {
 		background: var(--tone-danger-bg);
 		color: var(--tone-danger-on-container);
 	}
 
-	.kb-markdown :global(.obs-callout-title) {
+	.wiki-markdown :global(.obs-callout-title) {
 		font-size: 13.5px;
 		font-weight: 600;
 		line-height: 1.4;
 		cursor: default;
 	}
 
-	.kb-markdown :global(details.obs-callout > summary.obs-callout-title) {
+	.wiki-markdown :global(details.obs-callout > summary.obs-callout-title) {
 		cursor: pointer;
 	}
 
-	.kb-markdown :global(.obs-callout-body) {
+	.wiki-markdown :global(.obs-callout-body) {
 		margin-top: 6px;
 		font-size: 14px;
 	}
 
-	.kb-markdown :global(.obs-callout-body > :last-child) {
+	.wiki-markdown :global(.obs-callout-body > :last-child) {
 		margin-bottom: 0;
 	}
 
 	/* Obsidian Note Transclusions (![[Note]]) */
-	.kb-markdown :global(.obs-transclude) {
+	.wiki-markdown :global(.obs-transclude) {
 		margin: 14px 0;
 		padding: 14px 16px;
 		border-radius: var(--radius-md);
 		background: var(--surface-container-low);
 	}
 
-	.kb-markdown :global(.obs-transclude-title) {
+	.wiki-markdown :global(.obs-transclude-title) {
 		display: inline-block;
 		font-size: 13px;
 		font-weight: 600;
@@ -1984,12 +1929,12 @@
 		margin-bottom: 6px;
 	}
 
-	.kb-markdown :global(.obs-transclude-body > :last-child) {
+	.wiki-markdown :global(.obs-transclude-body > :last-child) {
 		margin-bottom: 0;
 	}
 
 	/* Obsidian Canvas (.canvas) viewer */
-	.kb-canvas {
+	.wiki-canvas {
 		max-width: 960px;
 		margin: 0 auto;
 		display: grid;
@@ -1997,7 +1942,7 @@
 		gap: 12px;
 	}
 
-	.kb-canvas-group {
+	.wiki-canvas-group {
 		grid-column: 1 / -1;
 		font-size: 12px;
 		font-weight: 600;
@@ -2005,7 +1950,7 @@
 		padding-top: 8px;
 	}
 
-	.kb-canvas-card {
+	.wiki-canvas-card {
 		padding: 16px;
 		border-radius: var(--radius-lg);
 		background: var(--surface-container-low);
@@ -2014,7 +1959,7 @@
 		overflow: hidden;
 	}
 
-	.kb-canvas-link-card {
+	.wiki-canvas-link-card {
 		display: flex;
 		align-items: center;
 		gap: 10px;
@@ -2025,11 +1970,11 @@
 		transition: background var(--motion-effect-fast);
 	}
 
-	.kb-canvas-link-card:hover {
+	.wiki-canvas-link-card:hover {
 		background: var(--surface-container);
 	}
 
-	.kb-pre {
+	.wiki-pre {
 		max-width: 860px;
 		margin: 0 auto;
 		padding: 18px 20px;
@@ -2045,7 +1990,7 @@
 		-webkit-user-select: text;
 	}
 
-	.kb-media-stage {
+	.wiki-media-stage {
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -2053,25 +1998,25 @@
 		padding: 12px;
 	}
 
-	.kb-media-img {
+	.wiki-media-img {
 		max-width: 100%;
 		max-height: 76vh;
 		border-radius: var(--radius-lg);
 		object-fit: contain;
 	}
 
-	.kb-video {
+	.wiki-video {
 		max-width: 100%;
 		max-height: 76vh;
 		border-radius: var(--radius-lg);
 		background: #000;
 	}
 
-	.kb-audio {
+	.wiki-audio {
 		width: min(420px, 100%);
 	}
 
-	.kb-pdf {
+	.wiki-pdf {
 		width: 100%;
 		height: calc(100vh - 200px);
 		min-height: 440px;
@@ -2080,7 +2025,7 @@
 		background: #fff;
 	}
 
-	.kb-media-card {
+	.wiki-media-card {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
@@ -2094,13 +2039,13 @@
 		text-align: center;
 	}
 
-	.kb-media-card strong {
+	.wiki-media-card strong {
 		max-width: 100%;
 		overflow-wrap: anywhere;
 		word-break: break-word;
 	}
 
-	.kb-media-icon {
+	.wiki-media-icon {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -2111,7 +2056,7 @@
 		color: var(--tonal-fg);
 	}
 
-	.kb-empty {
+	.wiki-empty {
 		flex: 1;
 		display: flex;
 		flex-direction: column;
@@ -2123,53 +2068,53 @@
 		color: var(--text-secondary);
 	}
 
-	.kb-empty h2 {
+	.wiki-empty h2 {
 		margin: 0;
 		font-size: 18px;
 		font-weight: 600;
 		color: var(--text-primary);
 	}
 
-	.kb-muted {
+	.wiki-muted {
 		margin: 0;
 		font-size: 13px;
 		color: var(--text-muted);
 	}
 
-	.kb-mobile-back,
-	.kb-mobile-only {
+	.wiki-mobile-back,
+	.wiki-mobile-only {
 		display: none;
 	}
 
-	.kb-desktop-toggle {
+	.wiki-desktop-toggle {
 		display: inline-flex;
 	}
 
 	@container wiki (max-width: 720px) {
-		.kb-mobile-back,
-		.kb-mobile-only {
+		.wiki-mobile-back,
+		.wiki-mobile-only {
 			display: inline-flex;
 		}
 
-		.kb-desktop-toggle {
+		.wiki-desktop-toggle {
 			display: none;
 		}
 
-		.kb-obsidian-btn {
+		.wiki-obsidian-btn {
 			padding-inline: 0;
 			width: var(--btn-h-sm, 34px);
 		}
 
-		.kb-obsidian-label {
+		.wiki-obsidian-label {
 			display: none;
 		}
 
-		.kb-explorer {
+		.wiki-explorer {
 			width: 100%;
 			transition: none;
 		}
 
-		.kb-explorer.is-collapsed {
+		.wiki-explorer.is-collapsed {
 			width: 100%;
 			opacity: 1;
 			pointer-events: auto;
@@ -2180,28 +2125,31 @@
 			font-size: 14.5px;
 		}
 
-		.kb-reader {
+		.wiki-reader {
 			margin: 0;
 			border-radius: 0;
 		}
 
-		.kb-explorer.is-mobile-hidden,
-		.kb-reader.is-mobile-hidden {
+		.wiki-explorer.is-mobile-hidden,
+		.wiki-reader.is-mobile-hidden {
 			display: none;
 		}
 
-		.kb-content {
+		:global(.wiki-versions-bar) {
+			padding: 0 14px 10px;
+		}
+
+		.wiki-content {
 			padding: 16px 20px 104px;
 		}
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.kb-explorer,
+		.wiki-explorer,
 		.tree-row,
-		.kb-search,
-		.kb-ver-chip,
-		.kb-tag-pill,
-		.kb-canvas-link-card {
+		.wiki-search,
+		.wiki-tag-pill,
+		.wiki-canvas-link-card {
 			transition: none;
 		}
 	}

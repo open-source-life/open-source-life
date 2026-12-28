@@ -49,7 +49,7 @@ func TestNotionStyleKnowledgeBaseSetupAndLifecycle(t *testing.T) {
 	public := Principal{}
 	wikiAgent := Principal{
 		Agent: &auth.Agent{
-			ID:      "kb-agent-1",
+			ID:      "wiki-agent-1",
 			Name:    "Claude",
 			Actions: []string{"wiki:read", "wiki:write"},
 		},
@@ -705,7 +705,7 @@ func TestLoreHygieneFTS5AssembleContextAndSecurityGuards(t *testing.T) {
 				"content": "Running daily experiments and tracking sleep habits. See [[Missing Target]].",
 				"properties": map[string]any{
 					"type":       "Work",
-					"aliases":    []string{"OSL", "MeshKB"},
+					"aliases":    []string{"OSL", "MeshWiki"},
 					"status":     "verified",
 					"confidence": "high",
 				},
@@ -740,7 +740,7 @@ func TestLoreHygieneFTS5AssembleContextAndSecurityGuards(t *testing.T) {
 		}
 	}
 
-	// 1. FTS5 Porter stemming ("run" matches "Running") & alias matching ("MeshKB" matches "Open Source Life").
+	// 1. FTS5 Porter stemming ("run" matches "Running") & alias matching ("MeshWiki" matches "Open Source Life").
 	res, stemHits := decodeToolResult(t, rpcCall(t, s, owner, 2, "tools/call", map[string]any{
 		"name":      "memory_search",
 		"arguments": map[string]any{"query": "run habit"},
@@ -750,10 +750,10 @@ func TestLoreHygieneFTS5AssembleContextAndSecurityGuards(t *testing.T) {
 	}
 	res, aliasHits := decodeToolResult(t, rpcCall(t, s, owner, 3, "tools/call", map[string]any{
 		"name":      "memory_search",
-		"arguments": map[string]any{"query": "MeshKB"},
+		"arguments": map[string]any{"query": "MeshWiki"},
 	}))
 	if res.IsError || len(aliasHits["results"].([]any)) != 1 {
-		t.Fatalf("expected alias match for 'MeshKB', got %+v", aliasHits)
+		t.Fatalf("expected alias match for 'MeshWiki', got %+v", aliasHits)
 	}
 
 	// 2. Status filter & staleness flag on expired memory.
@@ -772,14 +772,14 @@ func TestLoreHygieneFTS5AssembleContextAndSecurityGuards(t *testing.T) {
 	// 3. Single-call assemble_context (JSON + Markdown).
 	res, ctxBundle := decodeToolResult(t, rpcCall(t, s, owner, 5, "tools/call", map[string]any{
 		"name":      "assemble_context",
-		"arguments": map[string]any{"query": "MeshKB", "max_chars": 8000},
+		"arguments": map[string]any{"query": "MeshWiki", "max_chars": 8000},
 	}))
 	if res.IsError || ctxBundle["guide"] == nil || ctxBundle["about"] == nil || len(ctxBundle["enabled_skills"].([]any)) != 1 {
 		t.Fatalf("assemble_context JSON failed: %+v", ctxBundle)
 	}
 	resMD, _ := decodeToolResult(t, rpcCall(t, s, owner, 6, "tools/call", map[string]any{
 		"name":      "assemble_context",
-		"arguments": map[string]any{"query": "MeshKB", "format": "markdown"},
+		"arguments": map[string]any{"query": "MeshWiki", "format": "markdown"},
 	}))
 	if resMD.IsError || !strings.Contains(resMD.Content[0].Text, "# Open Source Life Session Context") || !strings.Contains(resMD.Content[0].Text, "Daily brief") {
 		t.Fatalf("assemble_context markdown failed: %+v", resMD)

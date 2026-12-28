@@ -177,37 +177,16 @@ class MainActivityTest {
         assertTrue(foreignDenied)
     }
 
-    @Test fun platformSettingsBridgeExposesStateAndLaunchesNativeIntents() {
+    @Test fun platformSettingsBridgeExposesMinimalAppStateWithoutLauncherDuplicates() {
         page.webViewClient.onPageCommitVisible(page, "https://open-source-life.com/")
         val bridge = shadowOf(page).getJavascriptInterface("AndroidBridge") as MainActivity.AndroidWebBridge
 
         val initial = JSONObject(bridge.getPlatformState())
         assertEquals("android", initial.getString("platform"))
-        assertEquals(LauncherRepository.MAX_FAVORITES, initial.getInt("favoriteAppsMax"))
-        assertFalse(initial.getBoolean("defaultHome"))
-
-        bridge.toggleDefaultHome()
-        shadowOf(Looper.getMainLooper()).idle()
-        val homeIntent = shadowOf(app).nextStartedActivity
-        assertNotNull(homeIntent)
-        assertTrue(
-            homeIntent.action == Settings.ACTION_HOME_SETTINGS ||
-                homeIntent.action == "android.app.role.action.REQUEST_ROLE",
-        )
-
-        bridge.openHomeApps()
-        shadowOf(Looper.getMainLooper()).idle()
-        val appsIntent = shadowOf(app).nextStartedActivity
-        assertEquals(AppSearchActivity::class.java.name, appsIntent.component?.className)
-        assertTrue(appsIntent.getBooleanExtra(AppSearchActivity.EXTRA_CHOOSING, false))
-
-        bridge.openUsageAccessSettings()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(Settings.ACTION_USAGE_ACCESS_SETTINGS, shadowOf(app).nextStartedActivity.action)
-
-        bridge.openLauncher()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(LauncherActivity::class.java.name, shadowOf(app).nextStartedActivity.component?.className)
+        assertFalse(initial.has("defaultHome"))
+        assertFalse(initial.has("favoriteAppsCount"))
+        assertFalse(initial.has("favoriteAppsMax"))
+        assertFalse(initial.has("usageAccess"))
 
         bridge.openAppSettings()
         shadowOf(Looper.getMainLooper()).idle()

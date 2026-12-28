@@ -1,6 +1,7 @@
 package com.opensourcelife.mobile
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -30,7 +31,6 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var config: ServerConfig
-    private lateinit var launcherRepo: LauncherRepository
     private lateinit var ui: ActivityMainBinding
     private var web: WebView? = null
     @Volatile private var trustedOrigin = false
@@ -57,9 +57,6 @@ class MainActivity : AppCompatActivity() {
         if (granted) TimerNotificationService.sync(this)
         pushPlatformStateToWeb()
     }
-    private val homeRoleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        pushPlatformStateToWeb()
-    }
     private var askedNotificationPermission = false
     private var pendingPath: String = "/"
 
@@ -68,7 +65,6 @@ class MainActivity : AppCompatActivity() {
         ensureMediaAudioRouting()
         enableEdgeToEdge()
         config = ServerConfig(this)
-        launcherRepo = LauncherRepository(this)
         ui = ActivityMainBinding.inflate(layoutInflater)
         setContentView(ui.root)
         ViewCompat.setOnApplyWindowInsetsListener(ui.root) { view, insets ->
@@ -116,6 +112,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val path = readOpenPath(intent) ?: return
         pendingPath = path
         navigateInWebView(path)
@@ -152,13 +149,9 @@ class MainActivity : AppCompatActivity() {
 
     internal fun buildPlatformStateJson(): String = JSONObject()
         .put("platform", "android")
-        .put("defaultHome", launcherRepo.isDefaultHome())
-        .put("favoriteAppsCount", launcherRepo.loadFavorites().size)
-        .put("favoriteAppsMax", LauncherRepository.MAX_FAVORITES)
         .put("timerNotification", TimerNotificationService.isEnabled(this) && TimerNotificationService.canPostNotifications(this))
         .put("liveNotificationsSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA)
         .put("liveNotifications", TimerNotificationService.canPostPromotedNotifications(this))
-        .put("usageAccess", UsageToday.hasAccess(this))
         .put("localNode", config.useLocalNode && LocalNodeManager.isAvailable(this))
         .toString()
 
@@ -238,27 +231,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun toggleDefaultHome() {
-            runTrustedUi {
-                runCatching { homeRoleLauncher.launch(launcherRepo.createChooseHomeIntent()) }
-                    .onFailure {
-                        Toast.makeText(this@MainActivity, R.string.launcher_action_failed, Toast.LENGTH_SHORT).show()
-                        pushPlatformStateToWeb()
-                    }
-            }
-        }
-
-        @JavascriptInterface
-        fun openHomeApps() {
-            runTrustedUi {
-                startActivity(
-                    Intent(this@MainActivity, AppSearchActivity::class.java)
-                        .putExtra(AppSearchActivity.EXTRA_CHOOSING, true),
-                )
-            }
-        }
-
-        @JavascriptInterface
         fun setTimerNotificationEnabled(enabled: Boolean) {
             runTrustedUi {
                 TimerNotificationService.setEnabled(this@MainActivity, enabled)
@@ -286,24 +258,6 @@ class MainActivity : AppCompatActivity() {
         fun openLiveNotificationSettings() {
             runTrustedUi {
                 this@MainActivity.openLiveNotificationSettings()
-            }
-        }
-
-        @JavascriptInterface
-        fun openUsageAccessSettings() {
-            runTrustedUi {
-                runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-                    .onFailure {
-                        Toast.makeText(this@MainActivity, R.string.launcher_action_failed, Toast.LENGTH_SHORT).show()
-                        pushPlatformStateToWeb()
-                    }
-            }
-        }
-
-        @JavascriptInterface
-        fun openLauncher() {
-            runTrustedUi {
-                startActivity(Intent(this@MainActivity, LauncherActivity::class.java))
             }
         }
 
@@ -699,5 +653,24 @@ class MainActivity : AppCompatActivity() {
         if (view !== web || !active) return
         disposeWeb()
         failed(message)
+    }
+
+    companion object {
+        /** Opens Open Source Life in its own standalone app task, separate from the Home launcher. */
+        fun createStandaloneIntent(context: Context, openPath: String? = null): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                if (openPath == null) {
+                    action = Intent.ACTION_MAIN
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                } else {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                    )
+                    putExtra(TimerNotificationService.EXTRA_OPEN_PATH, openPath)
+                }
+            }
     }
 }

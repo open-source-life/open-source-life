@@ -199,6 +199,7 @@ func (s *Server) toolGetWikiHistory(ctx context.Context, principal Principal, ra
 	}
 	var in struct {
 		Path  string `json:"path"`
+		ID    string `json:"id"`
 		At    string `json:"at"`
 		Limit int    `json:"limit"`
 	}
@@ -206,6 +207,9 @@ func (s *Server) toolGetWikiHistory(ctx context.Context, principal Principal, ra
 		return errorResult(err)
 	}
 	rel := stripWikiPrefix(in.Path)
+	if rel == "" {
+		rel = stripWikiPrefix(in.ID)
+	}
 	if in.At != "" && rel != "" {
 		return s.fetchWikiFileResult(ctx, rel, fetchOptions{At: in.At})
 	}

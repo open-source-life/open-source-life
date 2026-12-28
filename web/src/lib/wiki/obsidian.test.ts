@@ -79,7 +79,7 @@ describe('Obsidian vault markdown compatibility', () => {
 		expect(html).not.toContain('data-obs-tag="0056d2"');
 		expect(html).toContain('width="320"');
 		expect(html).toContain('/api/v1/wiki/file?path=Assets%2Fdiagram.png');
-		expect(html).toContain('<audio class="kb-embed-audio" controls');
+		expect(html).toContain('<audio class="wiki-embed-audio" controls');
 		expect(html).toContain('data-embed-path="Notes/Daily.md"');
 		expect(html).toContain('obs-callout-success');
 		expect(html).toContain('<details class="obs-callout');

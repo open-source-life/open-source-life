@@ -489,11 +489,11 @@ func TestRateLimitingStructuredError(t *testing.T) {
 func TestToolProfilesArchiveScopeAndBridgeReconnect(t *testing.T) {
 	s, _ := newTestServer(t)
 
-	// kb profile omits metrics/SQL/mesh tools; metrics profile includes query_streams and omits get_setup_guide.
-	kbResp := rpcCall(t, s, Principal{Owner: true, Profile: "kb"}, 1, "tools/list", nil)
-	kbb, _ := json.Marshal(kbResp.Result)
-	if !strings.Contains(string(kbb), `"assemble_context"`) || strings.Contains(string(kbb), `"query_streams"`) || strings.Contains(string(kbb), `"get_mesh_status"`) {
-		t.Fatalf("unexpected kb profile tools: %s", kbb)
+	// wiki profile omits metrics/SQL/mesh tools; metrics profile includes query_streams and omits get_setup_guide.
+	wikiResp := rpcCall(t, s, Principal{Owner: true, Profile: "wiki"}, 1, "tools/list", nil)
+	wikib, _ := json.Marshal(wikiResp.Result)
+	if !strings.Contains(string(wikib), `"assemble_context"`) || strings.Contains(string(wikib), `"query_streams"`) || strings.Contains(string(wikib), `"get_mesh_status"`) {
+		t.Fatalf("unexpected wiki profile tools: %s", wikib)
 	}
 	metResp := rpcCall(t, s, Principal{Owner: true, Profile: "metrics"}, 2, "tools/list", nil)
 	metb, _ := json.Marshal(metResp.Result)
@@ -502,7 +502,7 @@ func TestToolProfilesArchiveScopeAndBridgeReconnect(t *testing.T) {
 	}
 
 	// get_self with include_tool_access returns current_tool_access and archive_read.
-	res, selfBody := decodeToolResult(t, rpcCall(t, s, Principal{Owner: true, Profile: "kb"}, 3, "tools/call", map[string]any{
+	res, selfBody := decodeToolResult(t, rpcCall(t, s, Principal{Owner: true, Profile: "wiki"}, 3, "tools/call", map[string]any{
 		"name":      "get_self",
 		"arguments": map[string]any{"include_tool_access": true},
 	}))
@@ -511,7 +511,7 @@ func TestToolProfilesArchiveScopeAndBridgeReconnect(t *testing.T) {
 	}
 
 	// Agent without archive:read is rejected on direct record: fetch.
-	noArchiveAgent := Principal{Agent: &auth.Agent{ID: "a1", Name: "KB Only", Actions: []string{"wiki:read"}}}
+	noArchiveAgent := Principal{Agent: &auth.Agent{ID: "a1", Name: "Wiki Only", Actions: []string{"wiki:read"}}}
 	res, _ = decodeToolResult(t, rpcCall(t, s, noArchiveAgent, 4, "tools/call", map[string]any{
 		"name":      "fetch",
 		"arguments": map[string]any{"id": "record:external-1"},

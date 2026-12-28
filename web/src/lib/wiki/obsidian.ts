@@ -341,7 +341,7 @@ function transformObsidianSyntax(markdown: string, ctx: ObsidianRenderContext): 
 
 				if (embedFlag) {
 					if (!hit) {
-						return `<span class="kb-embed-missing">${escapeHtml(alias || target)}</span>`;
+						return `<span class="wiki-embed-missing">${escapeHtml(alias || target)}</span>`;
 					}
 					const kind = classifyWikiFile(hit);
 					const url = ctx.fileUrl(hit.path);
@@ -351,13 +351,13 @@ function transformObsidianSyntax(markdown: string, ctx: ObsidianRenderContext): 
 					if (kind === 'image') {
 						const wAttr = size.width ? ` width="${size.width}"` : '';
 						const hAttr = size.height ? ` height="${size.height}"` : '';
-						return `<img class="kb-embed-img" src="${escapeAttr(url)}" alt="${escapeAttr(alt)}"${wAttr}${hAttr} />`;
+						return `<img class="wiki-embed-img" src="${escapeAttr(url)}" alt="${escapeAttr(alt)}"${wAttr}${hAttr} />`;
 					}
 					if (kind === 'audio') {
-						return `<audio class="kb-embed-audio" controls src="${escapeAttr(url)}"></audio>`;
+						return `<audio class="wiki-embed-audio" controls src="${escapeAttr(url)}"></audio>`;
 					}
 					if (kind === 'video') {
-						return `<video class="kb-embed-video" controls src="${escapeAttr(url)}"></video>`;
+						return `<video class="wiki-embed-video" controls src="${escapeAttr(url)}"></video>`;
 					}
 					if (kind === 'markdown') {
 						const label = size.label || (subpath ? `${target} › ${subpath}` : target);
@@ -411,7 +411,7 @@ function rewriteRelativeVaultLinks(html: string, ctx: ObsidianRenderContext): st
 		const hit = resolveWikiTarget(src.replace(/[?#].*$/, ''), ctx.entries, ctx.currentPath, ctx.aliases);
 		if (!hit) return full;
 		const alt = getAttr(attrs, 'alt') || hit.name;
-		return `<img class="kb-embed-img" src="${escapeAttr(ctx.fileUrl(hit.path))}" alt="${escapeAttr(alt)}" />`;
+		return `<img class="wiki-embed-img" src="${escapeAttr(ctx.fileUrl(hit.path))}" alt="${escapeAttr(alt)}" />`;
 	});
 
 	return withImages.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (full, attrs: string, inner: string) => {

@@ -301,7 +301,7 @@ class LauncherActivity : AppCompatActivity() {
 
     private fun setupTopBar() {
         ui.btnApps.setOnClickListener { openAppSearch(choosing = false) }
-        ui.btnArchive.setOnClickListener { openArchive("/") }
+        ui.btnArchive.setOnClickListener { openStandaloneApp() }
         ui.btnSettings.setOnClickListener {
             startActivity(Intent(this, LauncherSettingsActivity::class.java))
         }
@@ -502,7 +502,7 @@ class LauncherActivity : AppCompatActivity() {
         ui.hypothesisStrip.setOnClickListener {
             val weekId = hypothesisState?.weekId.orEmpty()
             val path = if (weekId.isNotBlank()) "/$weekId/" else "/"
-            openArchive(path)
+            openStandaloneApp(path)
         }
     }
 
@@ -841,12 +841,8 @@ class LauncherActivity : AppCompatActivity() {
         )
     }
 
-    private fun openArchive(path: String) {
-        startActivity(
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(TimerNotificationService.EXTRA_OPEN_PATH, path),
-        )
+    private fun openStandaloneApp(path: String? = null) {
+        startActivity(MainActivity.createStandaloneIntent(this, path))
     }
 
     private fun applyStopwatchSurface(running: Boolean) {
@@ -1104,7 +1100,7 @@ class LauncherActivity : AppCompatActivity() {
 
         form.timerSheetOpenTracker.setOnClickListener {
             dialog.dismiss()
-            openArchive(TimerNotificationService.TIME_PANEL_PATH)
+            openStandaloneApp(TimerNotificationService.TIME_PANEL_PATH)
         }
 
         fun renderRecents(query: String) {

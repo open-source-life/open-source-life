@@ -260,6 +260,7 @@ func (a *API) privateGate(next http.Handler) http.Handler {
 			return
 		}
 		isPublicJournalRoute := p == "/api/v1/journal/view" || p == "/data.json" ||
+			(strings.HasPrefix(p, "/api/v1/journal/weeks/") && strings.HasSuffix(p, "/history")) ||
 			p == "/sitemap.xml" ||
 			p == "/llms.txt" ||
 			p == "/widget" ||

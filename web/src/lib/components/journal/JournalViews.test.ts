@@ -87,6 +87,7 @@ let component: ReturnType<typeof mount> | undefined;
 
 beforeEach(() => {
 	vi.spyOn(appStore.api, 'previewJournal').mockImplementation(async body => ({ metrics: previewFixture(body) }));
+	vi.spyOn(appStore.api, 'getWeekHistory').mockResolvedValue({ weekId: '', itemId: '', edits: [] });
 	appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: false };
 	journalStore.recordsByWeek = { '2026-w51': RECORDS };
 	if (!HTMLDialogElement.prototype.showModal) {
@@ -889,5 +890,108 @@ describe('Open Source Life Journal Views', () => {
 			appStore.timeTracker.entries = [];
 			vi.useRealTimers();
 		}
+	});
+
+	it('shows shared VersionsBar on hypothesis details page, switches to full historical snapshots with in-place diffs, and supports keyboard navigation', async () => {
+		const parsed = parseJournal(DATA, new Date('2026-12-14T17:00:00Z'));
+		vi.spyOn(journalStore, 'loadRecords').mockResolvedValue(RECORDS);
+
+		const snapData = structuredClone(DATA);
+		snapData.weeks['2026-w51'].title = 'Deferred Optimization v1';
+		snapData.weeks['2026-w51'].method = 'Write one sentence within 30 seconds.';
+		const snapParsed = parseJournal(snapData, new Date('2026-12-15T10:00:00Z'));
+		const snapView = {
+			data: snapParsed.data,
+			weeks: snapParsed.weeks.map(({ id, title, url, start, metrics, baseline }) => ({
+				id,
+				title,
+				url,
+				start,
+				metrics,
+				baseline
+			})),
+			latestId: snapParsed.latest?.id ?? '',
+			label: snapParsed.label,
+			today: snapParsed.today,
+			baselinePages: Object.fromEntries(snapParsed.baselinePages)
+		};
+
+		const edits = [
+			{ revision: 'seed-2026-w51', editedAt: '2026-12-14T17:00:00Z', kind: 'created' as const },
+			{
+				revision: 'op-1',
+				editedAt: '2026-12-15T10:00:00Z',
+				kind: 'updated' as const,
+				changedFields: ['Title', 'Method']
+			},
+			{
+				revision: 'op-2',
+				editedAt: '2026-12-18T18:30:00Z',
+				kind: 'updated' as const,
+				changedFields: ['Discussion']
+			}
+		];
+
+		const getHistory = vi.spyOn(appStore.api, 'getWeekHistory').mockImplementation(async (_id, at) => ({
+			weekId: '2026-w51',
+			itemId: 'week-2026-w51',
+			edits,
+			...(at
+				? {
+						snapshot: {
+							at,
+							revision: 'op-1',
+							editedAt: '2026-12-15T10:00:00Z',
+							kind: 'updated' as const,
+							changedFields: ['Title', 'Method'],
+							previousText: {
+								title: 'Deferred Optimization',
+								hypothesis: 'Wait until evening to evaluate study ideas.',
+								method: 'Write one sentence within 15 seconds.'
+							},
+							view: snapView,
+							records: RECORDS
+						}
+					}
+				: {})
+		}));
+
+		component = mount(JournalWeekView, {
+			target: document.body,
+			props: { journal: parsed, weekId: '2026-w51', onSelectWeek: vi.fn() }
+		});
+		flushSync();
+
+		// Latest version merges into Live; older versions follow newest-first: [Live, op-1, created]
+		await vi.waitFor(() => {
+			expect(getHistory).toHaveBeenCalledWith('2026-w51', undefined, expect.any(AbortSignal));
+			expect(document.querySelectorAll('[data-version-btn]')).toHaveLength(3);
+		});
+
+		const versionButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-version-btn]')];
+		expect(versionButtons[0].textContent).toContain('Live');
+		expect(versionButtons[0].getAttribute('aria-pressed')).toBe('true');
+		expect(versionButtons[1].getAttribute('aria-pressed')).toBe('false');
+
+		// Click an older version -> switches directly in place with full snapshot + inline word diffs
+		versionButtons[1].click();
+		flushSync();
+
+		await vi.waitFor(() => {
+			expect(getHistory).toHaveBeenCalledWith('2026-w51', '2026-12-15T10:00:00Z', expect.any(AbortSignal));
+			expect(document.querySelector('#heading .diff-add')?.textContent).toContain('v1');
+		});
+
+		expect(versionButtons[0].getAttribute('aria-pressed')).toBe('false');
+		expect(versionButtons[1].getAttribute('aria-pressed')).toBe('true');
+		expect(document.querySelector('#method .diff-del')?.textContent).toBe('15');
+		expect(document.querySelector('#method .diff-add')?.textContent).toBe('30');
+
+		// Press Home on the version bar -> returns immediately to Live without diff marks
+		versionButtons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+		flushSync();
+		expect(versionButtons[0].getAttribute('aria-pressed')).toBe('true');
+		expect(document.querySelector('#heading')?.textContent?.trim()).toBe('Deferred Optimization');
+		expect(document.querySelector('.diff-del')).toBeNull();
 	});
 });

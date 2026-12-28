@@ -18,13 +18,13 @@ export interface WorkspacePagerOptions {
 }
 
 const EXCLUDED_TOUCH_SELECTOR =
-	'input, select, textarea, [contenteditable="true"], .cm-editor, .osl-tl-map-card, .osl-tl-col-head, .osl-tl-col-resize, .osl-tl-waveform, [data-no-pager-swipe]';
+	'input, select, textarea, [contenteditable="true"], .cm-editor, .osl-tl-map-card, .osl-tl-col-head, .osl-tl-col-resize, .osl-tl-waveform, .wiki-versions-scroll, [data-no-pager-swipe]';
 
 const EXCLUDED_WHEEL_SELECTOR =
 	'input, select, textarea, [contenteditable="true"], .cm-editor, .osl-tl-map-card, [data-no-pager-swipe]';
 
 const EXCLUDED_MOUSE_SELECTOR =
-	`${EXCLUDED_TOUCH_SELECTOR}, pre, table, .kb-chips`;
+	`${EXCLUDED_TOUCH_SELECTOR}, pre, table`;
 
 const HORIZONTAL_LOCK_PX = 6;
 const VERTICAL_LOCK_PX = 8;

@@ -15,7 +15,7 @@ import (
 )
 
 func timeTools(p Principal) []Tool {
-	if normalizedProfile(p.Profile) == "kb" {
+	if normalizedProfile(p.Profile) == "wiki" {
 		return nil
 	}
 	tools := []Tool{

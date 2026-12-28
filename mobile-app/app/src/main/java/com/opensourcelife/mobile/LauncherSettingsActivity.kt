@@ -59,10 +59,8 @@ class LauncherSettingsActivity : AppCompatActivity() {
         }
         ui.rowConnection.setOnClickListener { openConnection() }
         ui.rowOpenArchive.setOnClickListener {
-            startActivity(
-                Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            )
+            startActivity(MainActivity.createStandaloneIntent(this))
+            finish()
         }
         ui.rowAndroidSettings.setOnClickListener {
             runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
@@ -99,11 +97,8 @@ class LauncherSettingsActivity : AppCompatActivity() {
         if (config.useLocalNode && LocalNodeManager.isAvailable(this)) {
             dialog = showLocalNodeDialog(
                 openMeshSettings = {
-                    startActivity(
-                        Intent(this, MainActivity::class.java)
-                            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                            .putExtra(TimerNotificationService.EXTRA_OPEN_PATH, "/?view=settings"),
-                    )
+                    startActivity(MainActivity.createStandaloneIntent(this, "/?view=settings"))
+                    finish()
                 },
                 useRemoteServer = { openRemoteConnection() },
             ).also { shown ->

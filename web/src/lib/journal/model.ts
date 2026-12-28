@@ -220,6 +220,43 @@ export interface ParsedWeek extends Omit<WeekInput, 'metrics' | 'title'> {
 	start: number;
 	metrics: MeasuredMetric[];
 	baseline?: BaselineRow[];
+	revisionCount?: number;
+}
+
+export interface WeekEditEntry {
+	revision: string;
+	editedAt: string;
+	kind: 'created' | 'updated' | 'status_changed' | 'deleted';
+	changedFields?: string[];
+}
+
+export interface WeekTextFields {
+	title?: string;
+	hypothesis?: string;
+	background?: string;
+	method?: string;
+	measurement?: string;
+	reviewPlan?: string;
+	discussion?: string;
+	limitations?: string;
+}
+
+export interface WeekHistoricalSnapshot {
+	at: string;
+	revision: string;
+	editedAt: string;
+	kind: 'created' | 'updated' | 'status_changed' | 'deleted';
+	changedFields?: string[];
+	previousText?: WeekTextFields;
+	view: JournalView;
+	records?: WeekRecordsFile | null;
+}
+
+export interface WeekHistoryResponse {
+	weekId: string;
+	itemId: string;
+	edits: WeekEditEntry[];
+	snapshot?: WeekHistoricalSnapshot;
 }
 
 export interface ParsedJournal {
@@ -475,7 +512,7 @@ export function splitParagraphs(value: string): string[] {
 
 export interface JournalView {
 	data: JournalData;
-	weeks: Pick<ParsedWeek, 'id' | 'title' | 'url' | 'start' | 'metrics' | 'baseline'>[];
+	weeks: Pick<ParsedWeek, 'id' | 'title' | 'url' | 'start' | 'metrics' | 'baseline' | 'revisionCount'>[];
 	latestId: string;
 	label: string;
 	today: number;

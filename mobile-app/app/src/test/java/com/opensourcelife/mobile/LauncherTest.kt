@@ -203,10 +203,15 @@ class LauncherTest {
             assertEquals("Morning Focus Block", activity.findViewById<TextView>(R.id.hyp_title).text.toString())
             assertEquals("4/6 days", activity.findViewById<TextView>(R.id.hyp_progress).text.toString())
 
-            // Clicking Archive opens MainActivity.
+            // Clicking OSL launches MainActivity as a standalone app instance in its own task.
             activity.findViewById<View>(R.id.btn_archive).performClick()
             val started = shadowOf(activity).nextStartedActivity
             assertEquals(MainActivity::class.java.name, started.component?.className)
+            assertEquals(Intent.ACTION_MAIN, started.action)
+            assertTrue(started.hasCategory(Intent.CATEGORY_LAUNCHER))
+            assertTrue((started.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+            assertTrue((started.flags and Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) != 0)
+            assertNull(started.getStringExtra(TimerNotificationService.EXTRA_OPEN_PATH))
         } finally {
             controller.pause().stop().destroy()
         }
@@ -319,6 +324,22 @@ class LauncherTest {
         val homeTargets = pm.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
             .map { it.activityInfo.name }
         assertEquals(listOf(LauncherActivity::class.java.name), homeTargets)
+
+        // MainActivity and launcher activities live in distinct tasks so OSL opens in standalone mode.
+        val pkgInfo = pm.getPackageInfo(context.packageName, PackageManager.GET_ACTIVITIES)
+        val activities = pkgInfo.activities.orEmpty().associateBy { it.name }
+        val mainInfo = requireNotNull(activities[MainActivity::class.java.name])
+        val launcherInfo = requireNotNull(activities[LauncherActivity::class.java.name])
+        val searchInfo = requireNotNull(activities[AppSearchActivity::class.java.name])
+        val settingsInfo = requireNotNull(activities[LauncherSettingsActivity::class.java.name])
+
+        assertNotEquals(mainInfo.taskAffinity, launcherInfo.taskAffinity)
+        assertEquals(launcherInfo.taskAffinity, searchInfo.taskAffinity)
+        assertEquals(launcherInfo.taskAffinity, settingsInfo.taskAffinity)
+        assertEquals(0, mainInfo.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS)
+        assertTrue((launcherInfo.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS) != 0)
+        assertTrue((searchInfo.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS) != 0)
+        assertTrue((settingsInfo.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS) != 0)
     }
 
     @Test fun pendingMediaQueueUploadsToUniversalWikiEndpointAndRetriesOnFailure() {
