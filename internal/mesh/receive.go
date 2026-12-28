@@ -116,7 +116,7 @@ func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, 
 			}
 		}
 		// A failed transfer must leave the operation eligible for re-delivery.
-		if op.Kind == KindWikiFile && fromPeerURL != "" {
+		if op.Kind == KindWikiFile {
 			if err := n.maybePullBlob(ctx, op, fromPeerURL); err != nil {
 				return applied, err
 			}

@@ -3994,6 +3994,8 @@ export interface operations {
         parameters: {
             query: {
                 path: string;
+                /** @description When true, allocate a non-colliding sibling filename instead of overwriting an existing file */
+                unique?: boolean;
             };
             header?: never;
             path?: never;
@@ -4414,6 +4416,7 @@ export interface operations {
                         baselinePages: {
                             [key: string]: unknown;
                         };
+                        live?: boolean;
                     };
                 };
             };

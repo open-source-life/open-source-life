@@ -777,3 +777,155 @@ func TestZeroTrustSyncRejectsTamperedHeadRollbackSplitViewAndBadBlob(t *testing.
 		t.Fatalf("expected tampered blob SHA-256 rejection, got %v", err)
 	}
 }
+
+func TestNATClientPushesWikiBlobsAndMergesGracefully(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+
+	// Server B acts as a reachable hosted node.
+	nodeServer, srvB, stateB := newTestNode(t, "node-server", key)
+	nodeServer.selfURL = "https://orest.example"
+
+	// Node A (Mac) and Node C (Android) simulate unreachable loopback/NAT clients.
+	nodeA, _, stateA := newTestNode(t, "node-mac", key)
+	nodeA.selfURL = "http://127.0.0.1:1"
+	nodeC, _, stateC := newTestNode(t, "node-android", key)
+	nodeC.selfURL = "http://127.0.0.1:2"
+
+	// Offline data created independently on all 3 nodes before connecting.
+	if _, err := nodeServer.RecordLocal(ctx, KindItemPut, "week-2026-w53", map[string]string{"body": "hypothesis"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeA.RecordLocal(ctx, KindItemPut, "time_entries-mac-1", map[string]string{"body": "mac-study-2h"}); err != nil {
+		t.Fatal(err)
+	}
+	macNote := []byte("# Question\nCan I do laundry before 6h?\n")
+	macSum := sha256.Sum256(macNote)
+	macSHA := hex.EncodeToString(macSum[:])
+	stateA.blobs[macSHA] = macNote
+	if _, err := nodeA.RecordLocal(ctx, KindWikiFile, "Question.md", map[string]any{
+		"path": "Question.md", "sha256": macSHA, "size": len(macNote), "mime": "text/markdown",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := nodeC.RecordLocal(ctx, KindItemPut, "time_entries-android-1", map[string]string{"body": "android-study-1h"}); err != nil {
+		t.Fatal(err)
+	}
+	androidNote := []byte("# Mobile Note\nLogged while offline\n")
+	androidSum := sha256.Sum256(androidNote)
+	androidSHA := hex.EncodeToString(androidSum[:])
+	stateC.blobs[androidSHA] = androidNote
+	if _, err := nodeC.RecordLocal(ctx, KindWikiFile, "Mobile.md", map[string]any{
+		"path": "Mobile.md", "sha256": androidSHA, "size": len(androidNote), "mime": "text/markdown",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync NAT clients with hosted server (server cannot dial 127.0.0.1:1 or 127.0.0.1:2).
+	peerA, err := nodeA.AddPeer(ctx, srvB.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeA.SyncPeerOnce(ctx, peerA.ID, peerA.URL); err != nil {
+		t.Fatalf("NAT node A sync failed: %v", err)
+	}
+
+	peerC, err := nodeC.AddPeer(ctx, srvB.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeC.SyncPeerOnce(ctx, peerC.ID, peerC.URL); err != nil {
+		t.Fatalf("NAT node C sync failed: %v", err)
+	}
+
+	// Node A catches up C's ops and blobs from Server B.
+	if err := nodeA.SyncPeerOnce(ctx, peerA.ID, peerA.URL); err != nil {
+		t.Fatalf("NAT node A catch-up sync failed: %v", err)
+	}
+
+	// Verify all remote stopwatch items and wiki blobs merged gracefully across all 3 nodes.
+	expectedRemoteItems := map[string][]string{
+		"server":  {"time_entries-mac-1", "time_entries-android-1"},
+		"mac":     {"week-2026-w53", "time_entries-android-1"},
+		"android": {"week-2026-w53", "time_entries-mac-1"},
+	}
+	for name, st := range map[string]*testState{"server": stateB, "mac": stateA, "android": stateC} {
+		for _, itemID := range expectedRemoteItems[name] {
+			if _, ok := st.items[itemID]; !ok {
+				t.Fatalf("%s missing merged item %s", name, itemID)
+			}
+		}
+		if string(st.blobs[macSHA]) != string(macNote) {
+			t.Fatalf("%s missing mac wiki blob", name)
+		}
+		if string(st.blobs[androidSHA]) != string(androidNote) {
+			t.Fatalf("%s missing android wiki blob", name)
+		}
+	}
+
+	// Verify all 3 nodes converged to the identical cryptographic Merkle root.
+	headB, err := nodeServer.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, n := range map[string]*Node{"mac": nodeA, "android": nodeC} {
+		h, err := n.TreeHead(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.TreeSize != headB.TreeSize || h.Root != headB.Root {
+			t.Fatalf("%s tree head mismatch: got (%d,%s) want (%d,%s)", name, h.TreeSize, h.Root, headB.TreeSize, headB.Root)
+		}
+		rep, err := n.Verify(ctx)
+		if err != nil || !rep.OK {
+			t.Fatalf("%s log verify failed: err=%v rep=%+v", name, err, rep)
+		}
+	}
+}
+
+func TestPeerAuthRecoveryOnKeyUpdate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	serverKey := GenerateKey()
+	wrongKey := GenerateKey()
+
+	nodeServer, srv, _ := newTestNode(t, "node-server", serverKey)
+	if _, err := nodeServer.RecordLocal(ctx, KindItemPut, "item-1", map[string]string{"body": "from-server"}); err != nil {
+		t.Fatal(err)
+	}
+
+	nodeClient, _, stateClient := newTestNode(t, "node-client", wrongKey)
+	nodeClient.Start(ctx)
+
+	peer, err := nodeClient.AddPeer(ctx, srv.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL)
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected HTTP 401 auth error, got %v", err)
+	}
+	peers, _ := nodeClient.Peers(ctx)
+	if len(peers) != 1 || peers[0].Status != "error" || !strings.Contains(peers[0].LastError, "401") {
+		t.Fatalf("expected peer status=error with 401 detail, got %+v", peers)
+	}
+
+	// Re-adding the same peer with the correct cluster key resets error state and immediately reconnects.
+	if _, err := nodeClient.AddPeer(ctx, srv.URL, "Server", serverKey); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		peers, _ = nodeClient.Peers(ctx)
+		stateClient.mu.Lock()
+		_, hasItem := stateClient.items["item-1"]
+		stateClient.mu.Unlock()
+		if len(peers) == 1 && peers[0].Status == "connected" && peers[0].LastError == "" && hasItem {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("peer failed to recover after cluster key update: %+v", peers)
+}

@@ -27,6 +27,7 @@
 
 	let hasActiveFilter = $derived(Boolean(streamFilter || scope !== 'all'));
 	let browsingRecent = $derived(!q.trim() && scope !== 'undated');
+	let liveNow = $derived(appStore.timeTracker.isRunning ? appStore.timeTracker.nowMs : undefined);
 
 	onMount(() => {
 		searchInputEl?.focus();
@@ -140,7 +141,7 @@
 		<ul class="list-reset list-box">
 			{#each list.items as rec (rec.id + ':' + rec.revision)}
 				{@const def = appStore.streamsById.get(rec.stream_id)}
-				{@const { primary, secondary } = recordPresentation(rec, def)}
+				{@const { primary, secondary } = recordPresentation(rec, def, liveNow)}
 				<li class="result-card">
 					<button
 						type="button"

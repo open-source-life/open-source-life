@@ -427,6 +427,25 @@
 		return () => clearInterval(timer);
 	});
 
+	let hasPendingPeer = $derived(
+		Boolean(mesh?.peers.some((p) => p.status === 'connecting' || p.status === 'syncing'))
+	);
+
+	$effect(() => {
+		if (!appStore.isOwner || !hasPendingPeer) return;
+		const timer = setInterval(() => {
+			void (async () => {
+				try {
+					mesh = await appStore.api.getMeshStatus();
+					await appStore.refreshBootstrapQuietly();
+				} catch {
+					// Keep current mesh snapshot until the next poll.
+				}
+			})();
+		}, 2000);
+		return () => clearInterval(timer);
+	});
+
 	async function loadProxy() {
 		if (!appStore.isOwner) return;
 		proxyError = '';

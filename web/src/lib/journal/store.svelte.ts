@@ -31,6 +31,7 @@ class JournalStore {
 	draftRequest = $state<NewWeekDraftRequest | null>(null);
 	loading = $state(false);
 	error = $state<string | null>(null);
+	live = $derived(Boolean(this.parsed?.live));
 	private abortCtrl: AbortController | null = null;
 	private inFlight: Promise<ParsedJournal | null> | null = null;
 	private recordAborts = new Map<string, AbortController>();
@@ -151,19 +152,19 @@ class JournalStore {
 		scroller?.scrollTo({ top: 0 });
 	}
 
-	async load(force = false): Promise<ParsedJournal | null> {
+	async load(force = false, options: { silent?: boolean } = {}): Promise<ParsedJournal | null> {
+		const silent = Boolean(options.silent);
 		if (!force && this.parsed && !this.error) return this.parsed;
-		if (!force && this.inFlight) return this.inFlight;
-		this.abortCtrl?.abort();
-		if (force) {
-			for (const ctrl of this.recordAborts.values()) ctrl.abort();
-			this.recordAborts.clear();
-			this.recordsByWeek = {};
+		if ((!force || silent) && this.inFlight) return this.inFlight;
+		if (!silent) {
+			this.abortCtrl?.abort();
 		}
 		const ctrl = new AbortController();
 		this.abortCtrl = ctrl;
-		this.loading = true;
-		this.error = null;
+		if (!silent || !this.parsed) {
+			this.loading = true;
+			this.error = null;
+		}
 		const request = (async () => {
 			try {
 				const res = await fetch('/api/v1/journal/view', { cache: 'no-store', signal: ctrl.signal });
@@ -173,14 +174,19 @@ class JournalStore {
 				const parsed = hydrateJournal(view);
 				this.raw = view.data;
 				this.parsed = parsed;
+				this.error = null;
 				if (force && this.activeWeekId) {
 					const activeWeek = parsed.weeks.find((w) => w.id === this.activeWeekId);
-					if (activeWeek) void this.loadRecords(activeWeek.id, activeWeek.observations, true);
+					if (activeWeek) {
+						void this.loadRecords(activeWeek.id, activeWeek.observations, true);
+					}
 				}
 				return parsed;
 			} catch (err) {
 				if (ctrl.signal.aborted) return null;
-				this.error = err instanceof Error ? err.message : 'Unable to load journal data';
+				if (!silent || !this.parsed) {
+					this.error = err instanceof Error ? err.message : 'Unable to load journal data';
+				}
 				return null;
 			} finally {
 				if (this.abortCtrl === ctrl) {

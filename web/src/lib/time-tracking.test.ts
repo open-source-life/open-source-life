@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { AuthoredItem } from './api/types';
 import {
 	buildTimeSummary,
+	computeOffsetEndMs,
 	entryDurationMs,
 	exportEntriesCSV,
 	extractSavedProjects,
 	formatCompactDuration,
+	formatStopOffsetLabel,
 	formatTimerClock,
 	groupEntriesByDay,
 	mergeProjects,
@@ -14,6 +16,7 @@ import {
 	parseTimeOnDate,
 	periodBounds,
 	recentSuggestions,
+	resolveStopEndMs,
 	TIME_PROJECTS_PREF_KEY,
 	TIME_STREAM_ID
 } from './time-tracking';
@@ -131,5 +134,39 @@ describe('time-tracking pure domain logic', () => {
 		expect(csv).toContain('Description,Project,Start date,Start time,End date,End time,Duration');
 		expect(csv).toContain('"Build, ""sync""",open-source-life,2026-12-27');
 		expect(csv).toContain('2:00:00');
+	});
+
+	it('resolves stopwatch finish-earlier offsets and custom clock times within timer bounds', () => {
+		const startMs = new Date(2026, 11, 27, 14, 0, 0).getTime();
+		const nowMs = new Date(2026, 11, 27, 14, 40, 0).getTime();
+
+		expect(formatStopOffsetLabel(5)).toBe('-5m');
+		expect(formatStopOffsetLabel(60)).toBe('-1h');
+		expect(computeOffsetEndMs(startMs, nowMs, 5)).toBe(nowMs - 5 * 60_000);
+		expect(computeOffsetEndMs(startMs, nowMs, 40)).toBeNull();
+		expect(computeOffsetEndMs(startMs, nowMs, 60)).toBeNull();
+
+		// Negative durations and plain durations
+		expect(resolveStopEndMs('-5m', startMs, nowMs)).toEqual({ endMs: nowMs - 5 * 60_000 });
+		expect(resolveStopEndMs('−12', startMs, nowMs)).toEqual({ endMs: nowMs - 12 * 60_000 });
+		expect(resolveStopEndMs('15m', startMs, nowMs)).toEqual({ endMs: nowMs - 15 * 60_000 });
+
+		// Explicit clock time HH:MM
+		expect(resolveStopEndMs('14:25', startMs, nowMs)).toEqual({
+			endMs: new Date(2026, 11, 27, 14, 25, 0).getTime()
+		});
+
+		// Cross-midnight clock time (started 23:30, now 00:20, stopped 23:50)
+		const nightStart = new Date(2026, 11, 27, 23, 30, 0).getTime();
+		const nightNow = new Date(2026, 11, 28, 0, 20, 0).getTime();
+		expect(resolveStopEndMs('23:50', nightStart, nightNow)).toEqual({
+			endMs: new Date(2026, 11, 27, 23, 50, 0).getTime()
+		});
+
+		// Rejects future, before-start, and invalid values
+		expect(resolveStopEndMs('15:00', startMs, nowMs)).toEqual({ error: 'Cannot be in the future.' });
+		expect(resolveStopEndMs('-45m', startMs, nowMs)).toEqual({ error: 'Before timer start.' });
+		expect(resolveStopEndMs('13:45', startMs, nowMs)).toEqual({ error: 'Before timer start.' });
+		expect(resolveStopEndMs('nope', startMs, nowMs)).toEqual({ error: 'Use HH:MM or -10m.' });
 	});
 });

@@ -11,6 +11,7 @@ type View struct {
 	Label         string                  `json:"label"`
 	BaselinePages map[string]BaselineView `json:"baselinePages"`
 	Today         int64                   `json:"today"`
+	Live          bool                    `json:"live,omitempty"`
 }
 type WeekView struct {
 	ID       string         `json:"id"`

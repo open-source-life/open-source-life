@@ -20,7 +20,7 @@ func init() {
 	if resolvErr == nil && strings.TrimSpace(os.Getenv("OSL_DNS")) == "" && strings.TrimSpace(os.Getenv("OSL_DNS_FILE")) == "" {
 		return
 	}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {

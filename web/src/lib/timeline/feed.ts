@@ -22,9 +22,9 @@ export function nearestFeedIndex(cards: readonly { startMs: number }[], target: 
 }
 
 export function buildFeedEntries(
-	streams: StreamDefinition[], records: TimelineRecord[], start: number, end: number
+	streams: StreamDefinition[], records: TimelineRecord[], start: number, end: number, nowMs = Date.now()
 ): FeedEntry[] {
-	const { timed, groups } = splitAllDayEntries(buildFeedCards(streams, records, start, end));
+	const { timed, groups } = splitAllDayEntries(buildFeedCards(streams, records, start, end, nowMs));
 	if (!groups.length) return timed;
 	return [...timed, ...groups].sort((a, b) => a.startMs - b.startMs ||
 		Number('entries' in b) - Number('entries' in a) || a.key.localeCompare(b.key));
@@ -52,13 +52,24 @@ export function feedDayWindow(ms: number): [number, number] {
 
 /** Reuse source presentations and route grouping, without time-based positioning. */
 export function buildFeedCards(
-	streams: StreamDefinition[], records: TimelineRecord[], start: number, end: number
+	streams: StreamDefinition[], records: TimelineRecord[], start: number, end: number, nowMs = Date.now()
 ): FeedCard[] {
 	const definitions = new Map(streams.map(stream => [stream.id, stream]));
 	const groups = new Map<string, TimelineRecord[]>();
 	for (const record of visibleTimelineRecords(records)) {
 		const time = Date.parse(record.event_time || '');
-		if (time < start || time >= end || !includeRecordInFeed(record, definitions.get(record.stream_id))) continue;
+		const isRunningTimer =
+			record.stream_id === 'time_entries' &&
+			!record.end_time &&
+			(record.payload.status === 'running' ||
+				(record.payload.fields && !(record.payload.fields as Record<string, unknown>).end_time));
+		const effectiveEnd = record.end_time
+			? Date.parse(record.end_time)
+			: isRunningTimer && nowMs > time
+				? nowMs
+				: time;
+		const overlaps = time < end && (Number.isFinite(effectiveEnd) ? effectiveEnd : time) >= start;
+		if (Number.isNaN(time) || !overlaps || !includeRecordInFeed(record, definitions.get(record.stream_id))) continue;
 		const group = groups.get(record.stream_id) || [];
 		group.push(record);
 		groups.set(record.stream_id, group);
@@ -67,7 +78,7 @@ export function buildFeedCards(
 	for (const [id, group] of groups) {
 		const stream = definitions.get(id);
 		if (!stream) continue;
-		for (const card of projectStreamCards(group, stream, start, 1.2, 640)) {
+		for (const card of projectStreamCards(group, stream, start, 1.2, 640, undefined, nowMs)) {
 			cards.push({ ...card, key: `${id}:${card.id}`, stream });
 		}
 	}

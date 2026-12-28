@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,160 @@ import (
 	"github.com/open-source-life/open-source-life/internal/mesh"
 	"github.com/open-source-life/open-source-life/internal/model"
 )
+
+const TimeProjectsPrefKey = "time_projects"
+
+var timeProjectColors = []string{
+	"#0056d2",
+	"#036c4a",
+	"#655688",
+	"#964904",
+	"#ad528d",
+	"#006971",
+	"#ba514c",
+	"#ba1a1a",
+	"#3373c2",
+	"#757780",
+}
+
+var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+type TimeProject struct {
+	Name     string `json:"name"`
+	Color    string `json:"color"`
+	Archived bool   `json:"archived,omitempty"`
+}
+
+func NormalizeProjectColor(color, fallbackName string) string {
+	trimmed := strings.TrimSpace(color)
+	if hexColorRe.MatchString(trimmed) {
+		return strings.ToLower(trimmed)
+	}
+	name := strings.TrimSpace(fallbackName)
+	if name == "" {
+		return timeProjectColors[0]
+	}
+	var h uint32
+	for _, r := range name {
+		h = h*31 + uint32(r)
+	}
+	return timeProjectColors[int(h)%len(timeProjectColors)]
+}
+
+func savedTimeProjects(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) ([]TimeProject, string) {
+	var raw string
+	if err := q.QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", TimeProjectsPrefKey).Scan(&raw); err != nil {
+		return []TimeProject{}, ""
+	}
+	var env struct {
+		Revision string `json:"revision"`
+		Value    struct {
+			Projects []TimeProject `json:"projects"`
+		} `json:"value"`
+		Projects []TimeProject `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(raw), &env); err != nil {
+		return []TimeProject{}, ""
+	}
+	list := env.Value.Projects
+	if len(list) == 0 && len(env.Projects) > 0 {
+		list = env.Projects
+	}
+	seen := map[string]bool{}
+	out := make([]TimeProject, 0, len(list))
+	for _, p := range list {
+		name := strings.TrimSpace(p.Name)
+		if len(name) > 120 {
+			name = name[:120]
+		}
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, TimeProject{
+			Name:     name,
+			Color:    NormalizeProjectColor(p.Color, name),
+			Archived: p.Archived,
+		})
+	}
+	return out, env.Revision
+}
+
+func (a *App) SavedTimeProjects(ctx context.Context) ([]TimeProject, string) {
+	return savedTimeProjects(ctx, a.Store.DB)
+}
+
+func resolveTimeProjectColor(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, project, explicitColor string) string {
+	clean := strings.TrimSpace(project)
+	if clean == "" {
+		return ""
+	}
+	if hexColorRe.MatchString(strings.TrimSpace(explicitColor)) {
+		return strings.ToLower(strings.TrimSpace(explicitColor))
+	}
+	saved, _ := savedTimeProjects(ctx, q)
+	for _, p := range saved {
+		if strings.EqualFold(p.Name, clean) {
+			return p.Color
+		}
+	}
+	return NormalizeProjectColor("", clean)
+}
+
+func (a *App) ResolveTimeProjectColor(ctx context.Context, project, explicitColor string) string {
+	return resolveTimeProjectColor(ctx, a.Store.DB, project, explicitColor)
+}
+
+func (a *App) SaveTimeProjects(ctx context.Context, deviceID string, projects []TimeProject) ([]TimeProject, string, error) {
+	seen := map[string]bool{}
+	clean := make([]TimeProject, 0, len(projects))
+	for _, p := range projects {
+		name := strings.TrimSpace(p.Name)
+		if len(name) > 120 {
+			name = name[:120]
+		}
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		clean = append(clean, TimeProject{
+			Name:     name,
+			Color:    NormalizeProjectColor(p.Color, name),
+			Archived: p.Archived,
+		})
+	}
+	if deviceID == "" {
+		deviceID = "timer"
+	}
+	_, rev := a.SavedTimeProjects(ctx)
+	res, err := a.Apply(ctx, model.Operation{
+		ID:            ID(),
+		DeviceID:      deviceID,
+		Kind:          "preferences.update",
+		ItemID:        TimeProjectsPrefKey,
+		BaseRevision:  rev,
+		SchemaVersion: 1,
+		EditedAt:      Now(),
+		Dependencies:  []string{},
+		Payload:       model.Object{"projects": clean},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return clean, res.Revision, nil
+}
 
 type WidgetStopwatch struct {
 	Recent                []TimerEntry `json:"recent,omitempty"`
@@ -185,6 +340,57 @@ func (a *App) TimerState(ctx context.Context, now time.Time) (WidgetStopwatch, e
 	return SummarizeTimeEntries(items, now), err
 }
 
+// HasRunningTimer reports whether any active (non-deleted, null/empty end_time) time entry exists.
+func (a *App) HasRunningTimer(ctx context.Context) bool {
+	if a == nil || a.Store == nil || a.Store.DB == nil {
+		return false
+	}
+	var exists int
+	err := a.Store.DB.QueryRowContext(
+		ctx,
+		"SELECT EXISTS(SELECT 1 FROM items WHERE stream_id='time_entries' AND deleted=0 AND coalesce(json_extract(json,'$.fields.end_time'),'')='')",
+	).Scan(&exists)
+	return err == nil && exists == 1
+}
+
+// CarryoverTimeEntries returns non-deleted time_entries that started strictly before start
+// and either are still running or ended after start (so cross-week / overnight timers are included).
+func (a *App) CarryoverTimeEntries(ctx context.Context, start time.Time) ([]model.Item, error) {
+	if a == nil || a.Store == nil || a.Store.DB == nil {
+		return nil, nil
+	}
+	// Compare at whole-second granularity first; callers clip with exact RFC3339 timestamps.
+	bound := start.UTC().Format("2006-01-02T15:04:05")
+	rows, err := a.Store.DB.QueryContext(
+		ctx,
+		`SELECT json FROM items
+		 WHERE stream_id='time_entries' AND deleted=0
+		   AND coalesce(json_extract(json,'$.fields.start_time'),'')!=''
+		   AND json_extract(json,'$.fields.start_time') < ?
+		   AND (coalesce(json_extract(json,'$.fields.end_time'),'')='' OR json_extract(json,'$.fields.end_time') >= ?)
+		 ORDER BY id`,
+		start.UTC().Add(time.Second).Format("2006-01-02T15:04:05"),
+		bound,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []model.Item
+	for rows.Next() {
+		var raw string
+		var item model.Item
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(raw), &item); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 // ChangeTimer commits all stops and the optional start as one local edit.
 func (a *App) ChangeTimer(ctx context.Context, start bool, cmd TimerCommand, now time.Time) (TimerResult, error) {
 	out := TimerResult{Items: []model.Item{}}
@@ -235,7 +441,25 @@ func (a *App) ChangeTimer(ctx context.Context, start bool, cmd TimerCommand, now
 			if t, e := time.Parse(time.RFC3339Nano, stringValue(item.Fields, "start_time")); e == nil && end.Before(t) {
 				end = t
 			}
-			if err = apply("item.update", item.ID, item.Revision, model.Object{"fields": model.Object{"end_time": end.UTC().Format(time.RFC3339Nano)}}); err != nil {
+			if err = apply("item.update", item.ID, item.Revision, func() model.Object {
+				fields := model.Object{"end_time": end.UTC().Format(time.RFC3339Nano)}
+				if !start {
+					if title := strings.TrimSpace(cmd.Title); title != "" {
+						fields["title"] = title
+					}
+					if project := strings.TrimSpace(cmd.Project); project != "" {
+						fields["project"] = project
+						fields["project_color"] = resolveTimeProjectColor(ctx, tx, project, cmd.ProjectColor)
+					} else if strings.TrimSpace(cmd.ProjectColor) != "" {
+						fields["project_color"] = strings.TrimSpace(cmd.ProjectColor)
+					}
+				}
+				payload := model.Object{"fields": fields}
+				if !start && cmd.Body != "" {
+					payload["body"] = cmd.Body
+				}
+				return payload
+			}()); err != nil {
 				return nil, err
 			}
 		}
@@ -246,10 +470,9 @@ func (a *App) ChangeTimer(ctx context.Context, start bool, cmd TimerCommand, now
 			if cmd.ID == "" {
 				cmd.ID = "time_entries:" + ID()
 			}
-			if cmd.Project == "" {
-				cmd.ProjectColor = ""
-			}
-			fields := model.Object{"title": cmd.Title, "project": cmd.Project, "project_color": cmd.ProjectColor, "start_time": startAt.UTC().Format(time.RFC3339Nano), "end_time": nil}
+			cmd.Project = strings.TrimSpace(cmd.Project)
+			cmd.ProjectColor = resolveTimeProjectColor(ctx, tx, cmd.Project, cmd.ProjectColor)
+			fields := model.Object{"title": strings.TrimSpace(cmd.Title), "project": cmd.Project, "project_color": cmd.ProjectColor, "start_time": startAt.UTC().Format(time.RFC3339Nano), "end_time": nil}
 			if err = apply("item.create", cmd.ID, "", model.Object{"stream_id": "time_entries", "fields": fields, "body": cmd.Body}); err != nil {
 				return nil, err
 			}

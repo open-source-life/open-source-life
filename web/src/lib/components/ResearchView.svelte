@@ -22,8 +22,40 @@
 			const force = epochChanged || (lastRefresh !== -1 && refresh !== lastRefresh);
 			lastEpoch = epoch;
 			lastRefresh = refresh;
-			void journalStore.load(force);
+			void journalStore.load(force, { silent: force && !epochChanged });
 		});
+	});
+
+	// Stream live hypothesis & metric calculations in real time whenever a timer is running.
+	const isLive = $derived(appStore.timeTracker.isRunning || journalStore.live);
+	$effect(() => {
+		if (!active || !isLive) return;
+		let stopped = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const schedule = (delayMs: number) => {
+			if (stopped) return;
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(async () => {
+				timer = null;
+				if (stopped) return;
+				if (typeof document !== 'undefined' && document.hidden) return;
+				await journalStore.load(true, { silent: true });
+				schedule(1000);
+			}, delayMs);
+		};
+		const onWake = () => {
+			if (stopped || (typeof document !== 'undefined' && document.hidden)) return;
+			schedule(0);
+		};
+		schedule(1000);
+		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onWake);
+		if (typeof window !== 'undefined') window.addEventListener('focus', onWake);
+		return () => {
+			stopped = true;
+			if (timer) clearTimeout(timer);
+			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onWake);
+			if (typeof window !== 'undefined') window.removeEventListener('focus', onWake);
+		};
 	});
 
 	let journal = $derived(journalStore.parsed);

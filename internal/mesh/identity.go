@@ -174,11 +174,17 @@ func (n *Node) SetClusterKey(key string) error {
 	if len(key) < 16 {
 		return errors.New("cluster key must be at least 16 characters")
 	}
+	if n.keyPath != "" {
+		if err := os.WriteFile(n.keyPath, []byte(key+"\n"), 0600); err != nil {
+			return err
+		}
+	}
 	n.mu.Lock()
+	changed := n.clusterKey != key
 	n.clusterKey = key
 	n.mu.Unlock()
-	if n.keyPath != "" {
-		return os.WriteFile(n.keyPath, []byte(key+"\n"), 0600)
+	if changed {
+		n.restartAllPeerWorkers()
 	}
 	return nil
 }

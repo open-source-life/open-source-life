@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -137,5 +138,38 @@ func TestWikiHTTPAndMeshSyncAndSnapshots(t *testing.T) {
 	restored, err := os.ReadFile(filepath.Join(vaultA, "journal", "today.md"))
 	if err != nil || string(restored) != "# Version 1" {
 		t.Fatalf("restored disk content mismatch: %q err=%v", string(restored), err)
+	}
+
+	// Creating notes with unique=1 must allocate sibling filenames rather than overwriting Untitled.md.
+	putUnique := func(body string) wiki.FileEntry {
+		req, _ := http.NewRequest("PUT", nodeA.URL+"/api/v1/wiki/file?path="+url.QueryEscape("Untitled.md")+"&unique=1", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "text/markdown")
+		req.Header.Set("X-CSRF-Token", fA.csrf)
+		req.Header.Set("Origin", nodeA.URL)
+		res, err := fA.owner.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status(t, res, raw, 200)
+		out := decode[struct {
+			File wiki.FileEntry `json:"file"`
+		}](t, raw)
+		return out.File
+	}
+	u1 := putUnique("First untitled")
+	u2 := putUnique("Second untitled")
+	if u1.Path != "Untitled.md" || u2.Path != "Untitled 2.md" {
+		t.Fatalf("unique create paths = %q, %q", u1.Path, u2.Path)
+	}
+	if raw, err := os.ReadFile(filepath.Join(vaultA, "Untitled.md")); err != nil || string(raw) != "First untitled" {
+		t.Fatalf("Untitled.md was overwritten: %q err=%v", string(raw), err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(vaultA, "Untitled 2.md")); err != nil || string(raw) != "Second untitled" {
+		t.Fatalf("Untitled 2.md mismatch: %q err=%v", string(raw), err)
 	}
 }

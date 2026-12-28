@@ -308,16 +308,23 @@ func TestReadWriteAndAuthorization(t *testing.T) {
 		t.Fatalf("expected wiki_unavailable notice when wiki is unmounted, got %+v", searchBody)
 	}
 
-	// Read-only SQL analytics query over v_time_entries & v_hypotheses.
+	// Read-only SQL analytics query over v_time_entries & v_hypotheses (including live duration_seconds).
 	res, sqlBody := decodeToolResult(t, rpcCall(t, s, public, 90, "tools/call", map[string]any{
 		"name": "query_streams",
 		"arguments": map[string]any{
-			"sql":    "SELECT id, title FROM v_time_entries WHERE id = ?",
+			"sql":    "SELECT id, title, duration_seconds FROM v_time_entries WHERE id = ?",
 			"params": []any{"mcp-note-1"},
 		},
 	}))
 	if res.IsError || sqlBody["row_count"].(float64) != 1 {
 		t.Fatalf("query_streams failed: %+v", res)
+	}
+	if rows, _ := sqlBody["rows"].([]any); len(rows) == 1 {
+		if row, _ := rows[0].(map[string]any); row != nil {
+			if dur, _ := row["duration_seconds"].(float64); dur <= 0 {
+				t.Fatalf("expected live duration_seconds > 0 for running time entry in v_time_entries, got %+v", row)
+			}
+		}
 	}
 	// SQL security: block writes, pragmas, multi-statement, and private/raw tables.
 	for _, badSQL := range []string{

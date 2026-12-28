@@ -300,8 +300,8 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			// Mesh peer-to-peer op push and witness cosigning authenticate via cluster key inside the mesh handler.
-			if (r.URL.Path == "/api/v1/mesh/ops" || r.URL.Path == "/api/v1/mesh/witness") && r.Header.Get("Origin") == "" {
+			// Mesh peer-to-peer op push, blob upload, and witness cosigning authenticate via cluster key inside the mesh handler.
+			if (r.URL.Path == "/api/v1/mesh/ops" || r.URL.Path == "/api/v1/mesh/witness" || strings.HasPrefix(r.URL.Path, "/api/v1/mesh/blobs/")) && r.Header.Get("Origin") == "" {
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -457,6 +457,24 @@
 		return folder ? `${folder}/${withExt}` : withExt;
 	}
 
+	function uniqueNotePath(targetPath: string, existing: WikiEntry[]): string {
+		const taken = new Set(existing.map((entry) => entry.path.toLowerCase()));
+		if (!taken.has(targetPath.toLowerCase())) return targetPath;
+		const slashIdx = targetPath.lastIndexOf('/');
+		const dir = slashIdx >= 0 ? targetPath.slice(0, slashIdx) : '';
+		const fileName = slashIdx >= 0 ? targetPath.slice(slashIdx + 1) : targetPath;
+		const dotIdx = fileName.lastIndexOf('.');
+		const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+		const ext = dotIdx > 0 ? fileName.slice(dotIdx) : '';
+		for (let n = 2; n <= 10000; n++) {
+			const candidate = `${dir ? `${dir}/` : ''}${stem} ${n}${ext}`;
+			if (!taken.has(candidate.toLowerCase())) return candidate;
+		}
+		return `${dir ? `${dir}/` : ''}${stem} ${Date.now()}${ext}`;
+	}
+
+	let defaultCreateTitle = $derived(uniqueNotePath('Untitled.md', entries).replace(/\.md$/i, ''));
+
 	function doStartCreateNote() {
 		if (!canEditFiles) return;
 		snapshotAt = '';
@@ -532,8 +550,11 @@
 		saveError = '';
 		try {
 			if (editorMode === 'create') {
-				const targetPath = sanitizeNotePath(draftTitle.trim() || 'Untitled');
-				const res = await appStore.api.putWikiFile(targetPath, draftBody, 'text/markdown; charset=utf-8');
+				const rawTarget = sanitizeNotePath(draftTitle.trim() || defaultCreateTitle);
+				const targetPath = uniqueNotePath(rawTarget, entries);
+				const res = await appStore.api.putWikiFile(targetPath, draftBody, 'text/markdown; charset=utf-8', {
+					unique: true
+				});
 				editorMode = null;
 				selectedPath = res.file.path;
 				fileText = draftBody;
@@ -893,7 +914,7 @@
 							class="input kb-editor-title"
 							type="text"
 							aria-label="Note title"
-							placeholder="Untitled"
+							placeholder={editorMode === 'create' ? defaultCreateTitle : 'Untitled'}
 							bind:value={draftTitle}
 						/>
 						<textarea

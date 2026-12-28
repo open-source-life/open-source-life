@@ -19,6 +19,24 @@ const formats = {
 	audio: ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
 };
 
+/**
+ * Detects whether the physical display is currently in portrait orientation.
+ * Uses `screen.orientation` / `screen` dimensions rather than `window.inner*`
+ * so a narrow desktop browser window still requests landscape webcam frames.
+ */
+export function isPortraitScreen(): boolean {
+	const orientationType = globalThis.screen?.orientation?.type;
+	if (typeof orientationType === 'string' && orientationType.length > 0) {
+		return orientationType.startsWith('portrait');
+	}
+	const width = globalThis.screen?.width ?? 0;
+	const height = globalThis.screen?.height ?? 0;
+	if (width > 0 && height > 0 && width !== height) {
+		return height > width;
+	}
+	return false;
+}
+
 function captureError(error: unknown): string {
 	if (error instanceof Error) {
 		if (error.name === 'NotAllowedError') return 'Allow camera/mic access and retry.';
@@ -214,9 +232,15 @@ export class QuickRecorder {
 			noiseSuppression: false,
 			autoGainControl: false
 		};
+		const portrait = isPortraitScreen();
+		const idealVideo: MediaTrackConstraints = {
+			facingMode: 'user',
+			width: { ideal: portrait ? 720 : 1280 },
+			height: { ideal: portrait ? 1280 : 720 }
+		};
 		const attempts: MediaStreamConstraints[] = mode === 'video'
 			? [
-				{ audio: rawAudio, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } },
+				{ audio: rawAudio, video: idealVideo },
 				{ audio: rawAudio, video: { facingMode: 'user' } },
 				{ audio: rawAudio, video: true },
 				{ audio: true, video: true }

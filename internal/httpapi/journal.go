@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +24,15 @@ var (
 func (a *API) registerJournal(m *http.ServeMux) {
 	m.HandleFunc("GET /data.json", a.journalData)
 	m.HandleFunc("GET /api/v1/journal/view", func(w http.ResponseWriter, r *http.Request) {
-		data, _, parsed, parseErr, err := a.loadJournalRaw(r)
+		now := time.Now()
+		running := a.App != nil && a.App.HasRunningTimer(r.Context())
+		data, _, parsed, parseErr, err := a.loadJournalRawAt(r, now, running)
 		if err == nil && len(data.Weeks) > 0 {
 			err = parseErr
 		}
-		write(w, journal.BuildView(data, parsed, time.Now()), err)
+		view := journal.BuildView(data, parsed, now)
+		view.Live = running
+		write(w, view, err)
 	})
 	m.HandleFunc("POST /api/v1/journal/preview", func(w http.ResponseWriter, r *http.Request) {
 		if !a.owner(w, r) {
@@ -68,7 +73,7 @@ type journalCache struct {
 	parseErr error
 }
 
-func (a *API) journalCacheKey(r *http.Request, now time.Time) string {
+func (a *API) journalCacheKey(r *http.Request, now time.Time, running bool) string {
 	localGen := ""
 	if a.App != nil {
 		localGen = a.App.ReadGeneration(r.Context())
@@ -79,12 +84,21 @@ func (a *API) journalCacheKey(r *http.Request, now time.Time) string {
 			archiveGen = g
 		}
 	}
-	return localGen + "|" + archiveGen + "|" + a.PublicURL + "|" + now.Format("2006-01-02")
+	timeKey := now.Format("2006-01-02")
+	if running {
+		timeKey = "live:" + strconv.FormatInt(now.Unix(), 10)
+	}
+	return localGen + "|" + archiveGen + "|" + a.PublicURL + "|" + timeKey
 }
 
 func (a *API) loadJournalRaw(r *http.Request) (journal.Data, map[string]*journal.RecordsFile, *journal.Journal, error, error) {
 	now := time.Now()
-	key := a.journalCacheKey(r, now)
+	running := a.App != nil && a.App.HasRunningTimer(r.Context())
+	return a.loadJournalRawAt(r, now, running)
+}
+
+func (a *API) loadJournalRawAt(r *http.Request, now time.Time, running bool) (journal.Data, map[string]*journal.RecordsFile, *journal.Journal, error, error) {
+	key := a.journalCacheKey(r, now, running)
 	a.journalCache.mu.Lock()
 	if a.journalCache.valid && a.journalCache.key == key {
 		data, records, parsed, parseErr := a.journalCache.data, a.journalCache.records, a.journalCache.parsed, a.journalCache.parseErr

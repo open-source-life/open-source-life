@@ -9,6 +9,7 @@ import { appStore } from '$lib/state/store.svelte';
 import JournalHomeView from './JournalHomeView.svelte';
 import JournalWeekView from './JournalWeekView.svelte';
 import PublicSiteShell from './PublicSiteShell.svelte';
+import ResearchView from '../ResearchView.svelte';
 
 const DATA: JournalData = {
 	site: 'https://open-source-life.com/',
@@ -795,5 +796,98 @@ describe('Open Source Life Journal Views', () => {
 		flushSync();
 		expect(switchedTab).toHaveBeenCalledTimes(1);
 		expect(submitOp).not.toHaveBeenCalled();
+	});
+
+	it('streams live metric updates in JournalWeekView without clobbering unsaved edits or closing the metrics editor', async () => {
+		appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: true };
+		const initial = parseJournal(DATA, new Date('2026-12-14T17:00:00Z'));
+		const updatedData = structuredClone(DATA);
+		updatedData.weeks['2026-w51'].metrics[0].values = [21900, 18000, null, null, null, null, null];
+		const updated = parseJournal(updatedData, new Date('2026-12-14T17:01:00Z'));
+
+		vi.spyOn(journalStore, 'load').mockResolvedValue(initial);
+		journalStore.parsed = initial;
+		journalStore.activeWeekId = '2026-w51';
+
+		component = mount(ResearchView, {
+			target: document.body,
+			props: { active: true }
+		});
+		flushSync();
+
+		// Open the metrics editor and type an unsaved edit in the title.
+		const metricsBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === 'Metrics'
+		)!;
+		metricsBtn.click();
+		flushSync();
+		expect(document.querySelector('.metrics-editor')).not.toBeNull();
+
+		const titleInput = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Hypothesis title"]')!;
+		titleInput.value = 'Unsaved Live Title';
+		titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		// Push a live journal update (simulating a ticking timer updating study seconds).
+		journalStore.parsed = updated;
+		flushSync();
+
+		// Unsaved title edit and open metrics editor MUST be preserved.
+		expect(titleInput.value).toBe('Unsaved Live Title');
+		expect(document.querySelector('.metrics-editor')).not.toBeNull();
+	});
+
+	it('continuously refreshes ResearchView while a timer is running', async () => {
+		vi.useFakeTimers();
+		try {
+			appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: true };
+			const parsed = parseJournal(DATA, new Date('2026-12-14T17:00:00Z'));
+			const loadSpy = vi.spyOn(journalStore, 'load').mockResolvedValue(parsed);
+			journalStore.parsed = parsed;
+			journalStore.activeWeekId = null;
+			appStore.timeTracker.entries = [
+				{
+					id: 'time_entries:live-1',
+					revision: 'r1',
+					description: 'Deep work',
+					project: 'Study',
+					projectColor: '#0b57d0',
+					startISO: '2026-12-14T16:50:00Z',
+					startMs: Date.parse('2026-12-14T16:50:00Z'),
+					endISO: null,
+					endMs: null,
+					body: '',
+					item: {
+						id: 'time_entries:live-1',
+						stream_id: 'time_entries',
+						definition_version: 1,
+						revision: 'r1',
+						fields: { title: 'Deep work', project: 'Study', project_color: '#0b57d0', start_time: '2026-12-14T16:50:00Z', end_time: null },
+						body: '',
+						created_at: '2026-12-14T16:50:00Z',
+						updated_at: '2026-12-14T16:50:00Z',
+						deleted: false,
+						sync_status: 'synced',
+						source_owned: false,
+						protected: false
+					}
+				}
+			];
+
+			component = mount(ResearchView, {
+				target: document.body,
+				props: { active: true }
+			});
+			flushSync();
+			const callsAfterMount = loadSpy.mock.calls.length;
+
+			await vi.advanceTimersByTimeAsync(1050);
+			expect(loadSpy.mock.calls.length).toBeGreaterThan(callsAfterMount);
+			const liveCall = loadSpy.mock.calls.at(-1);
+			expect(liveCall).toEqual([true, { silent: true }]);
+		} finally {
+			appStore.timeTracker.entries = [];
+			vi.useRealTimers();
+		}
 	});
 });

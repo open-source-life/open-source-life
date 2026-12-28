@@ -18,3 +18,7 @@
 4. **Universal drop-in collectors (no hardcoded integrations)**
    - Never hardcode third-party collector integrations in the repository.
    - All collectors are user-supplied scripts/manifests managed through the universal collector engine (`internal/processing/collectors.go`), assignable per-node and configurable with encrypted secrets in the UI.
+
+5. **Live-streaming freshness everywhere (zero stale derived state)**
+   - Every view, calculation, aggregation, hypothesis metric/formula, timeline, summary, chart, widget, API endpoint, and MCP query **must** stay continuously up to date in real time like a live stream — never waiting for a timer to stop, a manual refresh, or a daily cache rollover.
+   - Running timers (`time_entries` with empty/null `end_time`) must always contribute their live elapsed duration up to `now` across all backends, caches, formulas, timelines, cards, detail views, native widgets, and read-only SQL views; caches must never serve stale time-dependent results while a timer is active.

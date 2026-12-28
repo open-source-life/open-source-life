@@ -67,6 +67,7 @@ export interface TimelineRenderInput {
 	zoom: number;
 	loading: boolean;
 	selectedId?: string;
+	nowMs?: number;
 	mediaUrl: (id: string) => string;
 }
 
@@ -105,6 +106,7 @@ type ColumnContent =
 type ColumnCache = {
 	records: TimelineRecord[]; buckets: OverviewBucket[]; stream: StreamDefinition;
 	width: number; start: number; zoom: number; content: ColumnContent; paintKey?: string;
+	liveNowMs?: number;
 	svgRange?: [number, number];
 	lastCoordShift?: number;
 	lastWidth?: number;
@@ -1042,9 +1044,8 @@ export class TimelineController {
 		if (this.visibleTimeEl.textContent !== text) this.visibleTimeEl.textContent = text;
 	}
 
-	private updateNowLine() {
+	private updateNowLine(nowMs = Date.now()) {
 		if (!this.currentInput || !this.initialScrolled) return;
-		const nowMs = Date.now();
 		if (nowMs < this.canvas.startMs || nowMs > this.canvas.endMs) {
 			if (this.lastNowDomY !== null) {
 				this.lastNowDomY = null;
@@ -1173,7 +1174,7 @@ export class TimelineController {
 
 		// Render vertical time ticks & subtle horizontal guide lines
 		this.rail.render(this.canvas, this.coordShift, this.virtualScrollTop, this.viewport.clientHeight, this.timeRailEl, this.hourLinesEl, (y) => this.virtualYToMs(y));
-		this.updateNowLine();
+		this.updateNowLine(input.nowMs);
 
 		// Sync column DOM nodes in-place (preserving active media playback!)
 		const activeStreamIds = new Set(ordered.map((o) => o.stream.id));
@@ -1837,9 +1838,18 @@ export class TimelineController {
 	) {
 		const originMs = this.canvas.startMs;
 		const zoom = this.canvas.zoom;
+		const hasRunningTimer =
+			stream.id === 'time_entries' &&
+			records.some(
+				(r) =>
+					!r.end_time &&
+					(r.payload.status === 'running' ||
+						(r.payload.fields && !(r.payload.fields as Record<string, unknown>).end_time))
+			);
+		const liveNowMs = hasRunningTimer ? (input.nowMs ?? Date.now()) : undefined;
 		let cache = this.columnCache.get(stream.id);
 		if (!cache || cache.records !== records || cache.buckets !== buckets || cache.stream !== stream ||
-			cache.width !== width || cache.start !== originMs || cache.zoom !== zoom) {
+			cache.width !== width || cache.start !== originMs || cache.zoom !== zoom || cache.liveNowMs !== liveNowMs) {
 			let content: ColumnContent;
 			if (buckets.length && !records.length) {
 				content = { kind: 'buckets', index: new ViewportIndex(layoutOverviewBuckets(buckets, originMs, zoom), b => b.top, b => b.height) };
@@ -1847,15 +1857,15 @@ export class TimelineController {
 				const { points, min, max, unit } = layoutMetricPoints(records, stream, originMs, zoom);
 				content = { kind: 'metric', index: new ViewportIndex(points, p => p.y, () => 0), min, max, unit };
 			} else {
-				content = { kind: 'cards', index: new ViewportIndex(layoutStreamCards(records, stream, originMs, zoom, width, this.streamsById, this.expandedAllDayGroups), c => c.top, c => c.height) };
+				content = { kind: 'cards', index: new ViewportIndex(layoutStreamCards(records, stream, originMs, zoom, width, this.streamsById, this.expandedAllDayGroups, liveNowMs), c => c.top, c => c.height) };
 			}
-			cache = { records, buckets, stream, width, start: originMs, zoom, content };
+			cache = { records, buckets, stream, width, start: originMs, zoom, content, liveNowMs };
 			this.columnCache.set(stream.id, cache);
 		}
 		const { content } = cache;
 		const [start, end] = content.index.range(this.virtualPaintTop, this.virtualPaintBottom, content.kind === 'metric' ? 1 : 0);
 		const shiftKey = this.canvas.compressed ? Math.round(this.coordShift) : 0;
-		const key = `${start}:${end}:${input.selectedId || ''}:${shiftKey}`;
+		const key = `${start}:${end}:${input.selectedId || ''}:${shiftKey}:${liveNowMs ?? ''}`;
 		const svgCoversPaint =
 			!cache.svgRange ||
 			(this.virtualPaintTop >= cache.svgRange[0] && this.virtualPaintBottom <= cache.svgRange[1]);

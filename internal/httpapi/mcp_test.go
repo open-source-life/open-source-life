@@ -317,11 +317,14 @@ func TestMCPOAuth21PKCEAndWikiKnowledgeBase(t *testing.T) {
 	authGet.AddCookie(ownerCookie)
 	authGetW := httptest.NewRecorder()
 	handler.ServeHTTP(authGetW, authGet)
-	if authGetW.Code != http.StatusOK || !strings.Contains(authGetW.Body.String(), "ChatGPT") || !strings.Contains(authGetW.Body.String(), `name="stream" value="hypotheses"`) || !strings.Contains(authGetW.Body.String(), `value="archive:read"`) {
+	if authGetW.Code != http.StatusOK || !strings.Contains(authGetW.Body.String(), "ChatGPT") || !strings.Contains(authGetW.Body.String(), `name="stream" value="hypotheses"`) || !strings.Contains(authGetW.Body.String(), `name="stream" value="time_entries"`) || !strings.Contains(authGetW.Body.String(), `value="item.delete"`) || !strings.Contains(authGetW.Body.String(), `value="archive:read"`) {
 		t.Fatalf("oauth authorize GET failed: %d %s", authGetW.Code, authGetW.Body.String())
 	}
-	if strings.Contains(authGetW.Body.String(), `value="wiki:delete" checked`) || strings.Contains(authGetW.Body.String(), `value="archive:read" checked`) {
-		t.Fatalf("wiki:delete and archive:read must not be pre-checked by default on consent screen")
+	if strings.Contains(authGetW.Body.String(), `value="observations"`) {
+		t.Fatalf("imported stream observations must not be offered as editable on OAuth consent screen")
+	}
+	if strings.Contains(authGetW.Body.String(), `value="wiki:delete" checked`) || strings.Contains(authGetW.Body.String(), `value="archive:read" checked`) || strings.Contains(authGetW.Body.String(), `value="item.delete" checked`) {
+		t.Fatalf("wiki:delete, item.delete, and archive:read must not be pre-checked by default on consent screen")
 	}
 
 	form := url.Values{
@@ -331,7 +334,7 @@ func TestMCPOAuth21PKCEAndWikiKnowledgeBase(t *testing.T) {
 		"code_challenge": {challenge},
 		"state":          {"st-42"},
 		"decision":       {"approve"},
-		"perm":           {"wiki:write"},
+		"perm":           {"wiki:write", "item.delete"},
 		"stream":         {"time_entries"},
 	}
 	authPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/oauth/authorize", strings.NewReader(form.Encode()))
@@ -522,12 +525,12 @@ func TestNodeActionDiscoveryAndDispatch(t *testing.T) {
 	}
 	owner := manager.LocalWidgetToken()
 	tools := call(owner, "full", "", "")
-	for _, name := range []string{"get_timer", "start_timer", "stop_timer", "get_preferences", "get_drafts", "evaluate_journal_metrics"} {
+	for _, name := range []string{"get_timer", "start_timer", "stop_timer", "list_time_entries", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "get_preferences", "update_preference", "get_drafts", "evaluate_journal_metrics"} {
 		if !strings.Contains(tools, `"name":"`+name+`"`) {
 			t.Fatalf("missing %s", name)
 		}
 	}
-	for _, name := range []string{"get_preferences", "get_drafts", "start_timer", "get_timer", "stop_timer"} {
+	for _, name := range []string{"get_preferences", "get_drafts", "start_timer", "get_timer", "stop_timer", "list_time_entries"} {
 		args := "{}"
 		if name == "start_timer" {
 			args = `{"title":"Test"}`
@@ -569,8 +572,15 @@ func TestMCPOperationCoverage(t *testing.T) {
 	}
 	domain := map[string]string{
 		"getMeshStatusHttp": "get_mesh_status", "getTimer": "get_timer", "startTimer": "start_timer", "stopTimer": "stop_timer",
-		"getBootstrap": "get_self", "getStreams": "list_streams", "getSchema": "get_schema", "getTimeline": "get_timeline", "getRecord": "get_record", "search": "search", "getCollectionItems": "list_collection_items", "getItem": "get_record", "applyOperation": "apply_operation",
+		"getPreferences": "get_preferences",
+		"getBootstrap": "get_self", "getStreams": "list_streams", "getSchema": "get_schema", "getTimeline": "get_timeline",
+		"getRecord": "get_record", "getRecordRevision": "get_record", "getRecordHistory": "get_record",
+		"search": "search", "searchWiki": "search",
+		"getCollectionItems": "list_collection_items",
+		"getItem": "get_record", "getItemRevision": "get_record", "getItemHistory": "get_record",
+		"applyOperation": "apply_operation",
 		"listSources": "list_sources", "configureSource": "configure_source", "ingestSourceBatch": "push_source_batch",
+		"getWikiTree": "list_wiki_pages", "listWikiSnapshots": "get_wiki_history",
 		"getWikiFile": "get_wiki_file_content", "headWikiFile": "list_wiki_pages", "putWikiFile": "update_wiki_page", "deleteWikiFile": "delete_wiki_pages", "createWikiFolder": "create_wiki_folder", "renameWikiPath": "move_wiki_pages", "restoreWikiFile": "restore_wiki_version",
 	}
 	outside := map[string]string{

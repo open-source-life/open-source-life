@@ -422,7 +422,263 @@ func collectWeekData(
 	endISO := edges[7].UTC().Format(time.RFC3339Nano)
 
 	buckets := map[string]*liveStreamBucket{}
+	seenIDs := map[string]bool{}
 	var latest time.Time
+	ingestRecord := func(rec model.Record) {
+		if rec.Deleted || rec.StreamID == "hypotheses" || rec.EventTime == nil {
+			return
+		}
+		if rec.ID != "" {
+			if seenIDs[rec.ID] {
+				return
+			}
+			seenIDs[rec.ID] = true
+		}
+		fromUTC := parseTimestamp(*rec.EventTime)
+		if fromUTC.IsZero() {
+			return
+		}
+		fieldsObj := nestedFields(rec.Payload)
+		var endUTC time.Time
+		if rec.EndTime != nil {
+			endUTC = parseTimestamp(*rec.EndTime)
+		} else if rawEnd := firstNonBlank(stringField(rec.Payload, "end_time"), stringField(fieldsObj, "end_time")); rawEnd != "" {
+			endUTC = parseTimestamp(rawEnd)
+			if rawStart := firstNonBlank(stringField(rec.Payload, "start_time"), stringField(fieldsObj, "start_time")); rawStart != "" {
+				if st := parseTimestamp(rawStart); !st.IsZero() {
+					fromUTC = st
+				}
+			}
+		}
+		from := fromUTC.In(loc)
+		var end time.Time
+		if !endUTC.IsZero() && endUTC.After(fromUTC) {
+			end = endUTC.In(loc)
+		} else if rec.StreamID == "time_entries" && now.After(fromUTC) && fromUTC.Before(edges[7]) {
+			end = now.In(loc)
+			if end.After(edges[7]) {
+				end = edges[7]
+			}
+		}
+		if from.Before(edges[0]) && (end.IsZero() || !end.After(edges[0])) {
+			return
+		}
+		if !fromUTC.Before(edges[0].UTC()) && fromUTC.After(latest) {
+			latest = fromUTC
+		}
+		if !endUTC.IsZero() && endUTC.After(fromUTC) && endUTC.After(latest) {
+			latest = endUTC
+		} else if !end.IsZero() && end.After(edges[0]) && end.UTC().After(latest) {
+			latest = end.UTC()
+		}
+
+		label := streamLabels[rec.StreamID]
+		if label == "" {
+			label = firstNonBlank(stringField(rec.Payload, "source"), rec.StreamID)
+		}
+		bucket := buckets[rec.StreamID]
+		if bucket == nil {
+			bucket = &liveStreamBucket{id: rec.StreamID, name: label, allTimed: true}
+			buckets[rec.StreamID] = bucket
+		}
+
+		title := extractRecordTitle(rec.Payload, label)
+		text := extractRecordText(rec.Payload)
+		val, hasVal := extractRecordValue(rec.Payload)
+		unit := extractRecordUnit(rec.Payload)
+		var valPtr *float64
+		if hasVal {
+			v := val
+			valPtr = &v
+		}
+
+		// Also project collector-declared per-record payload.metrics (array or map form) into
+		// "<stream>:<metricKey>" buckets so hypotheses can directly select and live-track any metric.
+		addVirtualMetric := func(dayIdx int, mKey, mLabel, mUnit string, mVal float64) {
+			if !nonBlank(mKey) {
+				return
+			}
+			if !nonBlank(mLabel) {
+				if mDef, ok := measures[rec.StreamID+":"+mKey]; ok && nonBlank(mDef.Name) {
+					mLabel = mDef.Name
+				} else {
+					mLabel = mKey
+				}
+			}
+			if !nonBlank(mUnit) {
+				if mDef, ok := measures[rec.StreamID+":"+mKey]; ok {
+					mUnit = mDef.Unit
+				}
+			}
+			vKey := rec.StreamID + ":" + mKey
+			mBucket := buckets[vKey]
+			if mBucket == nil {
+				mBucket = &liveStreamBucket{id: vKey, name: mLabel}
+				buckets[vKey] = mBucket
+			}
+			v := mVal
+			mBucket.records = append(mBucket.records, ObservationRecord{
+				Day:   dayIdx + 1,
+				Time:  from.Format("15:04"),
+				Title: mLabel,
+				Value: &v,
+				Unit:  mUnit,
+			})
+			lr := LiveRecord{
+				RecordID:   rec.ID + ":" + mKey,
+				StreamID:   rec.StreamID,
+				SourceKey:  vKey,
+				Day:        dayIdx + 1,
+				Start:      from,
+				Value:      &v,
+				Unit:       mUnit,
+				Title:      title,
+				Text:       text,
+				Payload:    rec.Payload,
+				Provenance: rec.Provenance,
+			}
+			dataset.WeekRecords = append(dataset.WeekRecords, lr)
+			dataset.DayRecords[dayIdx] = append(dataset.DayRecords[dayIdx], lr)
+		}
+		rawMetricsVal := rec.Payload["metrics"]
+		if rawMetricsVal == nil {
+			if fields, ok := rec.Payload["fields"].(map[string]any); ok {
+				rawMetricsVal = fields["metrics"]
+			}
+		}
+		if rawMetrics, ok := rawMetricsVal.([]any); ok && len(rawMetrics) > 0 {
+			if dayIdx := localDayIndex(edges, from); dayIdx >= 0 {
+				for _, rawM := range rawMetrics {
+					mo, ok := rawM.(map[string]any)
+					if !ok {
+						continue
+					}
+					mKey, _ := mo["key"].(string)
+					mVal, hasMVal := numericValue(mo["value"])
+					if !hasMVal {
+						continue
+					}
+					mLabel, _ := mo["label"].(string)
+					mUnit, _ := mo["unit"].(string)
+					addVirtualMetric(dayIdx, mKey, mLabel, mUnit, mVal)
+				}
+			}
+		} else if mapMetrics, ok := rawMetricsVal.(map[string]any); ok && len(mapMetrics) > 0 {
+			if dayIdx := localDayIndex(edges, from); dayIdx >= 0 {
+				for mKey, rawVal := range mapMetrics {
+					if mVal, hasMVal := numericValue(rawVal); hasMVal {
+						addVirtualMetric(dayIdx, mKey, "", "", mVal)
+					}
+				}
+			}
+		}
+
+		if !end.IsZero() && end.After(from) {
+			weekStart := from
+			if edges[0].After(weekStart) {
+				weekStart = edges[0]
+			}
+			weekEnd := end
+			if edges[7].Before(weekEnd) {
+				weekEnd = edges[7]
+			}
+			if weekEnd.After(weekStart) {
+				wDay := localDayIndex(edges, weekStart)
+				if wDay < 0 {
+					wDay = 0
+				}
+				dataset.WeekRecords = append(dataset.WeekRecords, LiveRecord{
+					RecordID:   rec.ID,
+					StreamID:   rec.StreamID,
+					SourceKey:  rec.StreamID,
+					Day:        wDay + 1,
+					Start:      weekStart,
+					End:        weekEnd,
+					HasEnd:     true,
+					Duration:   weekEnd.Sub(weekStart).Seconds(),
+					Value:      valPtr,
+					Unit:       unit,
+					Title:      title,
+					Text:       text,
+					Payload:    rec.Payload,
+					Provenance: rec.Provenance,
+				})
+			}
+			for i := 0; i < 7; i++ {
+				segStart := from
+				if edges[i].After(segStart) {
+					segStart = edges[i]
+				}
+				segEnd := end
+				if edges[i+1].Before(segEnd) {
+					segEnd = edges[i+1]
+				}
+				if !segEnd.After(segStart) {
+					continue
+				}
+				dur := int(math.Round(segEnd.Sub(segStart).Seconds()))
+				if dur <= 0 {
+					continue
+				}
+				bucket.intervals[i] = append(bucket.intervals[i], timeInterval{start: segStart, end: segEnd})
+				bucket.records = append(bucket.records, ObservationRecord{
+					Day:             i + 1,
+					Time:            segStart.Format("15:04"),
+					DurationSeconds: &dur,
+					Title:           title,
+					Text:            text,
+					Value:           valPtr,
+					Unit:            unit,
+				})
+				dataset.DayRecords[i] = append(dataset.DayRecords[i], LiveRecord{
+					RecordID:   rec.ID,
+					StreamID:   rec.StreamID,
+					SourceKey:  rec.StreamID,
+					Day:        i + 1,
+					Start:      segStart,
+					End:        segEnd,
+					HasEnd:     true,
+					Duration:   segEnd.Sub(segStart).Seconds(),
+					Value:      valPtr,
+					Unit:       unit,
+					Title:      title,
+					Text:       text,
+					Payload:    rec.Payload,
+					Provenance: rec.Provenance,
+				})
+			}
+		} else {
+			dayIdx := localDayIndex(edges, from)
+			if dayIdx < 0 {
+				return
+			}
+			bucket.allTimed = false
+			bucket.records = append(bucket.records, ObservationRecord{
+				Day:   dayIdx + 1,
+				Time:  from.Format("15:04"),
+				Title: title,
+				Text:  text,
+				Value: valPtr,
+				Unit:  unit,
+			})
+			lr := LiveRecord{
+				RecordID:   rec.ID,
+				StreamID:   rec.StreamID,
+				SourceKey:  rec.StreamID,
+				Day:        dayIdx + 1,
+				Start:      from,
+				Value:      valPtr,
+				Unit:       unit,
+				Title:      title,
+				Text:       text,
+				Payload:    rec.Payload,
+				Provenance: rec.Provenance,
+			}
+			dataset.WeekRecords = append(dataset.WeekRecords, lr)
+			dataset.DayRecords[dayIdx] = append(dataset.DayRecords[dayIdx], lr)
+		}
+	}
+
 	cursor := ""
 	for pageNum := 0; pageNum < 4; pageNum++ {
 		page, err := a.UnifiedQuery(ctx, archive, app.UnifiedParams{
@@ -435,252 +691,17 @@ func collectWeekData(
 			break
 		}
 		for _, rec := range page.Items {
-			if rec.Deleted || rec.StreamID == "hypotheses" || rec.EventTime == nil {
-				continue
-			}
-			fromUTC := parseTimestamp(*rec.EventTime)
-			if fromUTC.IsZero() {
-				continue
-			}
-			fieldsObj := nestedFields(rec.Payload)
-			var endUTC time.Time
-			if rec.EndTime != nil {
-				endUTC = parseTimestamp(*rec.EndTime)
-			} else if rawEnd := firstNonBlank(stringField(rec.Payload, "end_time"), stringField(fieldsObj, "end_time")); rawEnd != "" {
-				endUTC = parseTimestamp(rawEnd)
-				if rawStart := firstNonBlank(stringField(rec.Payload, "start_time"), stringField(fieldsObj, "start_time")); rawStart != "" {
-					if st := parseTimestamp(rawStart); !st.IsZero() {
-						fromUTC = st
-					}
-				}
-			}
-			if fromUTC.After(latest) {
-				latest = fromUTC
-			}
-			from := fromUTC.In(loc)
-			var end time.Time
-			if !endUTC.IsZero() && endUTC.After(fromUTC) {
-				end = endUTC.In(loc)
-				if endUTC.After(latest) {
-					latest = endUTC
-				}
-			} else if rec.StreamID == "time_entries" && now.After(fromUTC) && fromUTC.Before(edges[7]) {
-				end = now.In(loc)
-				if end.After(edges[7]) {
-					end = edges[7]
-				}
-			}
-
-			label := streamLabels[rec.StreamID]
-			if label == "" {
-				label = firstNonBlank(stringField(rec.Payload, "source"), rec.StreamID)
-			}
-			bucket := buckets[rec.StreamID]
-			if bucket == nil {
-				bucket = &liveStreamBucket{id: rec.StreamID, name: label, allTimed: true}
-				buckets[rec.StreamID] = bucket
-			}
-
-			title := extractRecordTitle(rec.Payload, label)
-			text := extractRecordText(rec.Payload)
-			val, hasVal := extractRecordValue(rec.Payload)
-			unit := extractRecordUnit(rec.Payload)
-			var valPtr *float64
-			if hasVal {
-				v := val
-				valPtr = &v
-			}
-
-			// Also project collector-declared per-record payload.metrics (array or map form) into
-			// "<stream>:<metricKey>" buckets so hypotheses can directly select and live-track any metric.
-			addVirtualMetric := func(dayIdx int, mKey, mLabel, mUnit string, mVal float64) {
-				if !nonBlank(mKey) {
-					return
-				}
-				if !nonBlank(mLabel) {
-					if mDef, ok := measures[rec.StreamID+":"+mKey]; ok && nonBlank(mDef.Name) {
-						mLabel = mDef.Name
-					} else {
-						mLabel = mKey
-					}
-				}
-				if !nonBlank(mUnit) {
-					if mDef, ok := measures[rec.StreamID+":"+mKey]; ok {
-						mUnit = mDef.Unit
-					}
-				}
-				vKey := rec.StreamID + ":" + mKey
-				mBucket := buckets[vKey]
-				if mBucket == nil {
-					mBucket = &liveStreamBucket{id: vKey, name: mLabel}
-					buckets[vKey] = mBucket
-				}
-				v := mVal
-				mBucket.records = append(mBucket.records, ObservationRecord{
-					Day:   dayIdx + 1,
-					Time:  from.Format("15:04"),
-					Title: mLabel,
-					Value: &v,
-					Unit:  mUnit,
-				})
-				lr := LiveRecord{
-					RecordID:   rec.ID + ":" + mKey,
-					StreamID:   rec.StreamID,
-					SourceKey:  vKey,
-					Day:        dayIdx + 1,
-					Start:      from,
-					Value:      &v,
-					Unit:       mUnit,
-					Title:      title,
-					Text:       text,
-					Payload:    rec.Payload,
-					Provenance: rec.Provenance,
-				}
-				dataset.WeekRecords = append(dataset.WeekRecords, lr)
-				dataset.DayRecords[dayIdx] = append(dataset.DayRecords[dayIdx], lr)
-			}
-			rawMetricsVal := rec.Payload["metrics"]
-			if rawMetricsVal == nil {
-				if fields, ok := rec.Payload["fields"].(map[string]any); ok {
-					rawMetricsVal = fields["metrics"]
-				}
-			}
-			if rawMetrics, ok := rawMetricsVal.([]any); ok && len(rawMetrics) > 0 {
-				if dayIdx := localDayIndex(edges, from); dayIdx >= 0 {
-					for _, rawM := range rawMetrics {
-						mo, ok := rawM.(map[string]any)
-						if !ok {
-							continue
-						}
-						mKey, _ := mo["key"].(string)
-						mVal, hasMVal := numericValue(mo["value"])
-						if !hasMVal {
-							continue
-						}
-						mLabel, _ := mo["label"].(string)
-						mUnit, _ := mo["unit"].(string)
-						addVirtualMetric(dayIdx, mKey, mLabel, mUnit, mVal)
-					}
-				}
-			} else if mapMetrics, ok := rawMetricsVal.(map[string]any); ok && len(mapMetrics) > 0 {
-				if dayIdx := localDayIndex(edges, from); dayIdx >= 0 {
-					for mKey, rawVal := range mapMetrics {
-						if mVal, hasMVal := numericValue(rawVal); hasMVal {
-							addVirtualMetric(dayIdx, mKey, "", "", mVal)
-						}
-					}
-				}
-			}
-
-			if !end.IsZero() && end.After(from) {
-				weekStart := from
-				if edges[0].After(weekStart) {
-					weekStart = edges[0]
-				}
-				weekEnd := end
-				if edges[7].Before(weekEnd) {
-					weekEnd = edges[7]
-				}
-				if weekEnd.After(weekStart) {
-					wDay := localDayIndex(edges, weekStart)
-					if wDay < 0 {
-						wDay = 0
-					}
-					dataset.WeekRecords = append(dataset.WeekRecords, LiveRecord{
-						RecordID:   rec.ID,
-						StreamID:   rec.StreamID,
-						SourceKey:  rec.StreamID,
-						Day:        wDay + 1,
-						Start:      weekStart,
-						End:        weekEnd,
-						HasEnd:     true,
-						Duration:   weekEnd.Sub(weekStart).Seconds(),
-						Value:      valPtr,
-						Unit:       unit,
-						Title:      title,
-						Text:       text,
-						Payload:    rec.Payload,
-						Provenance: rec.Provenance,
-					})
-				}
-				for i := 0; i < 7; i++ {
-					segStart := from
-					if edges[i].After(segStart) {
-						segStart = edges[i]
-					}
-					segEnd := end
-					if edges[i+1].Before(segEnd) {
-						segEnd = edges[i+1]
-					}
-					if !segEnd.After(segStart) {
-						continue
-					}
-					dur := int(math.Round(segEnd.Sub(segStart).Seconds()))
-					if dur <= 0 {
-						continue
-					}
-					bucket.intervals[i] = append(bucket.intervals[i], timeInterval{start: segStart, end: segEnd})
-					bucket.records = append(bucket.records, ObservationRecord{
-						Day:             i + 1,
-						Time:            segStart.Format("15:04"),
-						DurationSeconds: &dur,
-						Title:           title,
-						Text:            text,
-						Value:           valPtr,
-						Unit:            unit,
-					})
-					dataset.DayRecords[i] = append(dataset.DayRecords[i], LiveRecord{
-						RecordID:   rec.ID,
-						StreamID:   rec.StreamID,
-						SourceKey:  rec.StreamID,
-						Day:        i + 1,
-						Start:      segStart,
-						End:        segEnd,
-						HasEnd:     true,
-						Duration:   segEnd.Sub(segStart).Seconds(),
-						Value:      valPtr,
-						Unit:       unit,
-						Title:      title,
-						Text:       text,
-						Payload:    rec.Payload,
-						Provenance: rec.Provenance,
-					})
-				}
-			} else {
-				dayIdx := localDayIndex(edges, from)
-				if dayIdx < 0 {
-					continue
-				}
-				bucket.allTimed = false
-				bucket.records = append(bucket.records, ObservationRecord{
-					Day:   dayIdx + 1,
-					Time:  from.Format("15:04"),
-					Title: title,
-					Text:  text,
-					Value: valPtr,
-					Unit:  unit,
-				})
-				lr := LiveRecord{
-					RecordID:   rec.ID,
-					StreamID:   rec.StreamID,
-					SourceKey:  rec.StreamID,
-					Day:        dayIdx + 1,
-					Start:      from,
-					Value:      valPtr,
-					Unit:       unit,
-					Title:      title,
-					Text:       text,
-					Payload:    rec.Payload,
-					Provenance: rec.Provenance,
-				}
-				dataset.WeekRecords = append(dataset.WeekRecords, lr)
-				dataset.DayRecords[dayIdx] = append(dataset.DayRecords[dayIdx], lr)
-			}
+			ingestRecord(rec)
 		}
 		if page.NextCursor == nil || *page.NextCursor == "" {
 			break
 		}
 		cursor = *page.NextCursor
+	}
+	if carryover, err := a.CarryoverTimeEntries(ctx, edges[0]); err == nil {
+		for _, item := range carryover {
+			ingestRecord(app.ItemRecord(item))
+		}
 	}
 
 	// Keep chronological order for first()/last() determinism.

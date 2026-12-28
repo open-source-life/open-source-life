@@ -109,9 +109,17 @@ func (s *Server) toolUpdateItem(ctx context.Context, principal Principal, rawArg
 	if err := decodeArgs(rawArgs, &in); err != nil {
 		return errorResult(err)
 	}
-	itemID := stripItemPrefix(in.ItemID)
-	if itemID == "" || in.BaseRevision == "" {
-		return errorResult(&model.Error{Code: "invalid_request", Message: "item_id and base_revision are required"})
+	itemID := stripItemPrefix(strings.TrimSpace(in.ItemID))
+	if itemID == "" {
+		return errorResult(&model.Error{Code: "invalid_request", Message: "item_id is required"})
+	}
+	baseRev := strings.TrimSpace(in.BaseRevision)
+	if baseRev == "" {
+		current, err := s.app.Item(ctx, itemID, "")
+		if err != nil {
+			return errorResult(err)
+		}
+		baseRev = current.Revision
 	}
 	if err := app.CheckJSONNumbers(in.Fields); err != nil {
 		return errorResult(err)
@@ -146,7 +154,7 @@ func (s *Server) toolUpdateItem(ctx context.Context, principal Principal, rawArg
 		DeviceID:      principal.DeviceID(),
 		Kind:          kind,
 		ItemID:        itemID,
-		BaseRevision:  in.BaseRevision,
+		BaseRevision:  baseRev,
 		SchemaVersion: 1,
 		EditedAt:      editedAt,
 		Dependencies:  []string{},
@@ -172,9 +180,17 @@ func (s *Server) toolDeleteItem(ctx context.Context, principal Principal, rawArg
 	if err := decodeArgs(rawArgs, &in); err != nil {
 		return errorResult(err)
 	}
-	itemID := stripItemPrefix(in.ItemID)
-	if itemID == "" || in.BaseRevision == "" {
-		return errorResult(&model.Error{Code: "invalid_request", Message: "item_id and base_revision are required"})
+	itemID := stripItemPrefix(strings.TrimSpace(in.ItemID))
+	if itemID == "" {
+		return errorResult(&model.Error{Code: "invalid_request", Message: "item_id is required"})
+	}
+	baseRev := strings.TrimSpace(in.BaseRevision)
+	if baseRev == "" {
+		current, err := s.app.Item(ctx, itemID, "")
+		if err != nil {
+			return errorResult(err)
+		}
+		baseRev = current.Revision
 	}
 	opID := in.OperationID
 	if opID == "" {
@@ -185,7 +201,7 @@ func (s *Server) toolDeleteItem(ctx context.Context, principal Principal, rawArg
 		DeviceID:      principal.DeviceID(),
 		Kind:          "item.delete",
 		ItemID:        itemID,
-		BaseRevision:  in.BaseRevision,
+		BaseRevision:  baseRev,
 		SchemaVersion: 1,
 		EditedAt:      app.Now(),
 		Dependencies:  []string{},
@@ -255,4 +271,68 @@ func (s *Server) toolApplyOperation(ctx context.Context, principal Principal, ra
 		return errorResult(err)
 	}
 	return jsonResult(res)
+}
+
+func (s *Server) toolGetPreferences(ctx context.Context, principal Principal, rawArgs json.RawMessage) CallToolResult {
+	if !principal.IsOwner() {
+		return errorResult(&model.Error{Code: "owner_required", Message: "Owner authorization required to read preferences"})
+	}
+	var in struct {
+		Key string `json:"key"`
+	}
+	if err := decodeArgs(rawArgs, &in); err != nil {
+		return errorResult(err)
+	}
+	prefs := s.app.OwnerPreferences(ctx)
+	key := strings.TrimSpace(in.Key)
+	if key != "" {
+		val, ok := prefs[key]
+		if !ok {
+			return errorResult(&model.Error{Code: "not_found", Message: "Preference key not found: " + key})
+		}
+		return jsonResult(model.Object{"key": key, "preference": val})
+	}
+	return jsonResult(prefs)
+}
+
+func (s *Server) toolUpdatePreference(ctx context.Context, principal Principal, rawArgs json.RawMessage) CallToolResult {
+	if !principal.IsOwner() {
+		return errorResult(&model.Error{Code: "owner_required", Message: "Owner authorization required to update preferences"})
+	}
+	var in struct {
+		Key   string       `json:"key"`
+		Value model.Object `json:"value"`
+	}
+	if err := decodeArgs(rawArgs, &in); err != nil {
+		return errorResult(err)
+	}
+	key := strings.TrimSpace(in.Key)
+	if key == "" || len(key) > 120 {
+		return errorResult(&model.Error{Code: "invalid_request", Message: "key is required (max 120 chars)"})
+	}
+	if in.Value == nil {
+		return errorResult(&model.Error{Code: "invalid_request", Message: "value object is required"})
+	}
+	if err := app.CheckJSONNumbers(in.Value); err != nil {
+		return errorResult(err)
+	}
+	res, err := s.app.Apply(ctx, model.Operation{
+		ID:            app.ID(),
+		DeviceID:      principal.DeviceID(),
+		Kind:          "preferences.update",
+		ItemID:        key,
+		SchemaVersion: 1,
+		EditedAt:      app.Now(),
+		Dependencies:  []string{},
+		Payload:       in.Value,
+	})
+	if err != nil {
+		return errorResult(err)
+	}
+	return jsonResult(model.Object{
+		"status":   res.Status,
+		"key":      key,
+		"revision": res.Revision,
+		"value":    in.Value,
+	})
 }

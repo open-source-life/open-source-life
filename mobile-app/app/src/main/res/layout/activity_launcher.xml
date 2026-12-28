@@ -451,8 +451,12 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checkable="true"
+                            android:minWidth="0dp"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:text="@string/launcher_record_audio"
                             app:icon="@drawable/ic_launcher_mic"
+                            app:iconPadding="6dp"
                             app:iconSize="18dp"
                             app:strokeWidth="0dp" />
 
@@ -462,8 +466,27 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checkable="true"
+                            android:minWidth="0dp"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:text="@string/launcher_record_video"
                             app:icon="@drawable/ic_launcher_videocam"
+                            app:iconPadding="6dp"
+                            app:iconSize="18dp"
+                            app:strokeWidth="0dp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_mode_note"
+                            style="@style/Widget.Material3Expressive.Button.TonalButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checkable="true"
+                            android:minWidth="0dp"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:text="@string/launcher_record_note"
+                            app:icon="@drawable/ic_launcher_note"
+                            app:iconPadding="6dp"
                             app:iconSize="18dp"
                             app:strokeWidth="0dp" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
@@ -479,17 +502,15 @@
                         app:icon="@drawable/ic_launcher_flip_camera"
                         app:iconSize="20dp" />
 
-                    <View
-                        android:layout_width="0dp"
-                        android:layout_height="1dp"
-                        android:layout_weight="1" />
-
                     <TextView
                         android:id="@+id/record_status"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
                         android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
                         android:ellipsize="end"
+                        android:gravity="end|center_vertical"
                         android:maxLines="1"
                         android:textAppearance="@style/TextAppearance.Material3.LabelMedium.Emphasized"
                         android:textColor="?attr/colorOnSurfaceVariant"
@@ -535,6 +556,61 @@
                             android:text="@string/launcher_record_hold"
                             android:textAppearance="@style/TextAppearance.Material3.TitleMedium.Emphasized"
                             android:textColor="?attr/colorOnSurface" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/note_composer"
+                    style="@style/Widget.Material3.CardView.Filled"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:minHeight="76dp"
+                    android:visibility="gone"
+                    app:cardBackgroundColor="?attr/colorSurfaceContainerHigh"
+                    app:cardCornerRadius="22dp"
+                    app:cardElevation="0dp"
+                    app:strokeWidth="0dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="76dp"
+                        android:orientation="horizontal"
+                        android:paddingStart="16dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="10dp">
+
+                        <EditText
+                            android:id="@+id/note_input"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@null"
+                            android:gravity="center_vertical|start"
+                            android:hint="@string/launcher_note_hint"
+                            android:importantForAutofill="no"
+                            android:inputType="textCapSentences|textMultiLine"
+                            android:maxLines="4"
+                            android:minHeight="48dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="4dp"
+                            android:textAppearance="?attr/textAppearanceBodyLarge"
+                            android:textColor="?attr/colorOnSurface"
+                            android:textColorHint="?attr/colorOnSurfaceVariant" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_note_save"
+                            style="@style/Widget.Material3Expressive.Button.IconButton.Filled"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:contentDescription="@string/launcher_note_save"
+                            android:enabled="false"
+                            app:icon="@drawable/ic_launcher_arrow_up"
+                            app:iconSize="20dp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
             </LinearLayout>

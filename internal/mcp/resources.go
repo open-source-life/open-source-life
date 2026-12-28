@@ -64,6 +64,12 @@ func (s *Server) listResources(principal Principal) []Resource {
 			MimeType:    "application/json",
 		},
 		{
+			URI:         "osl://timer",
+			Name:        "Active Timer & Saved Time Projects",
+			Description: "Current running timer, recent time entries, today's tracked seconds, and saved time-tracking projects.",
+			MimeType:    "application/json",
+		},
+		{
 			URI:         "osl://journal/data",
 			Name:        "Weekly Journal Dataset",
 			Description: "Machine-readable weekly hypotheses, daily measurements, and measure definitions (data.json).",
@@ -138,7 +144,7 @@ func (s *Server) listResourceTemplates() []ResourceTemplate {
 		{
 			URITemplate: "osl://streams/{stream_id}/items",
 			Name:        "Stream Collection Items",
-			Description: "List items in an authored stream (e.g. hypotheses, time_entries, observations).",
+			Description: "List items in an authored stream (e.g. hypotheses, time_entries).",
 			MimeType:    "application/json",
 		},
 		{
@@ -290,6 +296,13 @@ func (s *Server) readResource(ctx context.Context, principal Principal, rawURI s
 			return ReadResourceResult{}, &rpcError{Code: ErrCodeInvalidParams, Message: "Schema unavailable: " + path}
 		}
 		return ReadResourceResult{Contents: []ResourceContent{{URI: rawURI, MimeType: "application/schema+json", Text: string(raw)}}}, nil
+
+	case "timer":
+		res := s.toolGetTimer(ctx)
+		if res.IsError || len(res.Content) == 0 {
+			return ReadResourceResult{}, &rpcError{Code: ErrCodeInternal, Message: "Failed reading timer state"}
+		}
+		return ReadResourceResult{Contents: []ResourceContent{{URI: rawURI, MimeType: "application/json", Text: res.Content[0].Text}}}, nil
 
 	case "journal":
 		data, records, j, e := s.loadJournal(ctx, principal)

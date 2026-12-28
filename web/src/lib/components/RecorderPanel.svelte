@@ -6,21 +6,33 @@
 	const recorder = appStore.recorder;
 	let preview = $state<HTMLVideoElement>();
 	let downloadUrl = $state('');
+	let previewRatio = $state<number | null>(null);
+	let savedRatio = $state<number | null>(null);
 	let elapsed = $derived(
 		`${Math.floor(recorder.elapsedMs / 60000)}:${String(Math.floor(recorder.elapsedMs / 1000) % 60).padStart(2, '0')}`
 	);
 	let savePct = $derived(Math.max(4, Math.min(100, Math.round(recorder.progress * 100))));
 
+	function readVideoRatio(el: HTMLVideoElement | null | undefined): number | null {
+		if (!el || el.videoWidth <= 0 || el.videoHeight <= 0) return null;
+		return el.videoWidth / el.videoHeight;
+	}
+
 	$effect(() => {
+		const stream = recorder.stream;
+		const settings = stream?.getVideoTracks?.()[0]?.getSettings?.();
+		previewRatio =
+			settings?.width && settings?.height ? settings.width / settings.height : null;
 		if (preview) {
-			preview.srcObject = recorder.stream;
-			if (recorder.stream) void preview.play().catch(() => {});
+			preview.srcObject = stream;
+			if (stream) void preview.play().catch(() => {});
 		}
 	});
 
 	$effect(() => {
 		const url = recorder.pending ? URL.createObjectURL(recorder.pending.file) : '';
 		downloadUrl = url;
+		savedRatio = null;
 		return () => {
 			if (url) URL.revokeObjectURL(url);
 		};
@@ -34,10 +46,38 @@
 		aria-label="Recording"
 	>
 		{#if recorder.stream && recorder.mode === 'video'}
-			<video bind:this={preview} autoplay muted playsinline aria-label="Camera preview"></video>
+			<video
+				bind:this={preview}
+				class:is-portrait={previewRatio !== null && previewRatio < 1}
+				style:aspect-ratio={previewRatio ? String(previewRatio) : undefined}
+				onloadedmetadata={(e) => {
+					const ratio = readVideoRatio(e.currentTarget);
+					if (ratio) previewRatio = ratio;
+				}}
+				onresize={(e) => {
+					const ratio = readVideoRatio(e.currentTarget);
+					if (ratio) previewRatio = ratio;
+				}}
+				autoplay
+				muted
+				playsinline
+				aria-label="Camera preview"
+			></video>
 		{:else if recorder.pending && recorder.state === 'error'}
 			{#if recorder.pending.mode === 'video'}
-				<video class="saved-preview" src={downloadUrl} controls playsinline preload="metadata">
+				<video
+					class="saved-preview"
+					class:is-portrait={savedRatio !== null && savedRatio < 1}
+					style:aspect-ratio={savedRatio ? String(savedRatio) : undefined}
+					onloadedmetadata={(e) => {
+						const ratio = readVideoRatio(e.currentTarget);
+						if (ratio) savedRatio = ratio;
+					}}
+					src={downloadUrl}
+					controls
+					playsinline
+					preload="metadata"
+				>
 					<track kind="captions" />
 				</video>
 			{:else}
@@ -117,6 +157,7 @@
 		outline-offset: -1px;
 	}
 	video {
+		display: block;
 		width: 100%;
 		max-height: min(240px, 36dvh);
 		aspect-ratio: 16 / 9;
@@ -124,7 +165,12 @@
 		border-radius: var(--radius-md);
 		background: var(--bg-inset);
 		transform: scaleX(-1);
-		margin-bottom: 12px;
+		margin: 0 auto 12px;
+	}
+	video.is-portrait {
+		width: auto;
+		max-width: 100%;
+		max-height: min(360px, 48dvh);
 	}
 	video.saved-preview {
 		transform: none;

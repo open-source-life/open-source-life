@@ -235,11 +235,12 @@ describe('HTTP client, scientific formatting, and historical errors', () => {
 					{ status: 413, headers: { 'Content-Type': 'application/json' } }
 				);
 			}
+			const parsedPath = new URL(url, 'http://localhost').searchParams.get('path') || 'media/clip.bin';
 			return new Response(
 				JSON.stringify({
 					file: {
-						path: 'media/clip.bin',
-						name: 'clip.bin',
+						path: parsedPath,
+						name: parsedPath.split('/').at(-1) || parsedPath,
 						is_dir: false,
 						size: 10,
 						mime: 'application/octet-stream',
@@ -277,6 +278,12 @@ describe('HTTP client, scientific formatting, and historical errors', () => {
 				status: 413,
 				code: 'payload_too_large'
 			});
+
+			const uniqueRes = await client.putWikiFile('Untitled.md', 'New note', 'text/markdown; charset=utf-8', {
+				unique: true
+			});
+			expect(uniqueRes.file.path).toBe('Untitled.md');
+			expect(calls.at(-1)?.url).toBe('/api/v1/wiki/file?path=Untitled.md&unique=1');
 		} finally {
 			vi.unstubAllGlobals();
 		}

@@ -148,4 +148,31 @@ describe('currency symbols and type-aware presentation', () => {
 		};
 		expect(extractRecordUnit(spendingRec, undefined)).toBe('₽');
 	});
+
+	it('renders live elapsed duration for running time_entries and updates with nowMs', () => {
+		const running = {
+			...FIXTURE_RECORDS[0],
+			id: 'item:time_entries:live-1',
+			stream_id: 'time_entries',
+			event_time: '2026-12-27T10:00:00Z',
+			end_time: null,
+			payload: {
+				title: 'Deep work',
+				project: 'Study',
+				status: 'running',
+				fields: {
+					title: 'Deep work',
+					project: 'Study',
+					start_time: '2026-12-27T10:00:00Z',
+					end_time: null
+				}
+			}
+		};
+		const p1 = recordPresentation(running, undefined, Date.parse('2026-12-27T10:05:10Z'));
+		expect(p1.primary).toBe('Deep work');
+		expect(p1.secondary).toBe('Study · Running · 0:05:10');
+
+		const p2 = recordPresentation(running, undefined, Date.parse('2026-12-27T10:05:15Z'));
+		expect(p2.secondary).toBe('Study · Running · 0:05:15');
+	});
 });

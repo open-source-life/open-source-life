@@ -164,27 +164,26 @@ func (s *Server) toolQueryStreams(ctx context.Context, principal Principal, rawA
 		        coalesce(json_extract(json, '$.fields.discussion'), '') AS discussion,
 		        coalesce(json_extract(json, '$.fields.inference'), '') AS inference,
 		        coalesce(json_extract(json, '$.fields.metrics'), '[]') AS metrics_json,
+		        coalesce(json_extract(json, '$.fields.observations'), '{}') AS observations_json,
+		        coalesce(json_extract(json, '$.body'), '') AS body,
 		        coalesce(json_extract(json, '$.fields'), '{}') AS fields_json
 		 FROM main.items WHERE deleted = 0 AND stream_id = 'hypotheses'`,
 		`CREATE TEMP VIEW v_time_entries AS
-		 SELECT id, updated_at,
+		 SELECT id, revision, updated_at,
 		        coalesce(json_extract(json, '$.fields.title'), '') AS title,
+		        coalesce(json_extract(json, '$.fields.project'), '') AS project,
+		        coalesce(json_extract(json, '$.fields.project_color'), '') AS project_color,
 		        coalesce(json_extract(json, '$.fields.start_time'), '') AS start_time,
 		        coalesce(json_extract(json, '$.fields.end_time'), '') AS end_time,
-		        CAST(coalesce(json_extract(json, '$.fields.duration_seconds'), 0) AS REAL) AS duration_seconds,
-		        coalesce(json_extract(json, '$.fields.category'), '') AS category,
-		        coalesce(json_extract(json, '$.fields.tags'), '[]') AS tags_json,
+		        CASE WHEN coalesce(json_extract(json, '$.fields.end_time'), '') = '' THEN 1 ELSE 0 END AS is_running,
+		        CASE
+		          WHEN coalesce(json_extract(json, '$.fields.start_time'), '') != ''
+		          THEN MAX(0.0, ROUND((julianday(CASE WHEN coalesce(json_extract(json, '$.fields.end_time'), '') != '' THEN json_extract(json, '$.fields.end_time') ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END) - julianday(json_extract(json, '$.fields.start_time'))) * 86400.0, 3))
+		          ELSE 0.0
+		        END AS duration_seconds,
+		        coalesce(json_extract(json, '$.body'), '') AS body,
 		        coalesce(json_extract(json, '$.fields'), '{}') AS fields_json
 		 FROM main.items WHERE deleted = 0 AND stream_id = 'time_entries'`,
-		`CREATE TEMP VIEW v_observations AS
-		 SELECT id, updated_at,
-		        coalesce(json_extract(json, '$.fields.title'), '') AS title,
-		        coalesce(json_extract(json, '$.fields.event_time'), json_extract(json, '$.fields.date'), updated_at) AS event_time,
-		        coalesce(json_extract(json, '$.fields.measure'), json_extract(json, '$.fields.key'), '') AS measure,
-		        json_extract(json, '$.fields.value') AS value,
-		        coalesce(json_extract(json, '$.fields.unit'), '') AS unit,
-		        coalesce(json_extract(json, '$.fields'), '{}') AS fields_json
-		 FROM main.items WHERE deleted = 0 AND stream_id = 'observations'`,
 		`CREATE TEMP VIEW v_definitions AS
 		 SELECT d.stream_id, d.revision, d.json
 		 FROM main.definitions d
@@ -278,9 +277,8 @@ Use ` + "`query_streams`" + ` to run parameterized read-only SQLite ` + "`SELECT
 ## Available Views
 
 - **` + "`v_items`" + `** (` + "`id, stream_id, revision, updated_at, title, status, body, fields_json`" + `) — All active non-deleted authored items.
-- **` + "`v_hypotheses`" + `** (` + "`id, revision, updated_at, week_id, start_date, end_date, title, status, action, metric, hypothesis, background, method, measurement, review_plan, limitations, discussion, inference, metrics_json, fields_json`" + `) — Active weekly HADI experiments.
-- **` + "`v_time_entries`" + `** (` + "`id, updated_at, title, start_time, end_time, duration_seconds, category, tags_json, fields_json`" + `) — Active time-tracking entries.
-- **` + "`v_observations`" + `** (` + "`id, updated_at, title, event_time, measure, value, unit, fields_json`" + `) — Active daily measurements and observations.
+- **` + "`v_hypotheses`" + `** (` + "`id, revision, updated_at, week_id, start_date, end_date, title, status, action, metric, hypothesis, background, method, measurement, review_plan, limitations, discussion, inference, metrics_json, observations_json, body, fields_json`" + `) — Active weekly HADI experiments.
+- **` + "`v_time_entries`" + `** (` + "`id, revision, updated_at, title, project, project_color, start_time, end_time, is_running, duration_seconds, body, fields_json`" + `) — Active time-tracking entries (` + "`duration_seconds`" + ` includes live elapsed seconds up to ` + "`now`" + ` when ` + "`is_running = 1`" + `).
 - **` + "`v_definitions`" + `** (` + "`stream_id, revision, json`" + `) — Latest active stream definitions.
 - **` + "`v_wiki_files`" + `** (` + "`path, size, mime, mtime`" + `) — Active Wiki files (requires ` + "`wiki:read`" + `).
 
@@ -294,13 +292,13 @@ Use ` + "`query_streams`" + ` to run parameterized read-only SQLite ` + "`SELECT
 ## Example Queries
 
 ` + "```sql" + `
--- Total tracked hours by category in December 2026
-SELECT category,
+-- Total tracked hours by project in December 2026 (including any running timer)
+SELECT COALESCE(NULLIF(project, ''), 'No project') AS project,
        COUNT(*) AS entries,
        ROUND(SUM(duration_seconds) / 3600.0, 2) AS hours
 FROM v_time_entries
 WHERE start_time >= ? AND start_time < ?
-GROUP BY category
+GROUP BY project
 ORDER BY hours DESC
 ` + "```" + `
 `

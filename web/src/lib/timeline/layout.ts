@@ -512,7 +512,8 @@ export function projectStreamCards(
 	windowStartMs: number,
 	zoom: number,
 	colWidth: number,
-	expandedAllDayGroups?: ReadonlySet<string>
+	expandedAllDayGroups?: ReadonlySet<string>,
+	nowMs = Date.now()
 ): StreamCard[] {
 	const renderer = resolveRenderer(stream);
 	const innerWidth = Math.max(32, colWidth - 8);
@@ -534,8 +535,8 @@ export function projectStreamCards(
 		const isAllDay = record.payload.allDay === true;
 		const effectiveEndMs = !Number.isNaN(rawEndMs) && rawEndMs > startMs
 			? rawEndMs
-			: isRunningTimer && Date.now() > startMs
-				? Date.now()
+			: isRunningTimer && nowMs > startMs
+				? nowMs
 				: startMs;
 		const endMs = effectiveEndMs;
 		const isInterval = !isAllDay && endMs > startMs;
@@ -543,7 +544,7 @@ export function projectStreamCards(
 		const rawH = isInterval ? ((endMs - startMs) / MINUTE_MS) * zoom : 0;
 
 
-		const presentation = recordPresentation(record, stream);
+		const presentation = recordPresentation(record, stream, nowMs);
 		const mediaList = previewableMedia(record);
 		const firstMedia = mediaList[0];
 		const mediaKind = firstMedia ? mediaKindFor(firstMedia) : null;
@@ -747,9 +748,10 @@ export function layoutStreamCards(
 	zoom: number,
 	colWidth: number,
 	streamsById?: Map<string, StreamDefinition>,
-	expandedAllDayGroups?: ReadonlySet<string>
+	expandedAllDayGroups?: ReadonlySet<string>,
+	nowMs = Date.now()
 ): PositionedCard[] {
-	const items = projectStreamCards(records, stream, windowStartMs, zoom, colWidth, expandedAllDayGroups);
+	const items = projectStreamCards(records, stream, windowStartMs, zoom, colWidth, expandedAllDayGroups, nowMs);
 	const placed: PositionedCard[] = [];
 	packLanes(items, (item, leftPct, widthPct) => {
 		const width = (colWidth * widthPct) / 100;

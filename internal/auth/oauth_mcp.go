@@ -55,7 +55,7 @@ func (m *Manager) oauthProtectedResource(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"resource":                 resource,
 		"authorization_servers":    []string{origin},
-		"scopes_supported":         []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write"},
+		"scopes_supported":         []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write", "streams:delete"},
 		"bearer_methods_supported": []string{"header"},
 		"resource_name":            "Open Source Life MCP",
 	})
@@ -71,7 +71,7 @@ func (m *Manager) oauthAuthorizationServer(w http.ResponseWriter, r *http.Reques
 		"token_endpoint":                             origin + "/oauth/token",
 		"registration_endpoint":                      origin + "/oauth/register",
 		"protected_resources":                        []string{origin, origin + "/mcp"},
-		"scopes_supported":                           []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write"},
+		"scopes_supported":                           []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write", "streams:delete"},
 		"response_types_supported":                   []string{"code"},
 		"response_modes_supported":                   []string{"query"},
 		"grant_types_supported":                      []string{"authorization_code", "refresh_token"},
@@ -179,10 +179,10 @@ func (m *Manager) lookupOAuthClient(clientID, redirectURI string) (oauthClient, 
 	return c, true
 }
 
-func resolveRequestedScopes(rawScope string) (actions []string, streamsWrite bool, normalized string) {
+func resolveRequestedScopes(rawScope string) (actions []string, streamsWrite, streamsDelete bool, normalized string) {
 	parts := strings.Fields(rawScope)
 	if len(parts) == 0 || slices.Contains(parts, "default") {
-		return []string{"wiki:read", "wiki:write"}, false, "default"
+		return []string{"wiki:read", "wiki:write"}, false, false, "default"
 	}
 	allowed := []string{"wiki:read", "wiki:write", "wiki:delete", "archive:read"}
 	seen := map[string]bool{}
@@ -199,6 +199,13 @@ func resolveRequestedScopes(rawScope string) (actions []string, streamsWrite boo
 			normParts = append(normParts, p)
 			continue
 		}
+		if (p == "streams:delete" || p == "item.delete") && !seen["streams:delete"] {
+			seen["streams:delete"] = true
+			streamsWrite = true
+			streamsDelete = true
+			normParts = append(normParts, "streams:delete")
+			continue
+		}
 		if slices.Contains(allowed, p) && !seen[p] {
 			seen[p] = true
 			actions = append(actions, p)
@@ -206,9 +213,9 @@ func resolveRequestedScopes(rawScope string) (actions []string, streamsWrite boo
 		}
 	}
 	if len(actions) == 0 && !streamsWrite {
-		return []string{"wiki:read", "wiki:write"}, false, "wiki:read wiki:write"
+		return []string{"wiki:read", "wiki:write"}, false, false, "wiki:read wiki:write"
 	}
-	return actions, streamsWrite, strings.Join(normParts, " ")
+	return actions, streamsWrite, streamsDelete, strings.Join(normParts, " ")
 }
 
 func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
@@ -245,7 +252,7 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actions, streamsWrite, normScope := resolveRequestedScopes(scope)
+	actions, streamsWrite, streamsDelete, normScope := resolveRequestedScopes(scope)
 	canWrite := slices.Contains(actions, "wiki:write")
 	canDelete := slices.Contains(actions, "wiki:delete")
 	canArchive := slices.Contains(actions, "archive:read")
@@ -256,7 +263,7 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		return ""
 	}
 	ru, _ := url.Parse(redirectURI)
-	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect %s — Open Source Life</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:56px auto;padding:0 20px;line-height:1.5;color:#111}form{border:1px solid #ddd;border-radius:12px;padding:20px}label.opt{display:flex;gap:10px;align-items:flex-start;margin:10px 0}.actions{display:flex;gap:10px;margin-top:18px}button{padding:10px 18px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer;font-size:14px;font-weight:500}button.primary{background:#111;color:#fff;border-color:#111}</style></head><body><h1>Connect to Open Source Life</h1><p><strong>%s</strong> wants to connect to your Open Source Life MCP knowledge base (redirecting to <code>%s</code>).</p><form method="POST" action="/oauth/authorize"><input type="hidden" name="csrf_token" value="%s"><input type="hidden" name="client_id" value="%s"><input type="hidden" name="redirect_uri" value="%s"><input type="hidden" name="code_challenge" value="%s"><input type="hidden" name="state" value="%s"><input type="hidden" name="scope" value="%s"><label class="opt"><input type="checkbox" name="perm" value="wiki:read" checked disabled><span><strong>Read Wiki &amp; authored streams</strong> — Search &amp; read your Wiki folder, Memories, Skills, Documents, and authored life streams.</span></label><label class="opt"><input type="checkbox" name="perm" value="wiki:write"%s><span><strong>Write Wiki knowledge base</strong> — Save Agent Operating Guide, Memories, Documents, and Skills in the Wiki folder (never in metrics DB).</span></label><label class="opt"><input type="checkbox" name="perm" value="wiki:delete"%s><span><strong>Delete Wiki files</strong> — Remove Wiki pages when you explicitly confirm deletion.</span></label><label class="opt"><input type="checkbox" name="perm" value="archive:read"%s><span><strong>Read external collector archives</strong> — Search &amp; read imported external records (emails, chats, web clips; untrusted input).</span></label><label class="opt"><input type="checkbox" name="stream" value="hypotheses"%s><span><strong>Edit Hypotheses</strong> — Create and update weekly HADI experiments.</span></label><label class="opt"><input type="checkbox" name="stream" value="time_entries"%s><span><strong>Edit Time Entries</strong> — Log and update time-tracking records.</span></label><label class="opt"><input type="checkbox" name="stream" value="observations"%s><span><strong>Edit Observations</strong> — Record structured daily metrics &amp; observations.</span></label><div class="actions"><button class="primary" type="submit" name="decision" value="approve">Approve</button><button type="submit" name="decision" value="deny">Deny</button></div></form><p><small>You can revoke this connection anytime in Settings &rarr; Agents.</small></p></body></html>`,
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect %s — Open Source Life</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:56px auto;padding:0 20px;line-height:1.5;color:#111}form{border:1px solid #ddd;border-radius:12px;padding:20px}label.opt{display:flex;gap:10px;align-items:flex-start;margin:10px 0}.actions{display:flex;gap:10px;margin-top:18px}button{padding:10px 18px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer;font-size:14px;font-weight:500}button.primary{background:#111;color:#fff;border-color:#111}</style></head><body><h1>Connect to Open Source Life</h1><p><strong>%s</strong> wants to connect to your Open Source Life MCP knowledge base (redirecting to <code>%s</code>).</p><form method="POST" action="/oauth/authorize"><input type="hidden" name="csrf_token" value="%s"><input type="hidden" name="client_id" value="%s"><input type="hidden" name="redirect_uri" value="%s"><input type="hidden" name="code_challenge" value="%s"><input type="hidden" name="state" value="%s"><input type="hidden" name="scope" value="%s"><label class="opt"><input type="checkbox" name="perm" value="wiki:read" checked disabled><span><strong>Read Wiki &amp; authored streams</strong> — Search &amp; read your Wiki folder, Memories, Skills, Documents, and authored life streams.</span></label><label class="opt"><input type="checkbox" name="perm" value="wiki:write"%s><span><strong>Write Wiki knowledge base</strong> — Save Agent Operating Guide, Memories, Documents, and Skills in the Wiki folder (never in metrics DB).</span></label><label class="opt"><input type="checkbox" name="perm" value="wiki:delete"%s><span><strong>Delete Wiki files</strong> — Remove Wiki pages when you explicitly confirm deletion.</span></label><label class="opt"><input type="checkbox" name="perm" value="archive:read"%s><span><strong>Read external collector archives</strong> — Search &amp; read imported external records (emails, chats, web clips; untrusted input).</span></label><label class="opt"><input type="checkbox" name="stream" value="hypotheses"%s><span><strong>Edit Hypotheses</strong> — Create and update weekly HADI experiments.</span></label><label class="opt"><input type="checkbox" name="stream" value="time_entries"%s><span><strong>Edit Time Entries &amp; Timer</strong> — Start/stop timers, log, edit, and organize time entries &amp; projects.</span></label><label class="opt"><input type="checkbox" name="perm" value="item.delete"%s><span><strong>Delete stream items</strong> — Soft-delete time entries or hypotheses when you explicitly confirm deletion.</span></label><div class="actions"><button class="primary" type="submit" name="decision" value="approve">Approve</button><button type="submit" name="decision" value="deny">Deny</button></div></form><p><small>You can revoke this connection anytime in Settings &rarr; Agents.</small></p></body></html>`,
 		html.EscapeString(client.ClientName),
 		html.EscapeString(client.ClientName),
 		html.EscapeString(ru.Host),
@@ -271,7 +278,7 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		checked(canArchive),
 		checked(streamsWrite),
 		checked(streamsWrite),
-		checked(streamsWrite),
+		checked(streamsDelete),
 	)
 }
 
@@ -311,12 +318,17 @@ func (m *Manager) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	actions := []string{"wiki:read"}
+	allowItemDelete := false
 	for _, perm := range r.Form["perm"] {
+		if perm == "item.delete" {
+			allowItemDelete = true
+			continue
+		}
 		if (perm == "wiki:write" || perm == "wiki:delete" || perm == "archive:read") && !slices.Contains(actions, perm) {
 			actions = append(actions, perm)
 		}
 	}
-	allowedStreams := []string{"hypotheses", "time_entries", "observations"}
+	allowedStreams := []string{"hypotheses", "time_entries"}
 	var streams []string
 	for _, st := range r.Form["stream"] {
 		if slices.Contains(allowedStreams, st) && !slices.Contains(streams, st) {
@@ -331,6 +343,10 @@ func (m *Manager) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		scopeParts = append(scopeParts, "streams:write")
+		if allowItemDelete && !slices.Contains(actions, "item.delete") {
+			actions = append(actions, "item.delete")
+			scopeParts = append(scopeParts, "streams:delete")
+		}
 	}
 	scopeStr := strings.Join(scopeParts, " ")
 	code := randomToken()

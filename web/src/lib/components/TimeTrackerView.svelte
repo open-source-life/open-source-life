@@ -26,6 +26,7 @@
 	import ProjectPicker from './ProjectPicker.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Skeleton from './Skeleton.svelte';
+	import TimerStopButton from './TimerStopButton.svelte';
 
 	const tracker = appStore.timeTracker;
 	const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -249,14 +250,20 @@
 		await tracker.saveProject(proj);
 	}
 
+	async function handleStopActive(endISO?: string) {
+		if (!canEdit || tracker.busy || !active) return;
+		cancelPendingDescSave();
+		if (draftDescription.trim() !== active.description) {
+			await tracker.updateEntry(active, { description: draftDescription.trim() });
+		}
+		await tracker.stopTimer(tracker.activeEntry ?? active, endISO);
+	}
+
 	async function handleStartOrStop() {
 		if (!canEdit || tracker.busy) return;
 		cancelPendingDescSave();
 		if (active) {
-			if (draftDescription.trim() !== active.description) {
-				await tracker.updateEntry(active, { description: draftDescription.trim() });
-			}
-			await tracker.stopTimer(tracker.activeEntry ?? active);
+			await handleStopActive();
 			return;
 		}
 		await tracker.startTimer({
@@ -675,17 +682,27 @@
 					{/if}
 				</div>
 
-				<button
-					type="button"
-					class="timer-action-btn"
-					class:is-stop={Boolean(active)}
-					aria-label={active ? 'Stop timer' : 'Start timer'}
-					title={active ? 'Stop timer' : 'Start timer'}
-					disabled={tracker.busy}
-					onclick={() => void handleStartOrStop()}
-				>
-					<Icon name={active ? 'square' : 'play'} size={18} />
-				</button>
+				{#if active}
+					<TimerStopButton
+						entry={active}
+						nowMs={tracker.nowMs}
+						disabled={tracker.busy}
+						iconSize={18}
+						ariaLabel="Stop timer"
+						onStop={(endISO) => void handleStopActive(endISO)}
+					/>
+				{:else}
+					<button
+						type="button"
+						class="timer-action-btn"
+						aria-label="Start timer"
+						title="Start timer"
+						disabled={tracker.busy}
+						onclick={() => void handleStartOrStop()}
+					>
+						<Icon name="play" size={18} />
+					</button>
+				{/if}
 			</form>
 
 			<div class="timer-bottom-row">
@@ -1471,16 +1488,6 @@
 	.timer-action-btn:active:not(:disabled) {
 		border-radius: var(--radius-btn-pressed-xs);
 		transform: scale(0.95);
-	}
-
-	.timer-action-btn.is-stop {
-		border-radius: var(--radius-btn-selected-sm);
-		background: var(--tone-danger-solid);
-		color: var(--tone-danger-solid-fg);
-	}
-
-	.timer-action-btn.is-stop:hover:not(:disabled) {
-		background: var(--tone-danger-solid-hover);
 	}
 
 	.timer-bottom-row {

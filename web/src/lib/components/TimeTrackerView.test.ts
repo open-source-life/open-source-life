@@ -401,4 +401,136 @@ describe('TimeTrackerView & TimerBar live stopwatch UX', () => {
 			expect(appStore.timeTracker.activeEntry?.project).toBe('open-source-life');
 		});
 	});
+
+	it('supports holding Stop in TimerBar to finish earlier (-5m, hold-slide-release) and custom time in TimeTrackerView', async () => {
+		const dockHost = document.createElement('div');
+		const viewHost = document.createElement('div');
+		document.body.append(dockHost, viewHost);
+
+		// Seed a timer started 20 minutes ago so -2m, -5m, -10m, -15m are enabled and -30m, -1h are disabled.
+		const startMs = Date.now() - 20 * 60_000;
+		storedItems = [
+			makeItem('run-20m', {
+				title: 'Writing docs',
+				start_time: new Date(startMs).toISOString(),
+				end_time: null,
+				project: 'open-source-life',
+				project_color: '#0b57d0'
+			}),
+			...storedItems
+		];
+
+		mounted.push(mount(TimerBar, { target: dockHost }));
+		mounted.push(mount(TimeTrackerView, { target: viewHost }));
+		flushSync();
+		await vi.waitFor(() => expect(appStore.timeTracker.activeEntry?.id).toBe('run-20m'));
+		flushSync();
+
+		const dockStop = dockHost.querySelector<HTMLButtonElement>('[aria-label="Stop active timer"]')!;
+		expect(dockStop).toBeTruthy();
+
+		// Press and hold for 320ms opens the finish-earlier menu without stopping immediately.
+		vi.useFakeTimers();
+		dockStop.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 100, clientY: 100, bubbles: true }));
+		await vi.advanceTimersByTimeAsync(320);
+		flushSync();
+
+		const menu = dockHost.querySelector<HTMLElement>('[role="menu"][aria-label="Finish stopwatch"]')!;
+		expect(menu).toBeTruthy();
+		expect(appStore.timeTracker.activeEntry?.id).toBe('run-20m');
+
+		// Offsets beyond timer start are disabled; -5m is enabled.
+		const minus5 = menu.querySelector<HTMLButtonElement>('[data-stop-option="5"]')!;
+		const minus30 = menu.querySelector<HTMLButtonElement>('[data-stop-option="30"]')!;
+		expect(minus5.disabled).toBe(false);
+		expect(minus30.disabled).toBe(true);
+
+		// Releasing pointer without sliding onto an option keeps the menu open and suppresses the trailing click.
+		window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 100, clientY: 100, bubbles: true }));
+		dockStop.click();
+		flushSync();
+		expect(dockHost.querySelector('[aria-label="Finish stopwatch"]')).toBeTruthy();
+		expect(appStore.timeTracker.activeEntry?.id).toBe('run-20m');
+
+		// Clicking -5m finishes the stopwatch 5 minutes earlier than now.
+		vi.useRealTimers();
+		const beforeStopMs = Date.now();
+		minus5.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry).toBeNull();
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+		const stopped = appStore.timeTracker.entries.find((e) => e.id === 'run-20m')!;
+		expect(stopped.endMs).not.toBeNull();
+		const expectedEndMs = beforeStopMs - 5 * 60_000;
+		expect(Math.abs(stopped.endMs! - expectedEndMs)).toBeLessThan(3000);
+
+		// Start another timer 25 minutes ago and test hold-slide-release in one gesture.
+		const start2Ms = Date.now() - 25 * 60_000;
+		await appStore.timeTracker.startTimer({ description: 'Slide finish', startISO: new Date(start2Ms).toISOString() });
+		flushSync();
+		const dockStop2 = dockHost.querySelector<HTMLButtonElement>('[aria-label="Stop active timer"]')!;
+
+		vi.useFakeTimers();
+		dockStop2.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 2, clientX: 100, clientY: 100, bubbles: true }));
+		await vi.advanceTimersByTimeAsync(320);
+		flushSync();
+		const menu2 = dockHost.querySelector<HTMLElement>('[role="menu"][aria-label="Finish stopwatch"]')!;
+		const minus10 = menu2.querySelector<HTMLButtonElement>('[data-stop-option="10"]')!;
+
+		const origElementFromPoint = document.elementFromPoint;
+		document.elementFromPoint = vi.fn(() => minus10);
+		vi.useRealTimers();
+		const beforeSlideMs = Date.now();
+		window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, clientX: 80, clientY: 60, bubbles: true }));
+		flushSync();
+		expect(minus10.classList.contains('is-drag-hover')).toBe(true);
+		window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, clientX: 80, clientY: 60, bubbles: true }));
+		document.elementFromPoint = origElementFromPoint;
+
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry).toBeNull();
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+		const slideStopped = appStore.timeTracker.entries.find((e) => e.description === 'Slide finish')!;
+		expect(Math.abs(slideStopped.endMs! - (beforeSlideMs - 10 * 60_000))).toBeLessThan(3000);
+
+		// In TimeTrackerView, right-clicking Stop opens the menu, custom offset works, and unsaved description is flushed first.
+		const start3Ms = Date.now() - 30 * 60_000;
+		await appStore.timeTracker.startTimer({ description: 'Old title', startISO: new Date(start3Ms).toISOString() });
+		flushSync();
+
+		const descInput = viewHost.querySelector<HTMLInputElement>('[aria-label="What are you working on?"]')!;
+		descInput.value = 'Updated before finish';
+		descInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		const viewStop = viewHost.querySelector<HTMLButtonElement>('[aria-label="Stop timer"]')!;
+		viewStop.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+		flushSync();
+
+		const viewMenu = viewHost.querySelector<HTMLElement>('[role="menu"][aria-label="Finish stopwatch"]')!;
+		expect(viewMenu).toBeTruthy();
+
+		const customBtn = Array.from(viewMenu.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.includes('Custom time')
+		)!;
+		customBtn.click();
+		flushSync();
+
+		const customInput = viewMenu.querySelector<HTMLInputElement>('[aria-label="Custom finish time or offset"]')!;
+		customInput.value = '-12m';
+		customInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		const beforeCustomMs = Date.now();
+		viewMenu.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry).toBeNull();
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+		const customStopped = appStore.timeTracker.entries.find((e) => e.description === 'Updated before finish')!;
+		expect(customStopped).toBeTruthy();
+		expect(Math.abs(customStopped.endMs! - (beforeCustomMs - 12 * 60_000))).toBeLessThan(3000);
+	});
 });

@@ -6,8 +6,12 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.graphics.RectF
+import android.hardware.camera2.CameraCharacteristics
 import android.os.Looper
 import android.os.Process
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -24,6 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowPopupMenu
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -129,6 +134,25 @@ class LauncherTest {
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.btn_stopwatch_secondary).visibility)
             assertEquals("Deep work · OSL", activity.findViewById<TextView>(R.id.stopwatch_label).text.toString())
             assertTrue(activity.findViewById<TextView>(R.id.stopwatch_clock).text.toString().startsWith("0:01:"))
+
+            // Long-pressing Stop opens the finish-earlier menu with offsets bounded by timer start.
+            val longStartMs = System.currentTimeMillis() - 12 * 60_000L
+            LiveSyncBus.publishTimer(TimerState(running = running.copy(startEpochMs = longStartMs), todayCompletedMs = 3_600_000L))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(activity.findViewById<View>(R.id.btn_stopwatch_primary).performLongClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val stopMenu = ShadowPopupMenu.getLatestPopupMenu()
+            assertNotNull(stopMenu)
+            assertTrue(stopMenu!!.menu.findItem(0).isEnabled)
+            assertTrue(stopMenu.menu.findItem(5).isEnabled)
+            assertTrue(stopMenu.menu.findItem(10).isEnabled)
+            assertFalse(stopMenu.menu.findItem(15).isEnabled)
+            stopMenu.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            // Restore 65s running entry for subsequent assertions.
+            LiveSyncBus.publishTimer(TimerState(running = running, todayCompletedMs = 3_600_000L))
+            shadowOf(Looper.getMainLooper()).idle()
 
             // Tapping the stopwatch card opens the edit dialog with focus immediately on the Title field.
             activity.findViewById<View>(R.id.stopwatch_body).performClick()
@@ -361,9 +385,120 @@ class LauncherTest {
         val ts = Instant.parse("2026-12-27T09:05:03Z")
         assertEquals("recording-2026-12-27-09-05-03.m4a", RecordingFilenames.create(CaptureMode.AUDIO, ts, ZoneOffset.UTC))
         assertEquals("recording-2026-12-27-09-05-03.mp4", RecordingFilenames.create(CaptureMode.VIDEO, ts, ZoneOffset.UTC))
+        assertEquals("note-2026-12-27-09-05-03.md", RecordingFilenames.create(CaptureMode.NOTE, ts, ZoneOffset.UTC))
+        assertEquals("Hello\nworld\n", RecordingFilenames.formatNoteContent("  Hello\r\nworld  "))
+        assertEquals("", RecordingFilenames.formatNoteContent("   "))
         assertEquals("audio/mp4", RecordingFilenames.contentTypeFor("recording-1.m4a"))
         assertEquals("video/mp4", RecordingFilenames.contentTypeFor("recording-1.mp4"))
+        assertEquals("text/markdown; charset=utf-8", RecordingFilenames.contentTypeFor("note-1.md"))
+        assertEquals("media/recording-1.m4a", RecordingFilenames.wikiPathFor("recording-1.m4a"))
+        assertEquals("media/recording-1.mp4", RecordingFilenames.wikiPathFor("recording-1.mp4"))
+        assertEquals("note-1.md", RecordingFilenames.wikiPathFor("note-1.md"))
         assertEquals("1:05", RecordingFilenames.formatDuration(65_400L))
+    }
+
+    @Test fun pendingMediaQueueUploadsTextNotesToWikiRootAndDeduplicates() {
+        val dir = File(context.cacheDir, "test-note-queue-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val queue = PendingMediaQueue(dir)
+            val ts = Instant.parse("2026-12-28T19:20:00Z")
+            val first = queue.enqueueNote(body = "First thought", now = ts, zone = ZoneOffset.UTC)
+            val second = queue.enqueueNote(body = "Second thought", now = ts, zone = ZoneOffset.UTC)
+            assertEquals("note-2026-12-28-19-20-00.md", first.name)
+            assertEquals("note-2026-12-28-19-20-00-2.md", second.name)
+            assertEquals(2, queue.pendingFiles().size)
+
+            val seenPaths = mutableListOf<String>()
+            val seenTypes = mutableListOf<String>()
+            val seenBodies = mutableListOf<String>()
+            val okClient = ServerClient("https://example.test", "tok") { url ->
+                seenPaths += url.path + "?" + url.query
+                val out = ByteArrayOutputStream()
+                object : HttpURLConnection(url) {
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy() = false
+                    override fun getResponseCode(): Int {
+                        seenTypes += getRequestProperty("Content-Type").orEmpty()
+                        seenBodies += out.toString("UTF-8")
+                        return 200
+                    }
+                    override fun getOutputStream() = out
+                    override fun getInputStream() = ByteArrayInputStream("""{"file":{"name":"ok.md"}}""".toByteArray())
+                }
+            }
+            val result = queue.flush(okClient)
+            assertEquals(2, result.uploaded)
+            assertEquals(0, result.remaining)
+            assertEquals(
+                listOf(
+                    "/api/v1/wiki/file?path=note-2026-12-28-19-20-00-2.md",
+                    "/api/v1/wiki/file?path=note-2026-12-28-19-20-00.md",
+                ),
+                seenPaths,
+            )
+            assertEquals(
+                listOf("text/markdown; charset=utf-8", "text/markdown; charset=utf-8"),
+                seenTypes,
+            )
+            assertEquals(listOf("Second thought\n", "First thought\n"), seenBodies)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun launcherInlineNoteModeFocusesInputQueuesNoteAndClearsCleanly() {
+        val pendingDir = File(context.filesDir, "pending-recordings")
+        pendingDir.deleteRecursively()
+        val controller = Robolectric.buildActivity(LauncherActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val recordBtn = activity.findViewById<View>(R.id.btn_record)
+            val composer = activity.findViewById<MaterialCardView>(R.id.note_composer)
+            val input = activity.findViewById<EditText>(R.id.note_input)
+            val saveBtn = activity.findViewById<View>(R.id.btn_note_save)
+
+            assertEquals(View.VISIBLE, recordBtn.visibility)
+            assertEquals(View.GONE, composer.visibility)
+            assertEquals(0, composer.strokeWidth)
+
+            // Tapping Note switches inline to the single-box composer (no modal dialog) and focuses input.
+            activity.findViewById<View>(R.id.btn_mode_note).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertNull(ShadowDialog.getLatestDialog())
+            assertEquals(View.GONE, recordBtn.visibility)
+            assertEquals(View.VISIBLE, composer.visibility)
+            assertTrue(input.isFocused)
+            assertFalse(saveBtn.isEnabled)
+
+            input.setText("Buy coffee beans")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(saveBtn.isEnabled)
+
+            saveBtn.performClick()
+            Thread.sleep(150)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("", input.text.toString())
+            assertFalse(saveBtn.isEnabled)
+            val queued = PendingMediaQueue(context).pendingFiles()
+            assertEquals(1, queued.size)
+            assertTrue(queued.single().name.startsWith("note-"))
+            assertTrue(queued.single().name.endsWith(".md"))
+            assertEquals("Buy coffee beans\n", queued.single().readText(Charsets.UTF_8))
+
+            // Switching back to Audio restores hold-to-record cleanly.
+            activity.findViewById<View>(R.id.btn_mode_audio).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(View.VISIBLE, recordBtn.visibility)
+            assertEquals(View.GONE, composer.visibility)
+        } finally {
+            controller.pause().stop().destroy()
+            pendingDir.deleteRecursively()
+        }
     }
 
     @Test fun launcherResponsiveSpecCoversPhoneAndTabletOrientations() {
@@ -402,11 +537,86 @@ class LauncherTest {
             val activity = controller.get()
             val body = activity.findViewById<LinearLayout>(R.id.launcher_body)
             val cardsPane = activity.findViewById<LinearLayout>(R.id.launcher_cards_pane)
+            val previewCard = activity.findViewById<View>(R.id.record_preview_card)
             assertEquals(LinearLayout.HORIZONTAL, body.orientation)
             assertEquals(activity.dpToPx(1040), body.layoutParams.width)
             assertSame(cardsPane, activity.findViewById<View>(R.id.hypothesis_strip).parent)
+            assertEquals(activity.dpToPx(96), previewCard.layoutParams.width)
+            assertEquals(activity.dpToPx(54), previewCard.layoutParams.height)
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test fun cameraOrientationComputesVideoHintAcrossRotationsAndHysteresis() {
+        val front = CameraCharacteristics.LENS_FACING_FRONT
+        val back = CameraCharacteristics.LENS_FACING_BACK
+
+        // Portrait-natural phone: front sensor = 270, back sensor = 90.
+        assertEquals(270, CameraOrientation.computeVideoOrientationHint(270, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_0), front))
+        assertEquals(0, CameraOrientation.computeVideoOrientationHint(270, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_90), front))
+        assertEquals(90, CameraOrientation.computeVideoOrientationHint(270, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_180), front))
+        assertEquals(180, CameraOrientation.computeVideoOrientationHint(270, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_270), front))
+
+        assertEquals(90, CameraOrientation.computeVideoOrientationHint(90, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_0), back))
+        assertEquals(0, CameraOrientation.computeVideoOrientationHint(90, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_90), back))
+        assertEquals(270, CameraOrientation.computeVideoOrientationHint(90, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_180), back))
+        assertEquals(180, CameraOrientation.computeVideoOrientationHint(90, CameraOrientation.surfaceRotationToDegrees(Surface.ROTATION_270), back))
+
+        // Landscape-natural tablet: sensor = 0.
+        assertEquals(0, CameraOrientation.computeVideoOrientationHint(0, 0, front))
+        assertEquals(90, CameraOrientation.computeVideoOrientationHint(0, 90, front))
+        assertEquals(270, CameraOrientation.computeVideoOrientationHint(0, 90, back))
+
+        // OrientationEventListener clockwise degrees -> CCW display degrees & hysteresis.
+        assertEquals(0, CameraOrientation.deviceClockwiseToDisplayDegrees(0))
+        assertEquals(90, CameraOrientation.deviceClockwiseToDisplayDegrees(270))
+        assertEquals(180, CameraOrientation.deviceClockwiseToDisplayDegrees(180))
+        assertEquals(270, CameraOrientation.deviceClockwiseToDisplayDegrees(90))
+
+        assertEquals(0, CameraOrientation.snapClockwiseDegrees(12, OrientationEventListener.ORIENTATION_UNKNOWN))
+        assertEquals(0, CameraOrientation.snapClockwiseDegrees(50, 0)) // within hysteresis band
+        assertEquals(90, CameraOrientation.snapClockwiseDegrees(60, 0)) // past hysteresis threshold
+        assertEquals(90, CameraOrientation.snapClockwiseDegrees(OrientationEventListener.ORIENTATION_UNKNOWN, 90))
+    }
+
+    @Test fun cameraPreviewTransformRotatesAndCenterCropsWithoutDistortion() {
+        // Portrait 9:16 view with 16:9 rotated sensor buffer -> exact 1:1 fit.
+        val portrait = CameraOrientation.computePreviewTransform(54, 96, 1280, 720, 270, Surface.ROTATION_0)
+        val portraitRect = RectF(0f, 0f, 54f, 96f)
+        portrait.mapRect(portraitRect)
+        assertEquals(0f, portraitRect.left, 0.05f)
+        assertEquals(0f, portraitRect.top, 0.05f)
+        assertEquals(54f, portraitRect.right, 0.05f)
+        assertEquals(96f, portraitRect.bottom, 0.05f)
+
+        // Landscape left (ROTATION_90): buffer right-mid (user's head) maps to top-center of 96x54 view.
+        val landLeft = CameraOrientation.computePreviewTransform(96, 54, 1280, 720, 270, Surface.ROTATION_90)
+        val headLeft = floatArrayOf(96f, 27f)
+        landLeft.mapPoints(headLeft)
+        assertEquals(48f, headLeft[0], 0.05f)
+        assertEquals(0f, headLeft[1], 0.05f)
+
+        // Landscape right (ROTATION_270): buffer left-mid (user's head) maps to top-center of 96x54 view.
+        val landRight = CameraOrientation.computePreviewTransform(96, 54, 1280, 720, 270, Surface.ROTATION_270)
+        val headRight = floatArrayOf(0f, 27f)
+        landRight.mapPoints(headRight)
+        assertEquals(48f, headRight[0], 0.05f)
+        assertEquals(0f, headRight[1], 0.05f)
+
+        // Reverse portrait (ROTATION_180): buffer bottom-mid maps to top-center.
+        val upsideDown = CameraOrientation.computePreviewTransform(54, 96, 1280, 720, 270, Surface.ROTATION_180)
+        val headDown = floatArrayOf(27f, 96f)
+        upsideDown.mapPoints(headDown)
+        assertEquals(27f, headDown[0], 0.05f)
+        assertEquals(0f, headDown[1], 0.05f)
+
+        // 4:3 buffer in 9:16 portrait view preserves 3:4 aspect ratio by center-cropping horizontally.
+        val fourByThree = CameraOrientation.computePreviewTransform(54, 96, 960, 720, 90, Surface.ROTATION_0)
+        val croppedRect = RectF(0f, 0f, 54f, 96f)
+        fourByThree.mapRect(croppedRect)
+        assertEquals(72f, croppedRect.width(), 0.05f)
+        assertEquals(96f, croppedRect.height(), 0.05f)
+        assertEquals(27f, croppedRect.centerX(), 0.05f)
     }
 }

@@ -124,7 +124,16 @@ func (a *API) wikiPutFile(w http.ResponseWriter, r *http.Request) {
 	if a.MediaMaxSize > 0 {
 		r.Body = http.MaxBytesReader(w, r.Body, a.MediaMaxSize)
 	}
-	entry, err := a.Wiki.WriteFile(r.Context(), relPath, r.Body, r.Header.Get("Content-Type"))
+	unique := r.URL.Query().Get("unique") == "1" || strings.EqualFold(r.URL.Query().Get("unique"), "true")
+	var (
+		entry wiki.FileEntry
+		err   error
+	)
+	if unique {
+		entry, err = a.Wiki.WriteUniqueFile(r.Context(), relPath, r.Body, r.Header.Get("Content-Type"))
+	} else {
+		entry, err = a.Wiki.WriteFile(r.Context(), relPath, r.Body, r.Header.Get("Content-Type"))
+	}
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {

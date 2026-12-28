@@ -6,7 +6,7 @@ import {
 	formatTransactionPrimary
 } from './currency';
 import { stripDuplicateLeadingHeading } from './markdown';
-import { formatCompactDuration } from '../time-tracking';
+import { formatCompactDuration, formatTimerClock } from '../time-tracking';
 
 export type PresentationKind =
 	| 'text'
@@ -240,7 +240,8 @@ function enrichPreviewFromOriginal(
  */
 export function recordPresentation(
 	record: TimelineRecord,
-	def?: StreamDefinition
+	def?: StreamDefinition,
+	nowMs?: number
 ): RecordPresentation {
 	const payload = record.payload || {};
 	const fields = asObj(payload.fields);
@@ -294,7 +295,12 @@ export function recordPresentation(
 		if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
 			parts.push(formatCompactDuration(endMs - startMs));
 		} else if (normalizedStatus === 'running' || !endRaw) {
-			parts.push('Running');
+			if (Number.isFinite(startMs)) {
+				const elapsed = Math.max(0, (nowMs ?? Date.now()) - startMs);
+				parts.push(`Running · ${formatTimerClock(elapsed)}`);
+			} else {
+				parts.push('Running');
+			}
 		}
 		if (parts.length > 0) secondary = parts.join(' · ');
 	}

@@ -249,7 +249,7 @@ export class OslApiClient {
 		path: string,
 		body: Blob | File | string,
 		contentType?: string,
-		options?: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal }
+		options?: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal; unique?: boolean }
 	): Promise<{ file: WikiEntry }> {
 		const headers: Record<string, string> = {};
 		const mime = contentType || (body instanceof File ? body.type || guessMimeFromFilename(path) : 'text/markdown; charset=utf-8');
@@ -259,7 +259,9 @@ export class OslApiClient {
 		options?.onProgress?.(0, total);
 		this.invalidateReads();
 		try {
-			const res = await this.fetchJSON<{ file: WikiEntry }>(this.wikiFileUrl(path), {
+			const params = new URLSearchParams({ path });
+			if (options?.unique) params.set('unique', '1');
+			const res = await this.fetchJSON<{ file: WikiEntry }>(`${this.basePrefix}/wiki/file?${params.toString()}`, {
 				method: 'PUT',
 				headers,
 				body,

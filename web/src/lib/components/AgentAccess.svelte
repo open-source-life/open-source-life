@@ -28,6 +28,7 @@
 	let streams = $state<string[]>([]);
 	let wikiWrite = $state(true);
 	let wikiDelete = $state(false);
+	let itemDelete = $state(false);
 	let archiveRead = $state(false);
 	let name = $state('');
 	let token = $state('');
@@ -156,6 +157,9 @@
 		}
 		if (streams.length) {
 			actions.push('item.create', 'item.update', 'status.change');
+			if (itemDelete) {
+				actions.push('item.delete');
+			}
 		}
 		if (wikiWrite) {
 			actions.push('wiki:read', 'wiki:write');
@@ -339,6 +343,14 @@
 									description="Requires confirmation"
 									class="choice-switch"
 								/>
+								{#if streams.length > 0}
+									<Switch
+										bind:checked={itemDelete}
+										label="Allow deleting stream items"
+										description="Soft-delete time entries or hypotheses with confirmation"
+										class="choice-switch"
+									/>
+								{/if}
 								<Switch
 									bind:checked={archiveRead}
 									label="Read external collector archives"

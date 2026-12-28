@@ -705,6 +705,70 @@ func (s *Store) loadTrackedLocked(ctx context.Context) (map[string]trackedRow, e
 // WriteFile writes a file directly into the wiki folder, stores its CAS blob,
 // records a snapshot history row, and emits a mesh op.
 func (s *Store) WriteFile(ctx context.Context, relPath string, r io.Reader, mimeHint string) (FileEntry, error) {
+	return s.writeFile(ctx, relPath, r, mimeHint, false)
+}
+
+// WriteUniqueFile writes a new file into the wiki folder without overwriting an
+// existing file, allocating a sibling filename (e.g. "Untitled 2.md") on collision.
+func (s *Store) WriteUniqueFile(ctx context.Context, relPath string, r io.Reader, mimeHint string) (FileEntry, error) {
+	return s.writeFile(ctx, relPath, r, mimeHint, true)
+}
+
+func (s *Store) pathExistsLocked(ctx context.Context, root, clean string) (bool, string, error) {
+	full, err := resolveInRoot(root, clean, true)
+	if err != nil {
+		return false, "", err
+	}
+	if _, err := os.Lstat(full); err == nil {
+		return true, full, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, "", err
+	}
+	var exists int
+	if err := s.db.QueryRowContext(ctx, "SELECT 1 FROM wiki_files WHERE deleted = 0 AND lower(path) = lower(?) LIMIT 1", clean).Scan(&exists); err == nil {
+		return true, full, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, "", err
+	}
+	return false, full, nil
+}
+
+func (s *Store) uniquePathLocked(ctx context.Context, root, clean string) (string, string, error) {
+	exists, full, err := s.pathExistsLocked(ctx, root, clean)
+	if err != nil || !exists {
+		return clean, full, err
+	}
+	dir := path.Dir(clean)
+	base := path.Base(clean)
+	ext := path.Ext(base)
+	stem := base
+	if ext != "" && ext != base {
+		stem = strings.TrimSuffix(base, ext)
+	} else {
+		ext = ""
+	}
+	for n := 2; n <= 10000; n++ {
+		name := fmt.Sprintf("%s %d%s", stem, n, ext)
+		cand := name
+		if dir != "." {
+			cand = dir + "/" + name
+		}
+		candClean, err := SafeRelPath(cand)
+		if err != nil {
+			return "", "", err
+		}
+		exists, full, err = s.pathExistsLocked(ctx, root, candClean)
+		if err != nil {
+			return "", "", err
+		}
+		if !exists {
+			return candClean, full, nil
+		}
+	}
+	return "", "", os.ErrExist
+}
+
+func (s *Store) writeFile(ctx context.Context, relPath string, r io.Reader, mimeHint string, unique bool) (FileEntry, error) {
 	clean, err := SafeRelPath(relPath)
 	if err != nil {
 		return FileEntry{}, err
@@ -713,15 +777,20 @@ func (s *Store) WriteFile(ctx context.Context, relPath string, r io.Reader, mime
 	if err != nil {
 		return FileEntry{}, err
 	}
-	mimeType := detectFileMIME(path.Base(clean), mimeHint, prefix)
 
 	s.mu.Lock()
 	root := s.RootDir()
-	full, err := resolveInRoot(root, clean, true)
+	var full string
+	if unique {
+		clean, full, err = s.uniquePathLocked(ctx, root, clean)
+	} else {
+		full, err = resolveInRoot(root, clean, true)
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return FileEntry{}, err
 	}
+	mimeType := detectFileMIME(path.Base(clean), mimeHint, prefix)
 	fi, err := s.copyBlobToFile(shaHex, full)
 	if err != nil {
 		s.mu.Unlock()

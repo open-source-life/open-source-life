@@ -13,8 +13,48 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
+
+type httpStatusError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *httpStatusError) Error() string {
+	if e.StatusCode == http.StatusUnauthorized {
+		return "mesh HTTP 401: cluster key mismatch"
+	}
+	if e.Message != "" {
+		return fmt.Sprintf("mesh HTTP %d: %s", e.StatusCode, e.Message)
+	}
+	return fmt.Sprintf("mesh HTTP %d", e.StatusCode)
+}
+
+func meshHTTPError(res *http.Response) error {
+	msg := ""
+	if res.Body != nil {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		var envelope struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil && strings.TrimSpace(envelope.Error.Message) != "" {
+			msg = strings.TrimSpace(envelope.Error.Message)
+		}
+	}
+	return &httpStatusError{StatusCode: res.StatusCode, Message: msg}
+}
+
+func peerFailureStatus(err error) string {
+	var herr *httpStatusError
+	if errors.As(err, &herr) && herr.StatusCode >= 400 && herr.StatusCode < 500 && herr.StatusCode != http.StatusTooManyRequests {
+		return "error"
+	}
+	return "offline"
+}
 
 // Start launches background real-time SSE + push workers for every configured peer.
 func (n *Node) Start(ctx context.Context, seedPeers ...string) {
@@ -52,6 +92,17 @@ func (n *Node) Start(ctx context.Context, seedPeers ...string) {
 	}()
 }
 
+func (n *Node) peerMutex(peerID string) *sync.Mutex {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if mu, ok := n.peerSyncMu[peerID]; ok {
+		return mu
+	}
+	mu := &sync.Mutex{}
+	n.peerSyncMu[peerID] = mu
+	return mu
+}
+
 func (n *Node) ensurePeerWorker(p Peer) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -64,6 +115,38 @@ func (n *Node) ensurePeerWorker(p Peer) {
 	pctx, cancel := context.WithCancel(n.runCtx)
 	n.peerCancel[p.ID] = cancel
 	go n.runPeer(pctx, p.ID, p.URL)
+}
+
+func (n *Node) restartPeerWorker(p Peer) {
+	n.mu.Lock()
+	if n.runCtx == nil {
+		n.mu.Unlock()
+		return
+	}
+	if cancel, exists := n.peerCancel[p.ID]; exists {
+		cancel()
+	}
+	pctx, cancel := context.WithCancel(n.runCtx)
+	n.peerCancel[p.ID] = cancel
+	n.mu.Unlock()
+	go n.runPeer(pctx, p.ID, p.URL)
+}
+
+func (n *Node) restartAllPeerWorkers() {
+	n.mu.RLock()
+	ctx := n.runCtx
+	n.mu.RUnlock()
+	if ctx == nil {
+		return
+	}
+	peers, err := n.Peers(ctx)
+	if err != nil {
+		return
+	}
+	for _, p := range peers {
+		_, _ = n.db.ExecContext(ctx, "UPDATE mesh_peers SET status='connecting', last_error='' WHERE id=?", p.ID)
+		n.restartPeerWorker(p)
+	}
 }
 
 func (n *Node) triggerPush() {
@@ -238,9 +321,13 @@ func (n *Node) verifyAndExchangeWitness(ctx context.Context, peerURL, expectedAu
 }
 
 func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
+	mu := n.peerMutex(peerID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	var info Info
 	if err := n.doJSON(ctx, http.MethodGet, peerURL+"/api/v1/mesh/info", nil, &info); err != nil {
-		n.updatePeerState(ctx, peerID, "", nil, nil, "offline", err.Error())
+		n.updatePeerState(ctx, peerID, "", nil, nil, peerFailureStatus(err), err.Error())
 		return err
 	}
 	if info.NodeID == n.nodeID {
@@ -312,7 +399,7 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 			Ops []Op `json:"ops"`
 		}
 		if err := n.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/mesh/ops?after=%d&limit=%d", peerURL, lastSeq, syncBatchSize), nil, &resp); err != nil {
-			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "offline", err.Error())
+			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, peerFailureStatus(err), err.Error())
 			return err
 		}
 		if len(resp.Ops) == 0 {
@@ -353,6 +440,10 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 	}
 
 	// Push only new local ops since pushedSeq in bounded batches.
+	fromURL := n.selfURL
+	if isLoopbackURL(fromURL) && !isLoopbackURL(peerURL) {
+		fromURL = ""
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -364,11 +455,15 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 		if len(localOps) == 0 {
 			break
 		}
+		if err := n.pushMissingBlobs(ctx, peerURL, localOps); err != nil {
+			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
+			return err
+		}
 		var ack struct {
 			Applied int `json:"applied"`
 		}
-		if err := n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/ops", map[string]any{"ops": localOps, "from_url": n.selfURL}, &ack); err != nil {
-			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "offline", err.Error())
+		if err := n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/ops", map[string]any{"ops": localOps, "from_url": fromURL}, &ack); err != nil {
+			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
 			return err
 		}
 		pushedSeq = localOps[len(localOps)-1].Seq
@@ -407,7 +502,8 @@ func (n *Node) streamPeerOnce(ctx context.Context, peerID, peerURL string) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		n.updatePeerState(ctx, peerID, "", nil, nil, "offline", fmt.Sprintf("HTTP %d", res.StatusCode))
+		err := meshHTTPError(res)
+		n.updatePeerState(ctx, peerID, "", nil, nil, peerFailureStatus(err), err.Error())
 		return
 	}
 	n.updatePeerState(ctx, peerID, "", nil, nil, "connected", "")
@@ -483,7 +579,7 @@ func (n *Node) doJSON(ctx context.Context, method, endpoint string, in, out any)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return fmt.Errorf("mesh HTTP %d", res.StatusCode)
+		return meshHTTPError(res)
 	}
 	if out == nil {
 		return nil

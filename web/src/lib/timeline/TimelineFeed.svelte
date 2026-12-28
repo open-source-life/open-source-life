@@ -67,7 +67,8 @@
 
 	$effect.pre(() => {
 		if (!active || end <= start) return;
-		const next = buildFeedEntries(appStore.streams, appStore.records, start, end);
+		const liveNow = appStore.timeTracker.isRunning ? appStore.timeTracker.nowMs : undefined;
+		const next = buildFeedEntries(appStore.streams, appStore.records, start, end, liveNow);
 		// When resuming the same date, empty pages from other sources can
 		// arrive first. Only the completed request can confirm an empty feed.
 		if (next.length || pendingJump !== null || (!appStore.timelineLoading && !appStore.timelineError)) cards = next;

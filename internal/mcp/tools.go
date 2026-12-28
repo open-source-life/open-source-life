@@ -530,7 +530,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 			},
 			Tool{
 				Name:        "query_streams",
-				Description: "Execute a parameterized read-only SQLite SELECT/WITH query over curated views (v_items, v_hypotheses, v_time_entries, v_observations, v_definitions, v_wiki_files; see osl://docs/query-views).",
+				Description: "Execute a parameterized read-only SQLite SELECT/WITH query over curated views (v_items, v_hypotheses, v_time_entries, v_definitions, v_wiki_files; see osl://docs/query-views).",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -560,7 +560,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 						"start":      map[string]any{"type": "string"},
 						"end":        map[string]any{"type": "string"},
 						"streams":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"resolution": map[string]any{"type": "string", "enum": []string{"records", "record", "hour", "day", "week", "month"}},
+						"resolution": map[string]any{"type": "string", "enum": []string{"records", "record", "hour", "3h", "period", "12h", "day", "week", "month", "year", "decade"}},
 						"timezone":   map[string]any{"type": "string"},
 						"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 500},
 						"cursor":     map[string]any{"type": "string"},
@@ -571,7 +571,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 			},
 			Tool{
 				Name:        "list_collection_items",
-				Description: "List structured authored items in a metrics stream (hypotheses, time_entries, observations).",
+				Description: "List structured authored items in a metrics stream (e.g. hypotheses, time_entries).",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -622,7 +622,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 		tools = append(tools,
 			Tool{
 				Name:        "create_item",
-				Description: "Create a structured metrics/experiment item in a stream (hypotheses, time_entries, observations). Do NOT use for AI memories, documents, or skills — save those in the Wiki folder via create_wiki_pages or upload_skill.",
+				Description: "Create a structured authored item in a stream (e.g. hypotheses, time_entries; prefer start_timer/create_time_entry for time tracking). Do NOT use for AI memories, documents, or skills — save those in the Wiki folder via create_wiki_pages or upload_skill.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -639,40 +639,40 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 			},
 			Tool{
 				Name:        "update_item",
-				Description: "Update an existing structured authored item's fields, Markdown body, or status using optimistic concurrency (base_revision).",
+				Description: "Update an existing structured authored item's fields, Markdown body, or status. Pass base_revision for strict optimistic concurrency (auto-resolved from current item if omitted).",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"item_id":       map[string]any{"type": "string", "description": "Authored item ID (without 'item:' prefix, or with 'item:' prefix)."},
-						"base_revision": map[string]any{"type": "string", "description": "Current item revision read before editing."},
+						"base_revision": map[string]any{"type": "string", "description": "Optional expected item revision for optimistic concurrency."},
 						"fields":        map[string]any{"type": "object", "description": "Editable structured fields to update."},
 						"body":          map[string]any{"type": "string", "description": "Optional replacement Markdown body."},
 						"status":        map[string]any{"type": "string", "description": "Optional status transition value."},
 						"operation_id":  map[string]any{"type": "string", "description": "Optional idempotent operation ID."},
 						"edited_at":     map[string]any{"type": "string", "description": "Optional RFC3339 timestamp."},
 					},
-					"required": []string{"item_id", "base_revision"},
+					"required": []string{"item_id"},
 				},
 				Annotations: writeAnnot("Update Structured Item"),
 			},
 			Tool{
 				Name:        "delete_item",
-				Description: "Soft-delete a structured authored item after reviewing its current revision. Requires confirmed=true.",
+				Description: "Soft-delete a structured authored item after reviewing it. Requires confirmed=true; pass base_revision for strict optimistic concurrency.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"item_id":       map[string]any{"type": "string", "description": "Authored item ID."},
-						"base_revision": map[string]any{"type": "string", "description": "Current item revision."},
+						"base_revision": map[string]any{"type": "string", "description": "Optional expected item revision for optimistic concurrency."},
 						"confirmed":     map[string]any{"type": "boolean", "description": "Must be true to confirm deletion."},
 						"operation_id":  map[string]any{"type": "string", "description": "Optional idempotent operation ID."},
 					},
-					"required": []string{"item_id", "base_revision", "confirmed"},
+					"required": []string{"item_id", "confirmed"},
 				},
 				Annotations: destructAnnot("Delete Structured Item"),
 			},
 			Tool{
 				Name:        "apply_operation",
-				Description: "Apply a raw Open Source Life operation matching POST /api/v1/operations (supports item.*, status.change, and idempotent retries).",
+				Description: "Apply a raw Open Source Life operation matching POST /api/v1/operations (supports item.*, status.change, and for owners preferences.update, draft.save, definition.update).",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -737,18 +737,44 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 	}
 
 	if profile == "full" && principal.IsOwner() {
-		tools = append(tools, Tool{
-			Name:        "get_mesh_status",
-			Description: "Inspect this node's mesh sync status and peers (Owner only).",
-			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
+		tools = append(tools,
+			Tool{
+				Name:        "get_mesh_status",
+				Description: "Inspect this node's mesh sync status and peers (Owner only).",
+				InputSchema: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+				Annotations: roAnnot("Get Mesh Sync Status"),
 			},
-			Annotations: roAnnot("Get Mesh Sync Status"),
-		})
+			Tool{
+				Name:        "get_preferences",
+				Description: "Read node preferences (such as journal config, time_projects, timeline, and mcp_setup; Owner only).",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"key": map[string]any{"type": "string", "description": "Optional single preference key to read (omit to read all)."},
+					},
+				},
+				Annotations: roAnnot("Read Preferences"),
+			},
+			Tool{
+				Name:        "update_preference",
+				Description: "Update a mesh-synced node preference by key (e.g. journal, time_projects, timeline; Owner only).",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"key":   map[string]any{"type": "string", "description": "Preference key (e.g. 'journal', 'time_projects', 'timeline')."},
+						"value": map[string]any{"type": "object", "description": "JSON object value stored for this preference key."},
+					},
+					"required": []string{"key", "value"},
+				},
+				Annotations: idempAnnot("Update Preference"),
+			},
+		)
 	}
 
-	tools = append(tools, timerTools(principal)...)
+	tools = append(tools, timeTools(principal)...)
 	if profile == "full" && principal.IsOwner() && principal.Node != nil {
 		tools = append(tools, principal.Node.Tools...)
 	}
@@ -775,6 +801,14 @@ func (p Principal) hasToolGrant(name string) bool {
 		return slices.Contains(actions, "item.delete")
 	case "apply_operation":
 		return slices.ContainsFunc(actions, func(action string) bool { return strings.HasPrefix(action, "item.") || action == "status.change" })
+	case "start_timer":
+		return p.AllowsContent("time_entries", "item.create") && p.AllowsContent("time_entries", "item.update")
+	case "stop_timer", "update_time_entry", "update_time_projects":
+		return p.AllowsContent("time_entries", "item.update")
+	case "create_time_entry":
+		return p.AllowsContent("time_entries", "item.create")
+	case "delete_time_entry":
+		return p.AllowsContent("time_entries", "item.delete")
 	case "list_sources":
 		return slices.Contains(actions, "sources:read")
 	case "configure_source":

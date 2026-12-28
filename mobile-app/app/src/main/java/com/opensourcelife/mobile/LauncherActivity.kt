@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -20,6 +21,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.widget.doAfterTextChanged
@@ -34,12 +36,15 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.shape.ShapeAppearanceModel
 import com.opensourcelife.mobile.databinding.ActivityLauncherBinding
 import com.opensourcelife.mobile.databinding.DialogStopwatchManageBinding
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -76,6 +81,7 @@ class LauncherActivity : AppCompatActivity() {
     private var pendingVideoSelect: Boolean = false
     private var dualCameras: Boolean = false
     private var lastResponsiveKey: String = ""
+    private var baseBottomInsetPx: Int = 0
 
     private val foregroundSseAlive = AtomicBoolean(false)
     private val foregroundSseClient = AtomicReference<TimerSyncClient?>(null)
@@ -165,8 +171,13 @@ class LauncherActivity : AppCompatActivity() {
             val area = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
-            view.setPadding(area.left, area.top, area.right, area.bottom)
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            baseBottomInsetPx = area.bottom
+            view.setPadding(area.left, area.top, area.right, maxOf(area.bottom, ime.bottom))
             applyResponsiveLayout()
+            if (ime.bottom > area.bottom && captureMode == CaptureMode.NOTE) {
+                ui.launcherCardsScroll.post { ui.launcherCardsScroll.fullScroll(View.FOCUS_DOWN) }
+            }
             WindowInsetsCompat.CONSUMED
         }
 
@@ -189,6 +200,8 @@ class LauncherActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (activeDialog?.isShowing == true) {
                     activeDialog?.dismiss()
+                } else if (captureMode == CaptureMode.NOTE) {
+                    selectCaptureMode(CaptureMode.AUDIO)
                 } else if (!isDefaultHome) {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -208,6 +221,8 @@ class LauncherActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         lastResponsiveKey = ""
         applyResponsiveLayout()
+        updateRecordPreviewCardOrientation()
+        mediaCapture.updatePreviewTransform()
     }
 
     override fun onStart() {
@@ -304,7 +319,7 @@ class LauncherActivity : AppCompatActivity() {
             resources.displayMetrics.widthPixels
         }
         val usableH = if (rootHeightPx > 0) {
-            (rootHeightPx - ui.launcherRoot.paddingTop - ui.launcherRoot.paddingBottom).coerceAtLeast(0)
+            (rootHeightPx - ui.launcherRoot.paddingTop - baseBottomInsetPx).coerceAtLeast(0)
         } else if (cfg.screenHeightDp > 0) {
             dpToPx(cfg.screenHeightDp)
         } else {
@@ -370,6 +385,23 @@ class LauncherActivity : AppCompatActivity() {
             ui.launcherCardsScroll.layoutParams = lp
         }
         ui.launcherCardsPane.gravity = if (spec.twoPane) Gravity.CENTER_VERTICAL else Gravity.BOTTOM
+        updateRecordPreviewCardOrientation()
+    }
+
+    private fun updateRecordPreviewCardOrientation() {
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val targetW = dpToPx(if (isLandscape) 96 else 54)
+        val targetH = dpToPx(if (isLandscape) 54 else 96)
+        ui.recordPreviewCard.layoutParams?.let { lp ->
+            if (lp.width != targetW || lp.height != targetH) {
+                lp.width = targetW
+                lp.height = targetH
+                ui.recordPreviewCard.layoutParams = lp
+            }
+        }
+        if (captureMode == CaptureMode.VIDEO) {
+            mediaCapture.updatePreviewTransform()
+        }
     }
 
     private fun setupFavoritesList() {
@@ -444,6 +476,13 @@ class LauncherActivity : AppCompatActivity() {
                 performStartTimer(title = "", project = "", projectColor = "")
             }
         }
+        ui.btnStopwatchPrimary.setOnLongClickListener { view ->
+            val running = timerState.running
+            if (!config.paired || running == null) return@setOnLongClickListener false
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            showStopEarlierMenu(view, running)
+            true
+        }
         ui.btnStopwatchSecondary.setOnClickListener {
             if (!config.paired) return@setOnClickListener
             if (timerState.running != null) {
@@ -478,15 +517,23 @@ class LauncherActivity : AppCompatActivity() {
                 selectCaptureMode(CaptureMode.VIDEO)
             } else {
                 pendingVideoSelect = true
-                ui.recordModeGroup.check(R.id.btn_mode_audio)
+                selectCaptureMode(captureMode)
                 capturePermissions.launch(needed)
             }
+        }
+        ui.btnModeNote.setOnClickListener {
+            if (mediaCapture.isRecording) return@setOnClickListener
+            selectCaptureMode(CaptureMode.NOTE, focusNote = true)
         }
         ui.btnRecordFlip.setOnClickListener {
             if (!mediaCapture.isRecording && captureMode == CaptureMode.VIDEO) {
                 mediaCapture.toggleCameraFacing(ui.recordPreview)
             }
         }
+        ui.noteInput.doAfterTextChanged { text ->
+            ui.btnNoteSave.isEnabled = !text.isNullOrBlank()
+        }
+        ui.btnNoteSave.setOnClickListener { submitInlineNote() }
 
         holdController = HoldToRecordController(
             target = ui.btnRecord,
@@ -532,44 +579,64 @@ class LauncherActivity : AppCompatActivity() {
     private fun hasPermission(permission: String): Boolean =
         checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    private fun missingPermissionsFor(mode: CaptureMode): Array<String> = buildList {
-        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
-        if (mode == CaptureMode.VIDEO && !hasPermission(Manifest.permission.CAMERA)) add(Manifest.permission.CAMERA)
-    }.toTypedArray()
+    private fun missingPermissionsFor(mode: CaptureMode): Array<String> = when (mode) {
+        CaptureMode.NOTE -> emptyArray()
+        CaptureMode.AUDIO, CaptureMode.VIDEO -> buildList {
+            if (!hasPermission(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
+            if (mode == CaptureMode.VIDEO && !hasPermission(Manifest.permission.CAMERA)) add(Manifest.permission.CAMERA)
+        }.toTypedArray()
+    }
 
-    private fun selectCaptureMode(mode: CaptureMode) {
+    private fun selectCaptureMode(mode: CaptureMode, focusNote: Boolean = false) {
         captureMode = mode
-        ui.recordModeGroup.check(if (mode == CaptureMode.VIDEO) R.id.btn_mode_video else R.id.btn_mode_audio)
+        ui.recordModeGroup.check(
+            when (mode) {
+                CaptureMode.AUDIO -> R.id.btn_mode_audio
+                CaptureMode.VIDEO -> R.id.btn_mode_video
+                CaptureMode.NOTE -> R.id.btn_mode_note
+            },
+        )
         val isVideo = mode == CaptureMode.VIDEO
+        val isNote = mode == CaptureMode.NOTE
         ui.recordPreviewCard.isVisible = isVideo
         ui.btnRecordFlip.isVisible = isVideo && dualCameras
+        ui.btnRecord.isVisible = !isNote
+        ui.noteComposer.isVisible = isNote
         if (isVideo && hasPermission(Manifest.permission.CAMERA)) {
             mediaCapture.startVideoPreview(ui.recordPreview)
         } else {
             mediaCapture.stopVideoPreview()
         }
         applyRecordSurface(recording = mediaCapture.isRecording)
+        if (isNote && focusNote) {
+            focusNoteInput()
+        } else if (!isNote) {
+            hideNoteKeyboard()
+        }
     }
 
     private fun applyRecordSurface(recording: Boolean) {
         val density = resources.displayMetrics.density
         ui.recordCard.strokeWidth = 0
         ui.btnRecord.strokeWidth = 0
+        ui.noteComposer.strokeWidth = 0
         ui.btnModeAudio.isEnabled = !recording
         ui.btnModeVideo.isEnabled = !recording
+        ui.btnModeNote.isEnabled = !recording
         ui.btnRecordFlip.isEnabled = !recording
 
         val selectedBg = ColorStateList.valueOf(getColor(R.color.primary))
         val selectedFg = getColor(R.color.on_primary)
         val idleBg = ColorStateList.valueOf(getColor(R.color.container_high))
         val idleFg = getColor(R.color.on_surface_variant)
-        val audioSelected = captureMode == CaptureMode.AUDIO
-        ui.btnModeAudio.backgroundTintList = if (audioSelected) selectedBg else idleBg
-        ui.btnModeAudio.setTextColor(if (audioSelected) selectedFg else idleFg)
-        ui.btnModeAudio.iconTint = ColorStateList.valueOf(if (audioSelected) selectedFg else idleFg)
-        ui.btnModeVideo.backgroundTintList = if (!audioSelected) selectedBg else idleBg
-        ui.btnModeVideo.setTextColor(if (!audioSelected) selectedFg else idleFg)
-        ui.btnModeVideo.iconTint = ColorStateList.valueOf(if (!audioSelected) selectedFg else idleFg)
+        fun styleModeButton(button: MaterialButton, selected: Boolean) {
+            button.backgroundTintList = if (selected) selectedBg else idleBg
+            button.setTextColor(if (selected) selectedFg else idleFg)
+            button.iconTint = ColorStateList.valueOf(if (selected) selectedFg else idleFg)
+        }
+        styleModeButton(ui.btnModeAudio, captureMode == CaptureMode.AUDIO)
+        styleModeButton(ui.btnModeVideo, captureMode == CaptureMode.VIDEO)
+        styleModeButton(ui.btnModeNote, captureMode == CaptureMode.NOTE)
 
         if (recording) {
             ui.recordCard.setCardBackgroundColor(getColor(R.color.error_container))
@@ -584,6 +651,7 @@ class LauncherActivity : AppCompatActivity() {
                 R.string.launcher_record_live,
                 RecordingFilenames.formatDuration(mediaCapture.elapsedMs),
             )
+            ui.btnRecord.contentDescription = ui.recordLabel.text
         } else {
             ui.recordCard.setCardBackgroundColor(getColor(R.color.container))
             ui.recordCard.radius = 28f * density
@@ -595,6 +663,40 @@ class LauncherActivity : AppCompatActivity() {
             ui.recordIcon.imageTintList = ColorStateList.valueOf(getColor(R.color.primary))
             ui.recordLabel.setTextColor(getColor(R.color.on_surface))
             ui.recordLabel.setText(R.string.launcher_record_hold)
+            ui.btnRecord.contentDescription = getString(R.string.launcher_record_hold)
+        }
+    }
+
+    private fun focusNoteInput() {
+        ui.noteInput.requestFocus()
+        ui.noteInput.post {
+            if (isFinishing || isDestroyed || captureMode != CaptureMode.NOTE) return@post
+            ui.noteInput.requestFocus()
+            ui.noteInput.setSelection(ui.noteInput.text?.length ?: 0)
+            val imm = getSystemService(InputMethodManager::class.java)
+            imm?.showSoftInput(ui.noteInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun hideNoteKeyboard() {
+        ui.noteInput.clearFocus()
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(ui.noteInput.windowToken, 0)
+    }
+
+    private fun submitInlineNote() {
+        val body = ui.noteInput.text?.toString().orEmpty()
+        if (body.isBlank()) return
+        ui.noteInput.setText("")
+        hideNoteKeyboard()
+        showRecordStatus(getString(R.string.launcher_record_saving), autoHide = false)
+        io.execute {
+            val queued = runCatching { mediaQueue.enqueueNote(body = body) }
+            if (queued.isFailure) {
+                mainHandler.post { showRecordStatus(getString(R.string.launcher_note_failed)) }
+                return@execute
+            }
+            flushPendingRecordingsSync(silent = false)
         }
     }
 
@@ -1176,26 +1278,69 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun performStopTimer() {
+    private fun showStopEarlierMenu(anchor: View, running: TimerEntry) {
+        val nowMs = System.currentTimeMillis()
+        val timeFmt = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+        val menu = PopupMenu(this, anchor, Gravity.END)
+        menu.menu.add(0, 0, 0, getString(R.string.timer_finish_now_at, timeFmt.format(Instant.ofEpochMilli(nowMs))))
+        val offsetsMin = intArrayOf(2, 5, 10, 15, 30, 60)
+        offsetsMin.forEachIndexed { index, mins ->
+            val endMs = nowMs - mins * 60_000L
+            val offsetLabel = if (mins >= 60 && mins % 60 == 0) "-${mins / 60}h" else "-${mins}m"
+            val valid = endMs > running.startEpochMs
+            val title = if (valid) {
+                getString(R.string.timer_finish_offset_at, offsetLabel, timeFmt.format(Instant.ofEpochMilli(endMs)))
+            } else {
+                offsetLabel
+            }
+            val item = menu.menu.add(0, mins, index + 1, title)
+            item.isEnabled = valid
+        }
+        menu.setOnMenuItemClickListener { item ->
+            val mins = item.itemId
+            if (mins == 0) {
+                performStopTimer()
+            } else {
+                val endMs = System.currentTimeMillis() - mins * 60_000L
+                if (endMs <= running.startEpochMs) return@setOnMenuItemClickListener true
+                performStopTimer(endEpochMs = endMs)
+            }
+            true
+        }
+        menu.show()
+    }
+
+    private fun performStopTimer(endEpochMs: Long? = null) {
         if (!config.paired) return
         val snap = config.snapshot()
         if (snap.token.isBlank()) return
         val running = timerState.running
         val nowMs = System.currentTimeMillis()
+        val effectiveEndMs = when {
+            endEpochMs == null -> nowMs
+            running != null -> maxOf(running.startEpochMs, minOf(endEpochMs, nowMs))
+            else -> minOf(endEpochMs, nowMs)
+        }
         val optimisticLatest = running?.let {
-            if (it.displayLabel.isNotBlank()) it.copy(endEpochMs = nowMs) else timerState.latest
+            if (it.displayLabel.isNotBlank()) it.copy(endEpochMs = effectiveEndMs) else timerState.latest
         } ?: timerState.latest
         val optimisticState = TimerState(
             running = null,
             latest = optimisticLatest,
-            todayCompletedMs = timerState.todayTotalMs(nowMs),
+            todayCompletedMs = timerState.todayTotalMs(effectiveEndMs),
             recentEntries = timerState.recentEntries,
         )
         applyLocalTimerState(optimisticState)
+        if (endEpochMs != null) {
+            val timeText = DateTimeFormatter.ofPattern("HH:mm")
+                .withZone(ZoneId.systemDefault())
+                .format(Instant.ofEpochMilli(effectiveEndMs))
+            Toast.makeText(this, getString(R.string.timer_stopped_at, timeText), Toast.LENGTH_SHORT).show()
+        }
 
         io.execute {
             val client = TimerSyncClient(snap.origin, snap.token)
-            val res = runCatching { client.stopTimer(config.deviceId, running) }
+            val res = runCatching { client.stopTimer(config.deviceId, running, Instant.ofEpochMilli(effectiveEndMs)) }
             val finalState = res.getOrElse {
                 runCatching { client.fetchState() }.getOrNull()
             }

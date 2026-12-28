@@ -9,15 +9,8 @@ import (
 	"github.com/open-source-life/open-source-life/internal/model"
 )
 
-func normalizeToolName(name string) string {
-	n := strings.TrimSpace(name)
-	n = strings.TrimPrefix(n, "osl-")
-	n = strings.TrimPrefix(n, "osl_")
-	return strings.ReplaceAll(n, "-", "_")
-}
-
 func (s *Server) callTool(ctx context.Context, principal Principal, name string, rawArgs json.RawMessage) (any, *rpcError) {
-	name = normalizeToolName(name)
+	name = strings.TrimSpace(name)
 	if normalizedProfile(principal.Profile) != "full" {
 		visible := false
 		for _, tool := range s.listToolsFor(principal) {
@@ -113,6 +106,26 @@ func (s *Server) callTool(ctx context.Context, principal Principal, name string,
 		return s.toolPushSourceBatch(ctx, principal, rawArgs), nil
 	case "get_mesh_status":
 		return s.toolGetMeshStatus(ctx, principal), nil
+	case "get_preferences":
+		return s.toolGetPreferences(ctx, principal, rawArgs), nil
+	case "update_preference":
+		return s.toolUpdatePreference(ctx, principal, rawArgs), nil
+	case "get_timer":
+		return s.toolGetTimer(ctx), nil
+	case "list_time_entries":
+		return s.toolListTimeEntries(ctx, rawArgs), nil
+	case "start_timer":
+		return s.toolStartTimer(ctx, principal, rawArgs), nil
+	case "stop_timer":
+		return s.toolStopTimer(ctx, principal, rawArgs), nil
+	case "create_time_entry":
+		return s.toolCreateTimeEntry(ctx, principal, rawArgs), nil
+	case "update_time_entry":
+		return s.toolUpdateTimeEntry(ctx, principal, rawArgs), nil
+	case "delete_time_entry":
+		return s.toolDeleteTimeEntry(ctx, principal, rawArgs), nil
+	case "update_time_projects":
+		return s.toolUpdateTimeProjects(ctx, principal, rawArgs), nil
 	default:
 		if result, ok := s.nodeTool(ctx, principal, name, rawArgs); ok {
 			return result, nil

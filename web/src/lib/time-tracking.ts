@@ -250,6 +250,65 @@ export function parseTimeOnDate(dateISO: string, timeText: string): Date | null 
 	return out;
 }
 
+export const STOP_EARLIER_OFFSETS_MIN = [2, 5, 10, 15, 30, 60] as const;
+
+export function formatStopOffsetLabel(minutes: number): string {
+	if (minutes >= 60 && minutes % 60 === 0) {
+		return `-${minutes / 60}h`;
+	}
+	return `-${minutes}m`;
+}
+
+/** Returns end timestamp for a negative minute offset, or null if it precedes timer start. */
+export function computeOffsetEndMs(startMs: number, nowMs: number, offsetMin: number): number | null {
+	const endMs = nowMs - offsetMin * 60_000;
+	return endMs > startMs ? endMs : null;
+}
+
+/**
+ * Resolves a custom stopwatch finish input ("19:20", "-12m", "-1h 15m", "15m", "20")
+ * into an epoch ms bounded by [startMs, nowMs].
+ */
+export function resolveStopEndMs(
+	raw: string,
+	startMs: number,
+	nowMs: number
+): { endMs: number } | { error: string } {
+	const text = raw.trim();
+	if (!text) return { error: 'Use HH:MM or -10m.' };
+
+	let endMs: number | null = null;
+	if (text.startsWith('-') || text.startsWith('−')) {
+		const durMs = parseDurationInput(text.slice(1));
+		if (durMs === null) return { error: 'Use HH:MM or -10m.' };
+		endMs = nowMs - durMs;
+	} else if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(text)) {
+		const todayParsed = parseTimeOnDate(localDateKey(nowMs), text);
+		if (!todayParsed) return { error: 'Use HH:MM or -10m.' };
+		if (todayParsed.getTime() <= nowMs) {
+			endMs = todayParsed.getTime();
+		} else {
+			// Handle cross-midnight runs (e.g. started 23:30, now 00:20, finished 23:50).
+			const yesterday = new Date(nowMs);
+			yesterday.setDate(yesterday.getDate() - 1);
+			const prevParsed = parseTimeOnDate(localDateKey(yesterday.getTime()), text);
+			if (prevParsed && prevParsed.getTime() >= startMs && prevParsed.getTime() <= nowMs) {
+				endMs = prevParsed.getTime();
+			} else {
+				return { error: 'Cannot be in the future.' };
+			}
+		}
+	} else {
+		const durMs = parseDurationInput(text);
+		if (durMs === null) return { error: 'Use HH:MM or -10m.' };
+		endMs = nowMs - durMs;
+	}
+
+	if (endMs > nowMs) return { error: 'Cannot be in the future.' };
+	if (endMs < startMs) return { error: 'Before timer start.' };
+	return { endMs };
+}
+
 function entryGroupSignature(entry: TimeEntry): string {
 	return `${entry.description.toLocaleLowerCase()}|${entry.project.toLocaleLowerCase()}`;
 }

@@ -2,12 +2,14 @@ package com.opensourcelife.mobile
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.display.DisplayManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -15,8 +17,10 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Size
+import android.view.Display
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -27,7 +31,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
-enum class CaptureMode { AUDIO, VIDEO }
+enum class CaptureMode { AUDIO, VIDEO, NOTE }
 
 object RecordingFilenames {
     const val MIN_DURATION_MS = 1_000L
@@ -37,15 +41,40 @@ object RecordingFilenames {
 
     fun create(mode: CaptureMode, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
         val stamp = stampFormatter.format(now.atZone(zone))
-        val ext = if (mode == CaptureMode.VIDEO) "mp4" else "m4a"
-        return "recording-$stamp.$ext"
+        return when (mode) {
+            CaptureMode.VIDEO -> "recording-$stamp.mp4"
+            CaptureMode.AUDIO -> "recording-$stamp.m4a"
+            CaptureMode.NOTE -> "note-$stamp.md"
+        }
+    }
+
+    /** Normalizes quick-note text into UTF-8 Markdown with a trailing newline, or empty if blank. */
+    fun formatNoteContent(body: String): String {
+        val clean = body.replace("\r\n", "\n").trim()
+        return if (clean.isEmpty()) "" else "$clean\n"
     }
 
     fun contentTypeFor(fileName: String): String = when {
+        fileName.endsWith(".md", ignoreCase = true) ||
+            fileName.endsWith(".markdown", ignoreCase = true) ||
+            fileName.endsWith(".mdx", ignoreCase = true) -> "text/markdown; charset=utf-8"
         fileName.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
         fileName.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
         fileName.endsWith(".webm", ignoreCase = true) -> "video/webm"
         else -> "application/octet-stream"
+    }
+
+    /**
+     * Maps queued capture filenames to their universal Wiki path:
+     * Markdown/text notes at the Wiki root, binary media under `media/`.
+     */
+    fun wikiPathFor(fileName: String): String {
+        val lower = fileName.lowercase()
+        val isNote = lower.endsWith(".md") ||
+            lower.endsWith(".markdown") ||
+            lower.endsWith(".mdx") ||
+            lower.endsWith(".txt")
+        return if (isNote) fileName else "media/$fileName"
     }
 
     fun formatDuration(elapsedMs: Long): String {
@@ -57,9 +86,9 @@ object RecordingFilenames {
 }
 
 /**
- * Durable local staging queue for launcher recordings. Every finalized recording is
- * saved locally first and uploaded to OSL's universal `PUT /api/v1/wiki/file`
- * endpoint (local loopback mesh node offline-first, or remote HTTPS node).
+ * Durable local staging queue for launcher captures (audio, video, and text notes).
+ * Every finalized capture is saved locally first and uploaded to OSL's universal
+ * `PUT /api/v1/wiki/file` endpoint (local loopback mesh node offline-first, or remote HTTPS node).
  */
 class PendingMediaQueue(private val queueDir: File) {
     constructor(context: Context) : this(File(context.filesDir, "pending-recordings"))
@@ -71,10 +100,8 @@ class PendingMediaQueue(private val queueDir: File) {
             ?.sortedBy { it.name }
             .orEmpty()
 
-    fun enqueue(tempFile: File, mode: CaptureMode, now: Instant = Instant.now()): File {
-        require(tempFile.isFile && tempFile.length() > 0L) { "Recording file is empty" }
+    private fun uniqueDestFile(baseName: String): File {
         queueDir.mkdirs()
-        val baseName = RecordingFilenames.create(mode, now)
         val dot = baseName.lastIndexOf('.')
         val stem = if (dot > 0) baseName.substring(0, dot) else baseName
         val ext = if (dot > 0) baseName.substring(dot) else ""
@@ -84,9 +111,32 @@ class PendingMediaQueue(private val queueDir: File) {
             dest = File(queueDir, "$stem-$n$ext")
             n++
         }
+        return dest
+    }
+
+    fun enqueue(tempFile: File, mode: CaptureMode, now: Instant = Instant.now()): File {
+        require(tempFile.isFile && tempFile.length() > 0L) { "Recording file is empty" }
+        val dest = uniqueDestFile(RecordingFilenames.create(mode, now))
         if (!tempFile.renameTo(dest)) {
             tempFile.copyTo(dest, overwrite = true)
             tempFile.delete()
+        }
+        return dest
+    }
+
+    fun enqueueNote(
+        body: String,
+        now: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): File {
+        val content = RecordingFilenames.formatNoteContent(body)
+        require(content.isNotEmpty()) { "Note content is empty" }
+        val dest = uniqueDestFile(RecordingFilenames.create(CaptureMode.NOTE, now, zone))
+        val tmp = File(queueDir, ".${dest.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
         }
         return dest
     }
@@ -98,7 +148,7 @@ class PendingMediaQueue(private val queueDir: File) {
         for (file in files) {
             val res = runCatching {
                 client.putWikiFile(
-                    relPath = "media/${file.name}",
+                    relPath = RecordingFilenames.wikiPathFor(file.name),
                     file = file,
                     contentType = RecordingFilenames.contentTypeFor(file.name),
                 )
@@ -202,6 +252,115 @@ class HoldToRecordController(
 }
 
 /**
+ * Pure Camera2 orientation math for both `MediaRecorder.setOrientationHint`
+ * and `TextureView.setTransform`, covering portrait/landscape phones and
+ * landscape-natural tablets across front and back cameras.
+ */
+object CameraOrientation {
+    fun surfaceRotationToDegrees(surfaceRotation: Int): Int = when (surfaceRotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+    /**
+     * Snaps raw clockwise degrees from [OrientationEventListener] (`0..359`) to
+     * `0, 90, 180, 270` with hysteresis so minor hand tilt does not flip orientation.
+     */
+    fun snapClockwiseDegrees(rawDegrees: Int, previousSnapped: Int, hysteresis: Int = 10): Int {
+        if (rawDegrees == OrientationEventListener.ORIENTATION_UNKNOWN || rawDegrees < 0) {
+            return previousSnapped
+        }
+        val normalized = ((rawDegrees % 360) + 360) % 360
+        if (previousSnapped >= 0) {
+            var diff = abs(normalized - previousSnapped)
+            if (diff > 180) diff = 360 - diff
+            if (diff < 45 + hysteresis) {
+                return previousSnapped
+            }
+        }
+        return (((normalized + 45) / 90) * 90) % 360
+    }
+
+    /**
+     * Converts clockwise physical device rotation (`OrientationEventListener`) to
+     * counter-clockwise display rotation degrees matching [Display.getRotation].
+     */
+    fun deviceClockwiseToDisplayDegrees(deviceClockwiseDegrees: Int): Int {
+        val normalized = ((deviceClockwiseDegrees % 360) + 360) % 360
+        return (360 - normalized) % 360
+    }
+
+    /**
+     * Computes the clockwise rotation hint for [MediaRecorder.setOrientationHint]
+     * from camera sensor orientation, display rotation degrees (`0, 90, 180, 270` CCW),
+     * and lens facing (matching Android Camera2 / CameraX `getRelativeImageRotation`).
+     */
+    fun computeVideoOrientationHint(
+        sensorOrientation: Int,
+        displayRotationDegrees: Int,
+        lensFacing: Int,
+    ): Int {
+        val sensor = ((sensorOrientation % 360) + 360) % 360
+        val display = ((displayRotationDegrees % 360) + 360) % 360
+        return if (lensFacing == CameraCharacteristics.LENS_FACING_FRONT) {
+            (sensor + display) % 360
+        } else {
+            (sensor - display + 360) % 360
+        }
+    }
+
+    /**
+     * Computes a [TextureView] transform matrix that corrects display rotation relative
+     * to the device's natural orientation and center-crops the camera buffer without
+     * stretching or squishing in any portrait or landscape orientation.
+     */
+    fun computePreviewTransform(
+        viewWidth: Int,
+        viewHeight: Int,
+        bufferWidth: Int,
+        bufferHeight: Int,
+        sensorOrientation: Int,
+        surfaceRotation: Int,
+    ): Matrix {
+        val matrix = Matrix()
+        if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) {
+            return matrix
+        }
+        val vw = viewWidth.toFloat()
+        val vh = viewHeight.toFloat()
+        val cx = vw / 2f
+        val cy = vh / 2f
+        val sensorSwapped = (((sensorOrientation % 360) + 360) % 360) % 180 == 90
+        // At Surface.ROTATION_0, Camera2 BufferQueue already orients the buffer to the
+        // device's natural orientation (including front-camera horizontal mirroring).
+        val naturalW = if (sensorSwapped) bufferHeight.toFloat() else bufferWidth.toFloat()
+        val naturalH = if (sensorSwapped) bufferWidth.toFloat() else bufferHeight.toFloat()
+        val rotationDegrees = when (surfaceRotation) {
+            Surface.ROTATION_90 -> -90f
+            Surface.ROTATION_180 -> 180f
+            Surface.ROTATION_270 -> 90f
+            else -> 0f
+        }
+        val displaySwapped = surfaceRotation == Surface.ROTATION_90 || surfaceRotation == Surface.ROTATION_270
+        val contentW = if (displaySwapped) naturalH else naturalW
+        val contentH = if (displaySwapped) naturalW else naturalH
+
+        // 1) Undo TextureView's default stretch-to-view so the buffer has natural aspect ratio.
+        matrix.postScale(naturalW / vw, naturalH / vh, cx, cy)
+        // 2) Rotate from natural orientation to the current display rotation.
+        if (rotationDegrees != 0f) {
+            matrix.postRotate(rotationDegrees, cx, cy)
+        }
+        // 3) Center-crop uniformly to fill the TextureView without distortion.
+        val fillScale = maxOf(vw / contentW, vh / contentH)
+        matrix.postScale(fillScale, fillScale, cx, cy)
+        return matrix
+    }
+}
+
+/**
  * Minimal platform-native Audio (AAC .m4a) & Video (Camera2 + H.264/AAC .mp4) capture
  * with compact rounded live preview and front/back camera switching.
  */
@@ -209,6 +368,7 @@ class LauncherMediaCapture(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cameraManager = appContext.getSystemService(CameraManager::class.java)
+    private val displayManager = appContext.getSystemService(DisplayManager::class.java)
 
     private val cameraLock = Any()
     private var cameraThread: HandlerThread? = null
@@ -217,6 +377,21 @@ class LauncherMediaCapture(context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var previewTexture: TextureView? = null
     private var previewSurface: Surface? = null
+    @Volatile private var activeBufferSize: Size = Size(1280, 720)
+    @Volatile private var activeSensorOrientation: Int = 90
+    @Volatile private var lastSnappedDeviceCw: Int = OrientationEventListener.ORIENTATION_UNKNOWN
+    private var orientationListener: OrientationEventListener? = null
+    private var displayListenerRegistered: Boolean = false
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (previewRequested) {
+                updatePreviewTransform()
+            }
+        }
+    }
 
     private var recorder: MediaRecorder? = null
     private var activeFile: File? = null
@@ -252,25 +427,53 @@ class LauncherMediaCapture(context: Context) {
         }
     }
 
+    fun updatePreviewTransform() {
+        val apply = Runnable {
+            val tex = previewTexture ?: return@Runnable
+            if (tex.width <= 0 || tex.height <= 0) return@Runnable
+            val size = activeBufferSize
+            val transform = CameraOrientation.computePreviewTransform(
+                viewWidth = tex.width,
+                viewHeight = tex.height,
+                bufferWidth = size.width,
+                bufferHeight = size.height,
+                sensorOrientation = activeSensorOrientation,
+                surfaceRotation = currentSurfaceRotation(tex),
+            )
+            tex.setTransform(transform)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run()
+        } else {
+            mainHandler.post(apply)
+        }
+    }
+
     fun startVideoPreview(textureView: TextureView) {
         previewRequested = true
         previewTexture = textureView
-        if (textureView.isAvailable) {
-            openCameraForPreview(textureView.surfaceTexture)
-        } else {
-            textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    if (previewRequested && previewTexture === textureView) {
-                        openCameraForPreview(surface)
-                    }
+        startOrientationTracking()
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                if (previewRequested && previewTexture === textureView) {
+                    updatePreviewTransform()
+                    openCameraForPreview(surface)
                 }
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                    stopCameraOnly()
-                    return true
-                }
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
             }
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                if (previewRequested && previewTexture === textureView) {
+                    updatePreviewTransform()
+                }
+            }
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                stopCameraOnly()
+                return true
+            }
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+        }
+        if (textureView.isAvailable) {
+            updatePreviewTransform()
+            openCameraForPreview(textureView.surfaceTexture)
         }
     }
 
@@ -279,12 +482,13 @@ class LauncherMediaCapture(context: Context) {
         previewTexture?.surfaceTextureListener = null
         previewTexture = null
         if (!recording) {
+            stopOrientationTracking()
             stopCameraOnly()
         }
     }
 
     fun startRecording(mode: CaptureMode, onReady: (Boolean) -> Unit) {
-        if (recording) {
+        if (recording || mode == CaptureMode.NOTE) {
             onReady(false)
             return
         }
@@ -316,6 +520,7 @@ class LauncherMediaCapture(context: Context) {
             if (previewRequested && tex != null && tex.isAvailable && cameraDevice != null) {
                 createPreviewOnlySession(tex.surfaceTexture)
             } else {
+                stopOrientationTracking()
                 stopCameraOnly()
             }
         }
@@ -334,6 +539,7 @@ class LauncherMediaCapture(context: Context) {
     fun release(): StopOutcome {
         val outcome = stopRecording()
         stopVideoPreview()
+        stopOrientationTracking()
         stopCameraOnly()
         stopCameraThread()
         return outcome
@@ -411,8 +617,11 @@ class LauncherMediaCapture(context: Context) {
             return
         }
         val cameraId = device.id
-        val orientationHint = computeVideoOrientationHint(cameraId)
         val size = chooseVideoSize(cameraId)
+        activeBufferSize = size
+        activeSensorOrientation = sensorOrientationFor(cameraId)
+        val orientationHint = computeVideoOrientationHint(cameraId)
+        updatePreviewTransform()
         val mr = runCatching {
             releaseRecorderOnly()
             newMediaRecorder().apply {
@@ -555,7 +764,10 @@ class LauncherMediaCapture(context: Context) {
         if (surfaceTexture == null) return
         val handler = ensureCameraHandler()
         val size = chooseVideoSize(device.id)
+        activeBufferSize = size
+        activeSensorOrientation = sensorOrientationFor(device.id)
         surfaceTexture.setDefaultBufferSize(size.width, size.height)
+        updatePreviewTransform()
         previewSurface?.release()
         val surface = Surface(surfaceTexture).also { previewSurface = it }
         runCatching {
@@ -592,17 +804,80 @@ class LauncherMediaCapture(context: Context) {
     private fun chooseVideoSize(cameraId: String): Size = runCatching {
         val cm = cameraManager ?: return Size(1280, 720)
         val map = cm.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(MediaRecorder::class.java).orEmpty()
+        val recorderSizes = map?.getOutputSizes(MediaRecorder::class.java).orEmpty()
+        val previewSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toSet().orEmpty()
+        val shared = recorderSizes.filter { it in previewSizes }
+        val sizes = if (shared.isNotEmpty()) shared else recorderSizes.toList()
         sizes.firstOrNull { it.width == 1280 && it.height == 720 }
             ?: sizes.filter { it.width <= 1280 && it.height <= 720 }.maxByOrNull { it.width * it.height }
             ?: sizes.minByOrNull { it.width * it.height }
             ?: Size(1280, 720)
     }.getOrDefault(Size(1280, 720))
 
-    private fun computeVideoOrientationHint(cameraId: String): Int = runCatching {
+    private fun sensorOrientationFor(cameraId: String): Int = runCatching {
         val cm = cameraManager ?: return 90
         cm.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
     }.getOrDefault(90)
+
+    private fun currentSurfaceRotation(textureView: TextureView? = previewTexture): Int = runCatching {
+        textureView?.display?.rotation
+            ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            ?: Surface.ROTATION_0
+    }.getOrDefault(Surface.ROTATION_0)
+
+    private fun computeVideoOrientationHint(cameraId: String): Int = runCatching {
+        val cm = cameraManager ?: return 90
+        val chars = cm.getCameraCharacteristics(cameraId)
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val lensFacing = chars.get(CameraCharacteristics.LENS_FACING)
+            ?: if (frontCamera) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        val snappedCw = lastSnappedDeviceCw
+        val displayDegrees = if (snappedCw != OrientationEventListener.ORIENTATION_UNKNOWN) {
+            CameraOrientation.deviceClockwiseToDisplayDegrees(snappedCw)
+        } else {
+            CameraOrientation.surfaceRotationToDegrees(currentSurfaceRotation())
+        }
+        CameraOrientation.computeVideoOrientationHint(
+            sensorOrientation = sensorOrientation,
+            displayRotationDegrees = displayDegrees,
+            lensFacing = lensFacing,
+        )
+    }.getOrDefault(90)
+
+    private fun startOrientationTracking() {
+        runCatching {
+            if (!displayListenerRegistered) {
+                displayManager?.registerDisplayListener(displayListener, mainHandler)
+                displayListenerRegistered = true
+            }
+        }
+        runCatching {
+            if (orientationListener == null) {
+                orientationListener = object : OrientationEventListener(appContext) {
+                    override fun onOrientationChanged(orientation: Int) {
+                        lastSnappedDeviceCw = CameraOrientation.snapClockwiseDegrees(
+                            rawDegrees = orientation,
+                            previousSnapped = lastSnappedDeviceCw,
+                        )
+                    }
+                }
+            }
+            orientationListener?.takeIf { it.canDetectOrientation() }?.enable()
+        }
+    }
+
+    private fun stopOrientationTracking() {
+        runCatching {
+            if (displayListenerRegistered) {
+                displayManager?.unregisterDisplayListener(displayListener)
+                displayListenerRegistered = false
+            }
+        }
+        runCatching {
+            orientationListener?.disable()
+        }
+        lastSnappedDeviceCw = OrientationEventListener.ORIENTATION_UNKNOWN
+    }
 
     private fun ensureCameraHandler(): Handler {
         cameraHandler?.let { return it }

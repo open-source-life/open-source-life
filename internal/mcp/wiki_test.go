@@ -68,9 +68,9 @@ func TestNotionStyleKnowledgeBaseSetupAndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected initial wiki info: %+v", wikiInfo)
 	}
 
-	// Setup guide + updates check (including hyphenated alias).
+	// Setup guide + updates check.
 	res, guideBody := decodeToolResult(t, rpcCall(t, s, wikiAgent, 2, "tools/call", map[string]any{
-		"name":      "osl-get-setup-guide",
+		"name":      "get_setup_guide",
 		"arguments": map[string]any{"guide_name": "setup"},
 	}))
 	if res.IsError || !strings.Contains(guideBody["guide_markdown"].(string), "Shared context layer (Recommended)") {

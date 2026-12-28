@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -122,6 +123,7 @@ type Node struct {
 	peerPublic       map[string]bool
 	subscribers      map[chan Op]struct{}
 	peerCancel       map[string]context.CancelFunc
+	peerSyncMu       map[string]*sync.Mutex
 	runCtx           context.Context
 	pushWake         chan struct{}
 	treeCacheValid   bool
@@ -189,7 +191,11 @@ func New(cfg Config) (*Node, error) {
 	}
 	client := cfg.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		transport.TLSHandshakeTimeout = 8 * time.Second
+		transport.ResponseHeaderTimeout = 20 * time.Second
+		client = &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	}
 	nodeName := strings.TrimSpace(cfg.NodeName)
 	if nodeName == "" {
@@ -226,6 +232,7 @@ func New(cfg Config) (*Node, error) {
 		peerPublic:    map[string]bool{},
 		subscribers:   map[chan Op]struct{}{},
 		peerCancel:    map[string]context.CancelFunc{},
+		peerSyncMu:    map[string]*sync.Mutex{},
 		pushWake:      make(chan struct{}, 1),
 	}
 	// Advance local HLC past any persisted op so restarts stay strictly monotonic.

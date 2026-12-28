@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"errors"
+	"net"
 	"net/url"
 	"strings"
 )
@@ -24,6 +25,9 @@ func (n *Node) Info(ctx context.Context) (Info, error) {
 		return info, err
 	}
 	for _, p := range peers {
+		if isLoopbackURL(p.URL) && n.selfURL != "" && !isLoopbackURL(n.selfURL) {
+			continue
+		}
 		info.PeerURLs = append(info.PeerURLs, p.URL)
 	}
 	return info, nil
@@ -86,6 +90,21 @@ func (n *Node) Peers(ctx context.Context) ([]Peer, error) {
 	return out, rows.Err()
 }
 
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
 func normalizePeerURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -113,7 +132,7 @@ func (n *Node) AddPeer(ctx context.Context, rawURL, name, clusterKey string) (Pe
 	}
 	id := strings.TrimPrefix(HashBytes([]byte(n.nodeID+"\x00peer\x00"+norm)), hashPrefixSHA256)[:16]
 	_, err := n.db.ExecContext(ctx,
-		"INSERT INTO mesh_peers(id, url, name, status) VALUES(?,?,?,'connecting') ON CONFLICT(url) DO UPDATE SET name=CASE WHEN excluded.name!='' THEN excluded.name ELSE mesh_peers.name END",
+		"INSERT INTO mesh_peers(id, url, name, status) VALUES(?,?,?,'connecting') ON CONFLICT(url) DO UPDATE SET name=CASE WHEN excluded.name!='' THEN excluded.name ELSE mesh_peers.name END, status='connecting', last_error=''",
 		id, norm, strings.TrimSpace(name),
 	)
 	if err != nil {
@@ -126,7 +145,7 @@ func (n *Node) AddPeer(ctx context.Context, rawURL, name, clusterKey string) (Pe
 	if err != nil {
 		return Peer{}, err
 	}
-	n.ensurePeerWorker(p)
+	n.restartPeerWorker(p)
 	return p, nil
 }
 
@@ -136,6 +155,7 @@ func (n *Node) RemovePeer(ctx context.Context, id string) error {
 		cancel()
 		delete(n.peerCancel, id)
 	}
+	delete(n.peerSyncMu, id)
 	n.mu.Unlock()
 	_, err := n.db.ExecContext(ctx, "DELETE FROM mesh_peers WHERE id=?", id)
 	return err

@@ -30,6 +30,7 @@
 		formatScientificValue,
 		originLabel
 	} from '../registry/formatting';
+	import { formatTimerClock } from '../time-tracking';
 	import {
 		formatHistoryEventKind,
 		statusTone,
@@ -105,7 +106,8 @@
 	let renderer = $derived(resolveRenderer(def));
 	let statusBehavior = $derived(getBehavior(def, 'status'));
 
-	let presentation = $derived(record ? recordPresentation(record, def) : null);
+	let liveNow = $derived(appStore.timeTracker.isRunning ? appStore.timeTracker.nowMs : undefined);
+	let presentation = $derived(record ? recordPresentation(record, def, liveNow) : null);
 
 	let title = $derived(
 		item ? extractItemTitle(item, def) : presentation ? presentation.primary : ''
@@ -118,11 +120,34 @@
 	});
 
 	let recordDuration = $derived.by(() => {
-		if (!record?.event_time || !record?.end_time) return '';
+		if (!record?.event_time) return '';
 		const startMs = Date.parse(record.event_time);
-		const endMs = Date.parse(record.end_time);
-		if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return '';
-		return formatDurationMs(endMs - startMs);
+		if (Number.isNaN(startMs)) return '';
+		if (record.end_time) {
+			const endMs = Date.parse(record.end_time);
+			if (Number.isNaN(endMs) || endMs <= startMs) return '';
+			return formatDurationMs(endMs - startMs);
+		}
+		if (record.stream_id === 'time_entries') {
+			const elapsed = Math.max(0, (liveNow ?? Date.now()) - startMs);
+			return `Running · ${formatTimerClock(elapsed)}`;
+		}
+		return '';
+	});
+
+	let itemLiveDuration = $derived.by(() => {
+		if (!item || item.stream_id !== 'time_entries') return '';
+		const startRaw = typeof item.fields?.start_time === 'string' ? item.fields.start_time : '';
+		const endRaw = typeof item.fields?.end_time === 'string' ? item.fields.end_time : '';
+		const startMs = Date.parse(startRaw);
+		if (Number.isNaN(startMs)) return '';
+		if (endRaw) {
+			const endMs = Date.parse(endRaw);
+			if (Number.isNaN(endMs) || endMs <= startMs) return '';
+			return formatDurationMs(endMs - startMs);
+		}
+		const elapsed = Math.max(0, (liveNow ?? Date.now()) - startMs);
+		return `Running · ${formatTimerClock(elapsed)}`;
 	});
 
 	let canEditCurrent = $derived(
@@ -700,6 +725,9 @@
 						{/if}
 					{:else if item?.updated_at}
 						<Chip label={`Updated ${formatExactTimestamp(item.updated_at)}`} icon="clock" size="small" title={item.updated_at} />
+						{#if itemLiveDuration}
+							<Chip label={itemLiveDuration} size="small" title="Duration" />
+						{/if}
 					{/if}
 				</div>
 			{/if}

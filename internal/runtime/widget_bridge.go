@@ -290,28 +290,32 @@ func isWidgetRelevantEvent(ev model.Event) bool {
 	return ev.Kind == "source.changed" || ev.StreamID != "" || (ev.Kind == "preferences.update" && ev.ItemID == "journal")
 }
 
-// startWidgetSync keeps widget-state.json updated in real time on local hosts.
+var widgetLiveTickInterval = 15 * time.Second
+
+// startWidgetSync keeps widget-state.json updated in real time on local hosts,
+// including periodic live refreshes of hypothesis metrics while a timer is running.
 func startWidgetSync(ctx context.Context, cfg Config, a *app.App, archive *ingest.Archive, manager *auth.Manager, serviceURL string) func() {
 	if cfg.Mode != "local" {
 		return nil
 	}
 	token := manager.LocalWidgetToken()
 
-	publish := func(reload bool) {
+	publish := func(reload bool) bool {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		snap, err := BuildWidgetSnapshot(ctx, a, archive, serviceURL, token, cfg.PublicURL, time.Now())
 		if err != nil || ctx.Err() != nil {
-			return
+			return false
 		}
 		_ = writeJSONAtomic(filepath.Join(cfg.DataDir, "widget-state.json"), snap)
 		syncPlatformWidgetSnapshot(cfg.DataDir, snap, reload)
+		return snap.Stopwatch.Running != nil
 	}
 
 	// Write initial snapshot synchronously before launching watcher so widgets
 	// immediately find the active port, token, and data after service boot.
-	publish(true)
+	initialRunning := publish(true)
 
 	updates, unsubscribe := a.Subscribe()
 	cursor, _ := strconv.ParseInt(a.Generation(ctx), 10, 64)
@@ -320,9 +324,27 @@ func startWidgetSync(ctx context.Context, cfg Config, a *app.App, archive *inges
 		defer unsubscribe()
 		var debounce *time.Timer
 		var debounceCh <-chan time.Time
+		var liveTicker *time.Ticker
+		var liveTickCh <-chan time.Time
+		syncLiveTicker := func(running bool) {
+			if running {
+				if liveTicker == nil && widgetLiveTickInterval > 0 {
+					liveTicker = time.NewTicker(widgetLiveTickInterval)
+					liveTickCh = liveTicker.C
+				}
+			} else if liveTicker != nil {
+				liveTicker.Stop()
+				liveTicker = nil
+				liveTickCh = nil
+			}
+		}
+		syncLiveTicker(initialRunning)
 		defer func() {
 			if debounce != nil {
 				debounce.Stop()
+			}
+			if liveTicker != nil {
+				liveTicker.Stop()
 			}
 		}()
 		for {
@@ -365,7 +387,9 @@ func startWidgetSync(ctx context.Context, cfg Config, a *app.App, archive *inges
 			case <-debounceCh:
 				debounceCh = nil
 				debounce = nil
-				publish(true)
+				syncLiveTicker(publish(true))
+			case <-liveTickCh:
+				syncLiveTicker(publish(true))
 			}
 		}
 	}()

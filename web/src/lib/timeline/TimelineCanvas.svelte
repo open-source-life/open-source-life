@@ -29,12 +29,15 @@
 		}
 		return [...hidden];
 	});
+	const liveNowMs = $derived(appStore.timeTracker.isRunning ? appStore.timeTracker.nowMs : undefined);
 	const weekRecords = $derived.by(() => {
 		const { startMs, endMs } = appStore.selectedWeekRange;
+		const now = liveNowMs ?? Date.now();
 		return appStore.timelineView.records.filter((r) => {
 			const s = r.event_time ? Date.parse(r.event_time) : NaN;
 			if (!Number.isFinite(s)) return false;
-			const e = r.end_time ? Date.parse(r.end_time) : s;
+			const isRunningTimer = r.stream_id === 'time_entries' && !r.end_time;
+			const e = r.end_time ? Date.parse(r.end_time) : isRunningTimer ? Math.max(s, now) : s;
 			const endTime = Number.isFinite(e) && e >= s ? e : s;
 			return s < endMs && endTime >= startMs;
 		});
@@ -127,6 +130,7 @@
 		const columnWidths = appStore.timelinePreferences.columnWidths ?? {};
 		const loading = appStore.timelineLoading;
 		const selectedId = appStore.selectedTimelineId;
+		const nowMs = liveNowMs;
 		untrack(() => {
 			// Skip redundant full re-renders triggered only by our own scroll settle.
 			const weekChanged = lastWeekId !== weekId;
@@ -145,6 +149,7 @@
 				zoom,
 				loading,
 				selectedId,
+				nowMs,
 				mediaUrl: (id: string) => appStore.api.mediaUrl(id)
 			};
 			lastWeekId = weekId;

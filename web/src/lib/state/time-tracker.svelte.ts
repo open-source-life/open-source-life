@@ -3,6 +3,7 @@ import type { AuthoredItem, MutationOperation, OperationResult, SSEInvalidation,
 import {
 	entryDurationMs,
 	extractSavedProjects,
+	formatTimeOfDay,
 	formatTimerClock,
 	mergeProjects,
 	normalizeProjectColor,
@@ -103,6 +104,7 @@ export class TimeTrackerStore {
 
 	hasMore = $derived(Boolean(this.nextCursor));
 	runningEntries = $derived(this.entries.filter((e) => e.endMs === null));
+	isRunning = $derived(this.runningEntries.length > 0);
 	activeEntry = $derived<TimeEntry | null>(this.runningEntries[0] ?? null);
 	extraRunningEntries = $derived<TimeEntry[]>(this.runningEntries.slice(1));
 	elapsedMs = $derived(this.activeEntry ? entryDurationMs(this.activeEntry, this.nowMs) : 0);
@@ -403,9 +405,10 @@ export class TimeTrackerStore {
 		if (!entry || !this.host.canEdit) return null;
 
 		return this.runWrite(async () => {
+			const parsedExplicit = explicitEndISO ? Date.parse(explicitEndISO) : NaN;
 			const endMs = Math.max(
 				entry.startMs,
-				explicitEndISO ? Date.parse(explicitEndISO) : Date.now()
+				Number.isFinite(parsedExplicit) ? parsedExplicit : Date.now()
 			);
 			const endISO = new Date(endMs).toISOString();
 			const snapshot = [...this.entries];
@@ -421,6 +424,9 @@ export class TimeTrackerStore {
 					if (committed) {
 						this.upsertEntry(committed);
 						this.host.onTimeMutation();
+						if (explicitEndISO) {
+							this.host.notify(`Stopped at ${formatTimeOfDay(committed.endMs ?? endMs)}`, 'neutral');
+						}
 						return committed;
 					}
 				}

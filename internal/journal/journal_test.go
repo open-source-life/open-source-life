@@ -544,3 +544,60 @@ func TestSummaryMissingZeroAndFractional(t *testing.T) {
 		}
 	}
 }
+
+func TestRunningTimerCarryoverAcrossWeekBoundary(t *testing.T) {
+	ctx := context.Background()
+	st, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a, err := app.New(ctx, st, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := a.Definition(ctx, "hypotheses", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2026-w51 starts Monday 2026-12-14T00:00:00Z.
+	week := Week{
+		Title:      "Carryover Live Test",
+		Hypothesis: "Overnight running timer contributes live seconds into the new week.",
+		Method:     "Track time across midnight.",
+		Metrics: []Metric{
+			{Key: "time_entries", Name: "Time", Unit: "s", Summary: "sum"},
+			{Key: "study_formula", Name: "Study formula", Unit: "s", Summary: "sum", Formula: `net_time("time_entries", project="Study")`},
+		},
+	}
+	item, err := WeekToItem("2026-w51", week, nil, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ImportItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start timer Sunday 23:30 UTC (in 2026-w50) and leave it running into Monday 00:15 UTC (in 2026-w51).
+	startedAt := time.Date(2026, 12, 13, 23, 30, 0, 0, time.UTC)
+	if _, err := a.ChangeTimer(ctx, true, app.TimerCommand{
+		Title:     "Late study",
+		Project:   "Study",
+		StartTime: startedAt.Format(time.RFC3339Nano),
+	}, startedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 14, 0, 15, 0, 0, time.UTC)
+	data, _, err := Load(ctx, a, nil, "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := data.Weeks["2026-w51"]
+	if w.Metrics[0].Values[0] == nil || *w.Metrics[0].Values[0] != 900 {
+		t.Fatalf("mon time_entries = %v, want 900s", w.Metrics[0].Values[0])
+	}
+	if w.Metrics[1].Values[0] == nil || *w.Metrics[1].Values[0] != 900 {
+		t.Fatalf("mon formula = %v, want 900s", w.Metrics[1].Values[0])
+	}
+}

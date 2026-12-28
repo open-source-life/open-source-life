@@ -4,18 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/open-source-life/open-source-life/internal/app"
 	"github.com/open-source-life/open-source-life/internal/auth"
 	"github.com/open-source-life/open-source-life/internal/journal"
 	"github.com/open-source-life/open-source-life/internal/mesh"
 	"github.com/open-source-life/open-source-life/internal/model"
 	"github.com/open-source-life/open-source-life/internal/storage"
-	"path/filepath"
-	"strings"
-	"testing"
 )
 
 func seedJournalFixture(t *testing.T, ctx context.Context, a *app.App) {
@@ -663,5 +666,115 @@ func TestJournalEvaluateEndpoint(t *testing.T) {
 	}
 	if resp.Results[2].Error == "" {
 		t.Fatalf("expected formula error on bad metric, got %+v", resp.Results[2])
+	}
+}
+
+func TestJournalLiveRunningTimerNeverServesStaleCache(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := storage.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a, err := app.New(ctx, st, "hosted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetPublic(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := auth.New(auth.Config{Mode: "hosted", DataDir: filepath.Join(dir, "private"), PublicURL: "https://live.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &API{App: a, Auth: mgr, PublicURL: "https://live.example.com"}
+	h := api.Handler()
+
+	// Seed a hypothesis for the current ISO week with a formula referencing time_entries.
+	now := time.Now().UTC().Truncate(time.Second)
+	y, wk := now.ISOWeek()
+	weekID := fmt.Sprintf("%04d-w%02d", y, wk)
+	def, err := a.Definition(ctx, "hypotheses", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	week := journal.Week{
+		Title:      "Live Timer Formula",
+		Hypothesis: "Hypothesis calculations stay live while timer runs.",
+		Method:     "Run stopwatch.",
+		Metrics: []journal.Metric{{
+			Key:     "live_focus",
+			Name:    "Live focus",
+			Unit:    "s",
+			Summary: "sum",
+			Formula: `net_time("time_entries")`,
+		}},
+	}
+	item, err := journal.WeekToItem(weekID, week, nil, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ImportItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a running timer 2 minutes ago.
+	startedAt := now.Add(-2 * time.Minute)
+	startRes, err := a.ChangeTimer(ctx, true, app.TimerCommand{
+		Title:     "Deep work",
+		Project:   "Study",
+		StartTime: startedAt.Format(time.RFC3339Nano),
+	}, startedAt)
+	if err != nil || startRes.Running == nil {
+		t.Fatalf("start timer failed: %+v %v", startRes, err)
+	}
+
+	// First live read at t1, then a second live read 30s later with zero DB writes in between.
+	req := httptest.NewRequest(http.MethodGet, "https://live.example.com/api/v1/journal/view", nil)
+	req.Host = "live.example.com"
+	_, _, j1, pErr1, err := api.loadJournalRawAt(req, now, true)
+	if err != nil || pErr1 != nil {
+		t.Fatalf("loadJournalRawAt(now) failed: %v %v", err, pErr1)
+	}
+	_, _, j2, pErr2, err := api.loadJournalRawAt(req, now.Add(30*time.Second), true)
+	if err != nil || pErr2 != nil {
+		t.Fatalf("loadJournalRawAt(now+30s) failed: %v %v", err, pErr2)
+	}
+	v1 := j1.Latest.Metrics[0].Value
+	v2 := j2.Latest.Metrics[0].Value
+	if v1 == nil || v2 == nil || *v2 < *v1+29 {
+		t.Fatalf("expected live formula value to advance while timer runs without DB writes: v1=%v v2=%v", v1, v2)
+	}
+
+	// HTTP /api/v1/journal/view must flag live=true while running and live=false after stopping.
+	rec1 := httptest.NewRecorder()
+	httpReq1 := httptest.NewRequest(http.MethodGet, "https://live.example.com/api/v1/journal/view", nil)
+	httpReq1.Host = "live.example.com"
+	h.ServeHTTP(rec1, httpReq1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/journal/view = %d %s", rec1.Code, rec1.Body.String())
+	}
+	var view1 journal.View
+	if err := json.Unmarshal(rec1.Body.Bytes(), &view1); err != nil {
+		t.Fatal(err)
+	}
+	if !view1.Live {
+		t.Fatalf("expected view.Live=true while timer is running")
+	}
+
+	if _, err := a.ChangeTimer(ctx, false, app.TimerCommand{ID: startRes.Running.ID, Revision: startRes.Running.Revision}, now.Add(30*time.Second)); err != nil {
+		t.Fatalf("stop timer failed: %v", err)
+	}
+	rec2 := httptest.NewRecorder()
+	httpReq2 := httptest.NewRequest(http.MethodGet, "https://live.example.com/api/v1/journal/view", nil)
+	httpReq2.Host = "live.example.com"
+	h.ServeHTTP(rec2, httpReq2)
+	var view2 journal.View
+	if err := json.Unmarshal(rec2.Body.Bytes(), &view2); err != nil {
+		t.Fatal(err)
+	}
+	if view2.Live {
+		t.Fatalf("expected view.Live=false after stopping timer")
 	}
 }

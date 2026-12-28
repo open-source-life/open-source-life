@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { QuickRecorder } from './recorder.svelte';
+import { isPortraitScreen, QuickRecorder } from './recorder.svelte';
 import { AppStore } from '../state/store.svelte';
 import { OslApiClient } from '../api/client';
 import { FIXTURE_BOOTSTRAP, FIXTURE_STREAMS } from '../api/fixtures';
@@ -244,6 +244,39 @@ describe('quick recording lifecycle', () => {
 		expect(getUserMedia.mock.calls[3][0]).toEqual({
 			audio: true,
 			video: true
+		});
+	});
+
+	it('matches video capture constraints to portrait vs landscape screen orientation', async () => {
+		vi.stubGlobal('screen', { orientation: { type: 'portrait-primary' }, width: 412, height: 915 });
+		expect(isPortraitScreen()).toBe(true);
+		recorder = new QuickRecorder(vi.fn().mockResolvedValue(undefined));
+		await recorder.start('video');
+		expect(getUserMedia.mock.calls[0][0]).toEqual({
+			audio: RAW_AUDIO,
+			video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 } }
+		});
+		recorder.destroy();
+
+		getUserMedia.mockClear();
+		vi.stubGlobal('screen', { orientation: { type: 'landscape-primary' }, width: 915, height: 412 });
+		expect(isPortraitScreen()).toBe(false);
+		recorder = new QuickRecorder(vi.fn().mockResolvedValue(undefined));
+		await recorder.start('video');
+		expect(getUserMedia.mock.calls[0][0]).toEqual({
+			audio: RAW_AUDIO,
+			video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+		});
+		recorder.destroy();
+
+		getUserMedia.mockClear();
+		vi.stubGlobal('screen', { width: 390, height: 844 });
+		expect(isPortraitScreen()).toBe(true);
+		recorder = new QuickRecorder(vi.fn().mockResolvedValue(undefined));
+		await recorder.start('video');
+		expect(getUserMedia.mock.calls[0][0]).toEqual({
+			audio: RAW_AUDIO,
+			video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 } }
 		});
 	});
 

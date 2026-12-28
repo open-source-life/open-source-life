@@ -192,7 +192,7 @@ func (s *Server) buildToolAccessMap(principal Principal, filter map[string]bool)
 		}
 	}
 
-	for _, name := range []string{"get_self", "get_tool_access", "get_setup_guide", "assemble_context", "search", "fetch", "list_streams", "get_schema", "query_streams", "get_timeline", "list_collection_items", "get_record", "get_journal"} {
+	for _, name := range []string{"get_self", "get_tool_access", "get_setup_guide", "assemble_context", "search", "fetch", "list_streams", "get_schema", "query_streams", "get_timeline", "list_collection_items", "get_record", "get_journal", "get_timer", "list_time_entries"} {
 		set(name, "available", "")
 	}
 	for _, name := range []string{"list_wiki_pages", "get_wiki_file_content", "list_wiki_backlinks", "get_wiki_history", "memory_search", "scan_wiki_health", "get_enabled_skills", "download_skill"} {
@@ -204,7 +204,7 @@ func (s *Server) buildToolAccessMap(principal Principal, filter map[string]bool)
 	set("delete_wiki_pages", wikiDeleteStatus, wikiDeleteReason)
 
 	if principal.IsOwner() {
-		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "get_mesh_status"} {
+		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "start_timer", "stop_timer", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "get_mesh_status", "get_preferences", "update_preference"} {
 			set(name, "available", "")
 		}
 	} else if principal.Agent != nil {
@@ -217,9 +217,18 @@ func (s *Server) buildToolAccessMap(principal Principal, filter map[string]bool)
 				set(name, "permission_required", "Agent has no granted structured streams")
 			}
 		}
-		set("get_mesh_status", "permission_required", "Owner authorization required")
+		for _, name := range []string{"start_timer", "stop_timer", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects"} {
+			if principal.hasToolGrant(name) {
+				set(name, "available", "")
+			} else {
+				set(name, "permission_required", "Requires granted access on stream 'time_entries'")
+			}
+		}
+		for _, name := range []string{"get_mesh_status", "get_preferences", "update_preference"} {
+			set(name, "permission_required", "Owner authorization required")
+		}
 	} else {
-		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "get_mesh_status"} {
+		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "start_timer", "stop_timer", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "get_mesh_status", "get_preferences", "update_preference"} {
 			set(name, "permission_required", "Authentication required")
 		}
 	}
@@ -263,8 +272,7 @@ func (s *Server) toolGetToolAccess(principal Principal, rawArgs json.RawMessage)
 	}
 	filter := map[string]bool{}
 	for _, n := range in.ToolNames {
-		norm := strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(n), "osl-"), "-", "_")
-		if norm != "" {
+		if norm := strings.TrimSpace(n); norm != "" {
 			filter[norm] = true
 		}
 	}

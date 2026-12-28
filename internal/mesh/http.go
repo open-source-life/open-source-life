@@ -3,7 +3,6 @@ package mesh
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -264,6 +263,32 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		}
 		serveSSE(w, r, "op", false)
 	})
+	mux.HandleFunc("HEAD /api/v1/mesh/blobs/{sha256}", func(w http.ResponseWriter, r *http.Request) {
+		if !requirePeer(w, r) {
+			return
+		}
+		sha, err := validateBlobSHA(r.PathValue("sha256"))
+		if err != nil || n.hasBlob == nil || !n.hasBlob(sha) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("PUT /api/v1/mesh/blobs/{sha256}", func(w http.ResponseWriter, r *http.Request) {
+		if !requirePeer(w, r) {
+			return
+		}
+		if n.saveBlob == nil {
+			writeErr(w, http.StatusNotFound, "not_found", "Blob store unavailable")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBlobBytes)
+		if err := n.ReceiveBlob(r.Context(), r.PathValue("sha256"), r.Body); err != nil {
+			writeErr(w, http.StatusBadRequest, "blob_verify_failed", err.Error())
+			return
+		}
+		writeJSON(w, r, http.StatusOK, map[string]any{"status": "stored"})
+	})
 	mux.HandleFunc("GET /api/v1/mesh/blobs/{sha256}", func(w http.ResponseWriter, r *http.Request) {
 		if !requirePeer(w, r) {
 			return
@@ -348,7 +373,6 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 			writeErr(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
-		go func() { _ = n.SyncPeerOnce(context.Background(), peer.ID, peer.URL) }()
 		writeJSON(w, r, http.StatusOK, peer)
 	})
 	mux.HandleFunc("DELETE /api/v1/mesh/peers/{id}", func(w http.ResponseWriter, r *http.Request) {

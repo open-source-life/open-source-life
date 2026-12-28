@@ -8,6 +8,7 @@
 		type TimeEntry
 	} from '$lib/time-tracking';
 	import Icon from './Icon.svelte';
+	import TimerStopButton from './TimerStopButton.svelte';
 
 	let description = $state('');
 	let inputFocused = $state(false);
@@ -109,16 +110,14 @@
 					<span class="timer-live-clock tabular">{formatTimerClock(appStore.timeTracker.elapsedMs)}</span>
 				</button>
 				{#if appStore.canEdit}
-					<button
-						type="button"
-						class="timer-action-btn is-stop"
-						aria-label="Stop active timer"
-						title="Stop timer"
+					<TimerStopButton
+						entry={activeTimer}
+						nowMs={appStore.timeTracker.nowMs}
 						disabled={appStore.timeTracker.busy}
-						onclick={() => void appStore.timeTracker.stopTimer(activeTimer)}
-					>
-						<Icon name="square" size={14} />
-					</button>
+						iconSize={14}
+						ariaLabel="Stop active timer"
+						onStop={(endISO) => void appStore.timeTracker.stopTimer(activeTimer, endISO)}
+					/>
 				{/if}
 			</div>
 		{:else if canStart}
@@ -475,16 +474,6 @@
 	.timer-action-btn:active:not(:disabled) {
 		border-radius: var(--radius-btn-pressed-xs);
 		transform: scale(0.95);
-	}
-
-	.timer-action-btn.is-stop {
-		border-radius: var(--radius-btn-selected-sm);
-		background: var(--tone-danger-solid);
-		color: var(--tone-danger-solid-fg);
-	}
-
-	.timer-action-btn.is-stop:hover:not(:disabled) {
-		background: var(--tone-danger-solid-hover);
 	}
 
 	.timer-action-btn:disabled {

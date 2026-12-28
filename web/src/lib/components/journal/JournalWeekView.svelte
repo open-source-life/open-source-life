@@ -130,29 +130,64 @@
 		allDataMetrics: []
 	});
 
+	let lastWeekScopeKey = '';
 	let lastSyncKey = '';
 	$effect(() => {
+		const weekScopeKey = isNewDraft ? `new:${weekId}:${draftSeq}` : `week:${weekId}`;
 		const syncKey = isNewDraft
-			? `new:${weekId}:${draftSeq}`
+			? weekScopeKey
 			: `week:${weekId}:${JSON.stringify(journal.data.weeks[weekId] ?? null)}`;
 		if (syncKey === lastSyncKey) return;
+		const scopeChanged = weekScopeKey !== lastWeekScopeKey;
+		lastWeekScopeKey = weekScopeKey;
 		lastSyncKey = syncKey;
 
 		const next = isNewDraft
 			? createNewWeekDraft(weekId, journal.data, draftTemplate)
 			: createDraftFromWeek(weekId, journal.data);
 
-		draft = cloneDraft(next);
-		baselineDraft = cloneDraft(next);
-		errorMsg = '';
-		confirmDelete = false;
-		metricsEditorOpen = isNewDraft;
+		if (scopeChanged) {
+			draft = cloneDraft(next);
+			baselineDraft = cloneDraft(next);
+			errorMsg = '';
+			confirmDelete = false;
+			metricsEditorOpen = isNewDraft;
 
-		if (isNewDraft) {
-			void tick().then(() => {
-				titleInputEl?.focus({ preventScroll: true });
-			});
+			if (isNewDraft) {
+				void tick().then(() => {
+					titleInputEl?.focus({ preventScroll: true });
+				});
+			}
+			return;
 		}
+
+		// Live update for the currently open week: never collapse the editor or clobber unsaved edits.
+		untrack(() => {
+			if (!isDraftDirty(draft, baselineDraft)) {
+				draft = cloneDraft(next);
+				baselineDraft = cloneDraft(next);
+				return;
+			}
+			// Preserve user edits while streaming fresh live values into untouched metric readings.
+			const prevBaselineByKey = new Map(baselineDraft.metrics.map((m) => [m.key, m]));
+			const nextByKey = new Map(next.metrics.map((m) => [m.key, m]));
+			draft.metrics = draft.metrics.map((m) => {
+				const prevBase = prevBaselineByKey.get(m.key);
+				const fresh = nextByKey.get(m.key);
+				if (!prevBase || !fresh) return m;
+				const sameValue = m.value.trim() === prevBase.value.trim();
+				const sameValues =
+					m.values.length === prevBase.values.length &&
+					m.values.every((v, i) => v.trim() === prevBase.values[i].trim());
+				if (!sameValue && !sameValues) return m;
+				return {
+					...m,
+					...(sameValue ? { value: fresh.value } : {}),
+					...(sameValues ? { values: [...fresh.values] } : {})
+				};
+			});
+			baselineDraft = cloneDraft(next);
+		});
 	});
 
 	$effect(() => {
@@ -217,7 +252,9 @@
 	});
 
 	let preview = $state.raw<import('$lib/journal/model').MeasuredMetric[] | null>(null);
-	let liveMetrics = $derived((canEditDoc && preview) || week?.metrics || []);
+	let liveMetrics = $derived(
+		(canEditDoc && (isNewDraft || isDirty) && preview) || week?.metrics || (canEditDoc && preview) || []
+	);
 	$effect(() => {
 		if (!canEditDoc) { preview = null; return; }
 		const existing = journal.data.weeks[isNewDraft ? normalizedDraftWeekId : weekId];
@@ -231,13 +268,15 @@
 		return () => { clearTimeout(timer); controller.abort(); };
 	});
 
- // Live-evaluate any formula metrics against this week's actual stream records (debounced).
+	// Live-evaluate any formula metrics against this week's actual stream records (debounced),
+	// and keep re-evaluating on stream updates and live timer ticks.
 	$effect(() => {
 		if (!canEditDoc || !draftWeekValid) {
 			formulaEvals = {};
 			return;
 		}
 		const targetWeekId = normalizedDraftWeekId;
+		void appStore.recordRefreshSignal;
 		const hasAnyFormula = draft.metrics.some((m) => m.formula.trim().length > 0);
 		if (!hasAnyFormula) {
 			formulaEvals = {};
@@ -268,6 +307,55 @@
 		return () => {
 			clearTimeout(timer);
 			controller.abort();
+		};
+	});
+
+	// While a timer is running, stream live formula evaluations continuously for open/draft formulas.
+	$effect(() => {
+		if (!canEditDoc || !draftWeekValid || !appStore.timeTracker.isRunning) return;
+		const hasAnyFormula = draft.metrics.some((m) => m.formula.trim().length > 0);
+		if (!hasAnyFormula || (!isNewDraft && !isDirty && !metricsEditorOpen)) return;
+		const targetWeekId = normalizedDraftWeekId;
+		const payload = buildEvaluationPayload(draft.metrics);
+		let stopped = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		let ctrl: AbortController | null = null;
+		const schedule = (delayMs: number) => {
+			if (stopped) return;
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(async () => {
+				timer = null;
+				if (stopped) return;
+				if (typeof document !== 'undefined' && document.hidden) return;
+				ctrl?.abort();
+				ctrl = new AbortController();
+				try {
+					const res = await appStore.api.evaluateJournalMetrics(targetWeekId, payload, ctrl.signal);
+					if (stopped || ctrl.signal.aborted) return;
+					const next: Record<string, LiveFormulaEval> = {};
+					for (const r of res?.results ?? []) {
+						next[r.key] = r;
+					}
+					formulaEvals = next;
+				} catch {
+					// Ignore abort / transient offline errors cleanly
+				}
+				schedule(1000);
+			}, delayMs);
+		};
+		const onWake = () => {
+			if (stopped || (typeof document !== 'undefined' && document.hidden)) return;
+			schedule(0);
+		};
+		schedule(1000);
+		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onWake);
+		if (typeof window !== 'undefined') window.addEventListener('focus', onWake);
+		return () => {
+			stopped = true;
+			if (timer) clearTimeout(timer);
+			ctrl?.abort();
+			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onWake);
+			if (typeof window !== 'undefined') window.removeEventListener('focus', onWake);
 		};
 	});
 

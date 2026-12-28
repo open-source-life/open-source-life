@@ -268,3 +268,66 @@ func TestSearchAppliesMetadataBeforeLimit(t *testing.T) {
 		t.Fatalf("metadata filters: %+v %v", hits, err)
 	}
 }
+
+func TestWriteUniqueFileAvoidsOverwrites(t *testing.T) {
+	ctx := context.Background()
+	ks, root, _ := openTestStore(t)
+
+	first, err := ks.WriteUniqueFile(ctx, "Untitled.md", strings.NewReader("Note 1"), "text/markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Path != "Untitled.md" {
+		t.Fatalf("first path = %q, want Untitled.md", first.Path)
+	}
+
+	second, err := ks.WriteUniqueFile(ctx, "Untitled.md", strings.NewReader("Note 2"), "text/markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Path != "Untitled 2.md" {
+		t.Fatalf("second path = %q, want Untitled 2.md", second.Path)
+	}
+
+	third, err := ks.WriteUniqueFile(ctx, "Untitled.md", strings.NewReader("Note 3"), "text/markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Path != "Untitled 3.md" {
+		t.Fatalf("third path = %q, want Untitled 3.md", third.Path)
+	}
+
+	// Case-insensitive collision avoidance protects macOS/Windows mesh peers too.
+	fourth, err := ks.WriteUniqueFile(ctx, "untitled.md", strings.NewReader("Note 4"), "text/markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fourth.Path != "untitled 4.md" {
+		t.Fatalf("fourth path = %q, want untitled 4.md", fourth.Path)
+	}
+
+	// Verify none of the earlier notes were overwritten.
+	for path, want := range map[string]string{
+		"Untitled.md":   "Note 1",
+		"Untitled 2.md": "Note 2",
+		"Untitled 3.md": "Note 3",
+		"untitled 4.md": "Note 4",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+		if err != nil || string(raw) != want {
+			t.Fatalf("%s = %q (err=%v), want %q", path, string(raw), err, want)
+		}
+	}
+
+	// Nested directories preserve folder prefix and extension.
+	if _, err := ks.WriteUniqueFile(ctx, "Notes/Draft.md", strings.NewReader("A"), "text/markdown"); err != nil {
+		t.Fatal(err)
+	}
+	nested, err := ks.WriteUniqueFile(ctx, "Notes/Draft.md", strings.NewReader("B"), "text/markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nested.Path != "Notes/Draft 2.md" {
+		t.Fatalf("nested path = %q, want Notes/Draft 2.md", nested.Path)
+	}
+}

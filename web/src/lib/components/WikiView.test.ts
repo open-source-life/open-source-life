@@ -144,7 +144,75 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 			(b) => b.textContent?.trim() === 'Save'
 		)!;
 		saveBtn.click();
-		await vi.waitFor(() => expect(putSpy).toHaveBeenCalledWith('Quick idea.md', 'Simple and minimal.', 'text/markdown; charset=utf-8'));
+		await vi.waitFor(() =>
+			expect(putSpy).toHaveBeenCalledWith('Quick idea.md', 'Simple and minimal.', 'text/markdown; charset=utf-8', {
+				unique: true
+			})
+		);
+	});
+
+	it('allocates a unique filename instead of overwriting an existing Untitled or same-titled note', async () => {
+		let currentItems = [
+			{ path: 'Untitled.md', name: 'Untitled.md', is_dir: false, size: 20, mime: 'text/markdown' }
+		];
+		const savedBodies = new Map<string, string>([['Untitled.md', 'First note']]);
+		vi.spyOn(appStore.api, 'getWikiTree').mockImplementation(async () => ({
+			items: currentItems
+		}));
+		vi.spyOn(appStore.api, 'getWikiFileText').mockImplementation(async (path) => savedBodies.get(path) ?? '');
+		const putSpy = vi.spyOn(appStore.api, 'putWikiFile').mockImplementation(async (path, body) => {
+			const entry = { path, name: path.split('/').at(-1) || path, is_dir: false, size: String(body).length, mime: 'text/markdown' };
+			savedBodies.set(path, String(body));
+			currentItems = [...currentItems.filter((item) => item.path !== path), entry];
+			return { file: entry };
+		});
+
+		component = mount(WikiView, { target: document.body, props: { active: true } });
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+
+		// Creating a new note with an empty title picks Untitled 2.md and never overwrites Untitled.md.
+		document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
+		flushSync();
+		let titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
+		let bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
+		expect(titleInput.placeholder).toBe('Untitled 2');
+		bodyInput.value = 'Second note';
+		bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		Array.from(document.querySelectorAll<HTMLButtonElement>('.kb-head-actions button'))
+			.find((b) => b.textContent?.trim() === 'Save')!
+			.click();
+		await vi.waitFor(() =>
+			expect(putSpy).toHaveBeenCalledWith('Untitled 2.md', 'Second note', 'text/markdown; charset=utf-8', {
+				unique: true
+			})
+		);
+		await flushAsync();
+
+		// Explicitly typing "Untitled" when Untitled.md and Untitled 2.md exist creates Untitled 3.md instead.
+		document.querySelector<HTMLButtonElement>('[aria-label="New note"]')!.click();
+		flushSync();
+		titleInput = document.querySelector<HTMLInputElement>('[aria-label="Note title"]')!;
+		bodyInput = document.querySelector<HTMLTextAreaElement>('[aria-label="Note content"]')!;
+		expect(titleInput.placeholder).toBe('Untitled 3');
+		titleInput.value = 'Untitled';
+		titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+		bodyInput.value = 'Third note';
+		bodyInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		Array.from(document.querySelectorAll<HTMLButtonElement>('.kb-head-actions button'))
+			.find((b) => b.textContent?.trim() === 'Save')!
+			.click();
+		await vi.waitFor(() =>
+			expect(putSpy).toHaveBeenCalledWith('Untitled 3.md', 'Third note', 'text/markdown; charset=utf-8', {
+				unique: true
+			})
+		);
+		expect(savedBodies.get('Untitled.md')).toBe('First note');
+		expect(savedBodies.get('Untitled 2.md')).toBe('Second note');
+		expect(savedBodies.get('Untitled 3.md')).toBe('Third note');
 	});
 
 	it('links empty vault state to New note, Open vault in Obsidian, and Vault settings for owners', async () => {

@@ -229,6 +229,7 @@ export interface ParsedJournal {
 	label: string;
 	baselinePages: Map<string, BaselinePage>;
 	today: number;
+	live?: boolean;
 }
 
 export interface ChartDayBar {
@@ -479,13 +480,14 @@ export interface JournalView {
 	label: string;
 	today: number;
 	baselinePages: Record<string, BaselinePage>;
+	live?: boolean;
 }
 
 export function hydrateJournal(view: JournalView): ParsedJournal {
 	const {data, label, today} = view;
 	const weeks = view.weeks.map(week => ({...data.weeks[week.id], ...week}));
 	const latest = weeks.find(week => week.id === view.latestId) ?? null;
-	return {data, weeks, latest, label, today, baselinePages: new Map(Object.entries(view.baselinePages))};
+	return {data, weeks, latest, label, today, live: Boolean(view.live), baselinePages: new Map(Object.entries(view.baselinePages))};
 }
 
 export function buildMetricChart(metric: MeasuredMetric, prior: MeasuredMetric | undefined, days: string[]): MetricChartModel {

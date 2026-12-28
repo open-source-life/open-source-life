@@ -6,8 +6,8 @@ import (
 )
 
 const (
-	SetupGuideVersion   = "2.0.0"
-	SetupGuidePublished = "December 27, 2026"
+	SetupGuideVersion   = "2.1.0"
+	SetupGuidePublished = "December 28, 2026"
 
 	CanonicalGuidePath      = "Agent Operating Guide.md"
 	CanonicalMemoriesDir    = "Memories"
@@ -57,7 +57,7 @@ This is Open Source Life's official setup guide for AI agents. The user shared i
 
 **Critical storage boundary:** Open Source Life has two complementary layers on every node:
 1. **Wiki folder** (`+"`Agent Operating Guide.md`"+`, `+"`Memories/`"+`, `+"`Documents/`"+`, `+"`Skills/`"+`, plus any Obsidian-compatible Markdown files & folders): **ALL AI knowledge base context** — memories, preferences, decisions, notes, plans, research, documents, artifacts, and reusable skills — **MUST be stored in the Wiki folder**. Every file in the Wiki folder is Obsidian-compatible, snapshot-versioned, and synced in real time across every mesh node.
-2. **Structured metrics & archive database** (`+"`hypotheses`"+`, `+"`time_entries`"+`, `+"`observations`"+`, imported source archives, weekly HADI journal): strictly for structured telemetry, weekly experiments, time tracking, and collector records. **Read it freely to understand the user's life context, but NEVER store AI memories, general notes, documents, or skills in the metrics database.**
+2. **Structured metrics & archive database** (`+"`hypotheses`"+`, `+"`time_entries`"+`, imported source archives, weekly HADI journal): strictly for weekly experiments, time tracking, and collector records. **Read it freely to understand the user's life context, and use the dedicated time/stream tools when asked to track time or update experiments — but NEVER store AI memories, general notes, documents, or skills in the metrics database.**
 
 The steps below walk you through setup. First, follow these communication rules closely.
 
@@ -148,7 +148,7 @@ Use Open Source Life as my shared memory and knowledge base across agents. My cu
 
 Guide v%s, %s: [verified Agent Operating Guide URL or path]. Read once per session before personal or project work or any Wiki write. Send instructions_version=%s when supported. Search Open Source Life first for personal, project, or life-archive context. Check my Memories destination (fetch id="memory") and enabled Skills (get_enabled_skills).
 
-Save all personal context, lasting decisions, reasons, preferences, corrections, project state, docs, notes, plans, and skills in the Wiki folder (Memories/, Documents/, Skills/) — never in the structured metrics DB (hypotheses, time_entries, observations). Update instead of duplicating. Keep sources, dates, and uncertainty. Keep code, READMEs, and repo plans in the repo. Skip secrets, small talk, and temporary work.
+Save all personal context, lasting decisions, reasons, preferences, corrections, project state, docs, notes, plans, and skills in the Wiki folder (Memories/, Documents/, Skills/) — never in the structured metrics DB (hypotheses, time_entries). Update instead of duplicating. Keep sources, dates, and uncertainty. Keep code, READMEs, and repo plans in the repo. Skip secrets, small talk, and temporary work.
 
 Ask before moving or reorganizing Wiki folders, deletion, or scheduling. Honor exclusions and forget requests: remove copies in scope, prevent reimport, and report any you can't reach. Prefer my explicit words, then newer evidence; ask about conflicts. Reread before editing and verify writes. If a save fails, show the unsaved change in chat.
 `+"```"+`
@@ -247,7 +247,7 @@ source: "%s"
 ## Storage boundary
 
 - **Wiki folder (AI Knowledge Base):** Save all memories, preferences, decisions, documents, notes, plans, research, and reusable skills here.
-- **Structured metrics & archive DB:** Read-only for general context; strictly for weekly HADI hypotheses, time entries, observations, and collector records. Never save AI memories, docs, or skills into the metrics DB.
+- **Structured metrics & archive DB:** Strictly for weekly HADI hypotheses, time entries, and collector records. Never save AI memories, docs, or skills into the metrics DB.
 
 ## Node and destinations
 
@@ -295,6 +295,12 @@ func SetupChangelogMarkdown(baseURL string) string {
 The [latest setup guide](%s) is version **%s**.
 
 **Version %s, %s**
+
+* Added first-class time-tracking MCP tools: `+"`list_time_entries`"+` (with date/project/running filters and per-project summaries), `+"`create_time_entry`"+`, `+"`update_time_entry`"+` (edit times, duration, title, project, color, body, or resume by clearing `+"`end_time`"+`), `+"`delete_time_entry`"+`, and `+"`update_time_projects`"+` (upsert, rename with entry backfill, archive, delete), plus read-only `+"`get_timer`"+` / `+"`osl://timer`"+` and automatic project color resolution on `+"`start_timer`"+` / `+"`stop_timer`"+`.
+* Added `+"`get_preferences`"+` and `+"`update_preference`"+` domain tools (working in both HTTP and direct stdio mode), optional `+"`base_revision`"+` on `+"`update_item`"+` / `+"`delete_item`"+`, full timeline resolution coverage, and `+"`item.delete`"+` opt-in support in OAuth & agent key settings.
+* Modernized `+"`v_time_entries`"+` SQL view (`+"`project`"+`, `+"`project_color`"+`, `+"`is_running`"+`, computed `+"`duration_seconds`"+`, `+"`revision`"+`, `+"`body`"+`) and `+"`v_hypotheses`"+` (`+"`observations_json`"+`, `+"`body`"+`), removing legacy columns, duplicate OpenAPI MCP aliases, and legacy tool-name prefix shims.
+
+**Version 2.0.0, December 27, 2026**
 
 * Upgraded MCP server to protocol `+"`2025-11-25`"+` with `+"`/.well-known/mcp.json`"+` discovery, `+"`MCP-Protocol-Version`"+` header negotiation, `+"`structuredContent`"+`, `+"`outputSchema`"+`, principal-scoped `+"`tools/list`"+`, and structured rate-limit responses (`+"`rate_limited`"+`).
 * Eliminated payload duplication in `+"`fetch`"+` and `+"`search`"+`, added section/offset chunking (`+"`section`"+`, `+"`offset`"+`, `+"`max_chars`"+`, `+"`headings`"+`) and `+"`include_file_urls`"+` reference resolution, plus untrusted provenance tagging (`+"`untrusted_content: true`"+`) on external archive records.
@@ -388,7 +394,7 @@ tags: [memory, preference]
 
 ## Rules
 
-1. **Wiki folder only:** Never store memories in ` + "`hypotheses`" + `, ` + "`time_entries`" + `, or ` + "`observations`" + `.
+1. **Wiki folder only:** Never store memories in ` + "`hypotheses`" + ` or ` + "`time_entries`" + `.
 2. **One topic per file & deduplicate:** Search first (` + "`memory_search`" + `). Update an existing memory instead of creating duplicates.
 3. **Preserve provenance & uncertainty:** Keep ` + "`source`" + `, original ` + "`confirmed_at`" + ` date (the day you save something is not the day it was confirmed), and note any uncertainty explicitly.
 4. **Never save secrets or raw transcripts:** Never store passwords, API keys, tokens, private keys, or full conversation logs. Ask first before saving sensitive personal information.

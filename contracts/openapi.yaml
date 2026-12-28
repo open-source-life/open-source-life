@@ -527,7 +527,6 @@ paths:
   /api/v1/records/{id}/history:
     get:
       operationId: getRecordHistory
-      x-mcp-tool: get_record_history
       summary: Read retained immutable record history
       description: Read retained immutable record snapshots as a RecordPage. Unknown source event times remain null. Authored
         change events are read separately through item history.
@@ -663,7 +662,6 @@ paths:
   /api/v1/items/{id}/history:
     get:
       operationId: getItemHistory
-      x-mcp-tool: get_item_history
       summary: Read the item revision history including tombstones and conflict-resolution revisions
       description: Read the item revision history including tombstones and conflict-resolution revisions.
       responses:
@@ -1255,7 +1253,6 @@ paths:
   /api/v1/records/{id}/revisions/{rev}:
     get:
       operationId: getRecordRevision
-      x-mcp-tool: get_record_revision
       summary: Read the exact retained historical record revision; never substitute current content
       description: Read the exact retained historical record revision; never substitute current content.
       responses:
@@ -1292,7 +1289,6 @@ paths:
   /api/v1/items/{id}/revisions/{rev}:
     get:
       operationId: getItemRevision
-      x-mcp-tool: get_item_revision
       summary: Read the exact immutable authored item revision
       description: Read the exact immutable authored item revision.
       responses:
@@ -1361,7 +1357,6 @@ paths:
   /api/v1/preferences:
     get:
       operationId: getPreferences
-      x-mcp-tool: get_preferences
       summary: Read durable owner preferences
       description: Read durable owner preferences. Save through preferences.update operations, with revision and idempotency
         checks.
@@ -1845,7 +1840,6 @@ paths:
   /api/v1/wiki/tree:
     get:
       operationId: getWikiTree
-      x-mcp-tool: get_wiki_tree
       summary: List live wiki folder or point-in-time snapshot
       parameters:
       - in: query
@@ -1916,6 +1910,12 @@ paths:
         required: true
         schema:
           type: string
+      - in: query
+        name: unique
+        required: false
+        description: When true, allocate a non-colliding sibling filename instead of overwriting an existing file
+        schema:
+          type: boolean
       responses:
         '200':
           description: Saved file metadata
@@ -1995,7 +1995,6 @@ paths:
   /api/v1/wiki/snapshots:
     get:
       operationId: listWikiSnapshots
-      x-mcp-tool: list_wiki_snapshots
       summary: List recorded wiki snapshot timestamps or single-file history
       parameters:
       - in: query
@@ -2065,7 +2064,6 @@ paths:
   /api/v1/wiki/search:
     get:
       operationId: searchWiki
-      x-mcp-tool: search_wiki
       summary: Search Wiki files using FTS5 BM25 fused with OpenAI semantic embeddings when configured
       parameters:
       - name: q
@@ -2234,6 +2232,7 @@ paths:
                   label: {type: string}
                   today: {type: integer, format: int64}
                   baselinePages: {type: object, additionalProperties: true}
+                  live: {type: boolean}
   /api/v1/journal/preview:
     post:
       operationId: previewJournal
