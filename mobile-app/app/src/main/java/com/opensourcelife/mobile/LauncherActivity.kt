@@ -687,17 +687,15 @@ class LauncherActivity : AppCompatActivity() {
     private fun submitInlineNote() {
         val body = ui.noteInput.text?.toString().orEmpty()
         if (body.isBlank()) return
+        val queued = runCatching { mediaQueue.enqueueNote(body = body) }
+        if (queued.isFailure) {
+            showRecordStatus(getString(R.string.launcher_note_failed))
+            return
+        }
         ui.noteInput.setText("")
         hideNoteKeyboard()
         showRecordStatus(getString(R.string.launcher_record_saving), autoHide = false)
-        io.execute {
-            val queued = runCatching { mediaQueue.enqueueNote(body = body) }
-            if (queued.isFailure) {
-                mainHandler.post { showRecordStatus(getString(R.string.launcher_note_failed)) }
-                return@execute
-            }
-            flushPendingRecordingsSync(silent = false)
-        }
+        io.execute { flushPendingRecordingsSync(silent = false) }
     }
 
     private fun stopActiveCaptureAndResetPreview() {

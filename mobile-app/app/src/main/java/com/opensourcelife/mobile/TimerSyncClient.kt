@@ -7,7 +7,6 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
@@ -44,7 +43,8 @@ data class TimerState(
 ) {
     fun todayTotalMs(nowMs: Long = System.currentTimeMillis()): Long {
         val r = running ?: return todayCompletedMs
-        val dayStart = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val zone = ZoneId.systemDefault()
+        val dayStart = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
         val effectiveStart = maxOf(r.startEpochMs, dayStart)
         val runningToday = maxOf(0L, nowMs - effectiveStart)
         return todayCompletedMs + runningToday

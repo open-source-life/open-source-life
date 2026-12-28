@@ -479,7 +479,6 @@ class LauncherTest {
             assertTrue(saveBtn.isEnabled)
 
             saveBtn.performClick()
-            Thread.sleep(150)
             shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals("", input.text.toString())
