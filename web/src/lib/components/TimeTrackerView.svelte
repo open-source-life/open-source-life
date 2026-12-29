@@ -7,6 +7,7 @@
 		buildTimeSummary,
 		entryDurationMs,
 		exportEntriesCSV,
+		findPreviousEntryEndMs,
 		formatCompactDuration,
 		formatTimeOfDay,
 		formatTimerClock,
@@ -26,7 +27,8 @@
 	import ProjectPicker from './ProjectPicker.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Skeleton from './Skeleton.svelte';
-	import TimerStopButton from './TimerStopButton.svelte';
+	import TimerRecentChips from './TimerRecentChips.svelte';
+	import TimerTimeAction from './TimerTimeAction.svelte';
 
 	const tracker = appStore.timeTracker;
 	const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -68,6 +70,7 @@
 	let manualProjectColor = $state('');
 	let manualDate = $state(localDateKey(Date.now()));
 	let manualStart = $state('');
+	let manualExactStartMs = $state<number | null>(null);
 	let manualEnd = $state('');
 	let manualDuration = $state('30m');
 	let manualError = $state('');
@@ -79,6 +82,7 @@
 	let editProjectColor = $state('');
 	let editDate = $state('');
 	let editStart = $state('');
+	let editExactStartMs = $state<number | null>(null);
 	let editEnd = $state('');
 	let editDuration = $state('');
 	let editBody = $state('');
@@ -134,26 +138,6 @@
 			draftDescription = carried;
 		}
 	}
-
-	// Clear local timer drafts & view state whenever switching vaults.
-	let lastEpoch = appStore.vaultEpoch;
-	$effect(() => {
-		const epoch = appStore.vaultEpoch;
-		if (epoch === lastEpoch) return;
-		lastEpoch = epoch;
-		cancelPendingDescSave();
-		draftDescription = '';
-		draftProject = '';
-		draftProjectColor = '';
-		lastSyncedActiveId = null;
-		filterProject = '';
-		expandedGroups = {};
-		editingId = null;
-		confirmDeleteId = null;
-		manualOpen = false;
-		startAdjustOpen = false;
-		confirmDiscard = false;
-	});
 
 	// Keep the timer card synced with the currently running entry across devices
 	$effect(() => {
@@ -259,7 +243,7 @@
 		await tracker.stopTimer(tracker.activeEntry ?? active, endISO);
 	}
 
-	async function handleStartOrStop() {
+	async function handleStartOrStop(startISO?: string) {
 		if (!canEdit || tracker.busy) return;
 		cancelPendingDescSave();
 		if (active) {
@@ -269,7 +253,8 @@
 		await tracker.startTimer({
 			description: draftDescription,
 			project: draftProject,
-			projectColor: draftProjectColor
+			projectColor: draftProjectColor,
+			startISO
 		});
 	}
 
@@ -314,11 +299,13 @@
 		startAdjustOpen = !startAdjustOpen;
 	}
 
-	async function applyStartAdjust(minutesEarlier?: number) {
+	async function applyStartAdjust(minutesEarlier?: number, explicitStartMs?: number) {
 		if (!active || !canEdit) return;
 		startAdjustError = '';
 		let nextStart: Date | null = null;
-		if (minutesEarlier !== undefined) {
+		if (explicitStartMs !== undefined) {
+			nextStart = new Date(Math.min(explicitStartMs, Date.now()));
+		} else if (minutesEarlier !== undefined) {
 			const candidateMs = active.startMs - minutesEarlier * 60_000;
 			nextStart = new Date(Math.min(candidateMs, Date.now()));
 		} else {
@@ -334,7 +321,7 @@
 		}
 		await tracker.updateEntry(active, { startISO: nextStart.toISOString() });
 		startAdjustTime = formatTimeOfDay(nextStart.getTime());
-		if (minutesEarlier === undefined) startAdjustOpen = false;
+		if (minutesEarlier === undefined || explicitStartMs !== undefined) startAdjustOpen = false;
 	}
 
 	async function applySuggestion(entry: TimeEntry) {
@@ -391,6 +378,7 @@
 			const start = now - 30 * 60_000;
 			manualDate = localDateKey(start);
 			manualStart = formatTimeOfDay(start);
+			manualExactStartMs = null;
 			manualEnd = formatTimeOfDay(now);
 			manualDuration = '30m';
 			manualDescription = '';
@@ -404,6 +392,7 @@
 
 	function applyManualDurationPreset(preset: string) {
 		manualDuration = preset;
+		manualExactStartMs = null;
 		const durMs = parseDurationInput(preset);
 		if (durMs !== null) {
 			const endDate = parseTimeOnDate(manualDate, manualEnd) ?? new Date();
@@ -414,16 +403,42 @@
 		}
 	}
 
+	function snapManualStartToLastEnd(endMs: number) {
+		manualDate = localDateKey(endMs);
+		manualStart = formatTimeOfDay(endMs);
+		manualExactStartMs = endMs;
+		const endDate = parseTimeOnDate(manualDate, manualEnd);
+		if (endDate && endDate.getTime() >= endMs) {
+			manualDuration = formatCompactDuration(endDate.getTime() - endMs);
+		} else {
+			const nowMs = Date.now();
+			if (nowMs >= endMs) {
+				manualEnd = formatTimeOfDay(nowMs);
+				manualDuration = formatCompactDuration(nowMs - endMs);
+			}
+		}
+	}
+
 	function syncManualFromDuration() {
 		const durMs = parseDurationInput(manualDuration);
-		const startDate = parseTimeOnDate(manualDate, manualStart);
+		const startDate =
+			manualExactStartMs !== null &&
+			manualDate === localDateKey(manualExactStartMs) &&
+			manualStart === formatTimeOfDay(manualExactStartMs)
+				? new Date(manualExactStartMs)
+				: parseTimeOnDate(manualDate, manualStart);
 		if (durMs !== null && startDate) {
 			manualEnd = formatTimeOfDay(startDate.getTime() + durMs);
 		}
 	}
 
 	function syncManualFromTimes() {
-		const startDate = parseTimeOnDate(manualDate, manualStart);
+		const startDate =
+			manualExactStartMs !== null &&
+			manualDate === localDateKey(manualExactStartMs) &&
+			manualStart === formatTimeOfDay(manualExactStartMs)
+				? new Date(manualExactStartMs)
+				: parseTimeOnDate(manualDate, manualStart);
 		const endDate = parseTimeOnDate(manualDate, manualEnd);
 		if (startDate && endDate && endDate.getTime() >= startDate.getTime()) {
 			manualDuration = formatCompactDuration(endDate.getTime() - startDate.getTime());
@@ -434,7 +449,12 @@
 		event.preventDefault();
 		if (!canEdit || tracker.busy) return;
 		manualError = '';
-		const startDate = parseTimeOnDate(manualDate, manualStart);
+		const startDate =
+			manualExactStartMs !== null &&
+			manualDate === localDateKey(manualExactStartMs) &&
+			manualStart === formatTimeOfDay(manualExactStartMs)
+				? new Date(manualExactStartMs)
+				: parseTimeOnDate(manualDate, manualStart);
 		if (!startDate) {
 			manualError = 'Invalid start time.';
 			return;
@@ -483,6 +503,7 @@
 		editProjectColor = entry.projectColor;
 		editDate = localDateKey(entry.startMs);
 		editStart = formatTimeOfDay(entry.startMs);
+		editExactStartMs = null;
 		editEnd = entry.endMs !== null ? formatTimeOfDay(entry.endMs) : '';
 		editDuration = formatCompactDuration(entryDurationMs(entry, tracker.nowMs));
 		editBody = entry.body;
@@ -531,10 +552,31 @@
 		}
 	}
 
+	function snapEditStartToLastEnd(endMs: number, entry: TimeEntry) {
+		editDate = localDateKey(endMs);
+		editStart = formatTimeOfDay(endMs);
+		editExactStartMs = endMs;
+		const endDate = editEnd.trim() ? parseTimeOnDate(editDate, editEnd) : null;
+		const effectiveEndMs =
+			endDate !== null
+				? endDate.getTime() < endMs
+					? endDate.getTime() + 86_400_000
+					: endDate.getTime()
+				: entry.endMs ?? tracker.nowMs;
+		if (effectiveEndMs >= endMs) {
+			editDuration = formatCompactDuration(effectiveEndMs - endMs);
+		}
+	}
+
 	async function saveEdit(entry: TimeEntry) {
 		if (!canEdit || tracker.busy) return;
 		editError = '';
-		const startDate = parseTimeOnDate(editDate, editStart);
+		const startDate =
+			editExactStartMs !== null &&
+			editDate === localDateKey(editExactStartMs) &&
+			editStart === formatTimeOfDay(editExactStartMs)
+				? new Date(editExactStartMs)
+				: parseTimeOnDate(editDate, editStart);
 		if (!startDate) {
 			editError = 'Invalid start time.';
 			return;
@@ -683,25 +725,29 @@
 				</div>
 
 				{#if active}
-					<TimerStopButton
+					<TimerTimeAction
+						mode="stop"
 						entry={active}
 						nowMs={tracker.nowMs}
 						disabled={tracker.busy}
-						iconSize={18}
 						ariaLabel="Stop timer"
-						onStop={(endISO) => void handleStopActive(endISO)}
-					/>
+						onCommit={(endISO) => void handleStopActive(endISO)}
+					>
+						<Icon name="square" size={18} />
+					</TimerTimeAction>
 				{:else}
-					<button
-						type="button"
-						class="timer-action-btn"
-						aria-label="Start timer"
-						title="Start timer"
+					<TimerTimeAction
+						mode="start"
+						nowMs={tracker.nowMs}
+						lastEndMs={tracker.lastEntryEndMs}
 						disabled={tracker.busy}
-						onclick={() => void handleStartOrStop()}
+						buttonClass="timer-action-btn"
+						ariaLabel="Start timer"
+						title="Start timer — hold for earlier start time"
+						onCommit={(startISO) => void handleStartOrStop(startISO)}
 					>
 						<Icon name="play" size={18} />
-					</button>
+					</TimerTimeAction>
 				{/if}
 			</form>
 
@@ -777,6 +823,18 @@
 									Set
 								</button>
 							</div>
+							{#if tracker.lastEntryEndMs !== null}
+								<button
+									type="button"
+									class="quick-chip quick-chip-wide tabular"
+									aria-label={`Set start to last entry end (${formatTimeOfDay(tracker.lastEntryEndMs)})`}
+									disabled={tracker.busy || tracker.lastEntryEndMs > tracker.nowMs}
+									onclick={() => void applyStartAdjust(undefined, tracker.lastEntryEndMs!)}
+								>
+									<Icon name="clock" size={13} />
+									<span>Last end · {formatTimeOfDay(tracker.lastEntryEndMs)}</span>
+								</button>
+							{/if}
 							<div class="adjust-quick">
 								{#each [5, 15, 30] as mins (mins)}
 									<button
@@ -813,6 +871,15 @@
 					{/if}
 				</div>
 			</div>
+
+			<TimerRecentChips
+				activities={tracker.quickActivities}
+				nowMs={tracker.nowMs}
+				lastEndMs={tracker.lastEntryEndMs}
+				disabled={tracker.busy}
+				onTintedSurface={Boolean(active)}
+				onLaunch={(entry, startISO) => void tracker.continueEntry(entry, startISO)}
+			/>
 		</section>
 
 		{#if tracker.extraRunningEntries.length > 0}
@@ -905,6 +972,16 @@
 						{preset}
 					</button>
 				{/each}
+				{#if tracker.lastEntryEndMs !== null}
+					<button
+						type="button"
+						class="quick-chip tabular"
+						aria-label={`Set start to last entry end (${formatTimeOfDay(tracker.lastEntryEndMs)})`}
+						onclick={() => snapManualStartToLastEnd(tracker.lastEntryEndMs!)}
+					>
+						Last {formatTimeOfDay(tracker.lastEntryEndMs)}
+					</button>
+				{/if}
 			</div>
 
 			<ProjectPicker
@@ -1052,16 +1129,18 @@
 											</div>
 
 											{#if canEdit}
-												<button
-													type="button"
-													class="row-action-btn"
-													aria-label={`Continue ${group.description || group.project || 'timer'}`}
-													title="Continue"
+												<TimerTimeAction
+													mode="start"
+													nowMs={tracker.nowMs}
+													lastEndMs={tracker.lastEntryEndMs}
 													disabled={tracker.busy}
-													onclick={() => void tracker.continueEntry(primary)}
+													buttonClass="row-action-btn"
+													ariaLabel={`Continue ${group.description || group.project || 'timer'}`}
+													title="Continue — hold for earlier start time"
+													onCommit={(startISO) => void tracker.continueEntry(primary, startISO)}
 												>
 													<Icon name="play" size={14} />
-												</button>
+												</TimerTimeAction>
 											{/if}
 										</div>
 									</div>
@@ -1088,16 +1167,18 @@
 															</span>
 														</button>
 														{#if canEdit}
-															<button
-																type="button"
-																class="row-action-btn is-compact"
-																aria-label="Continue entry"
-																title="Continue"
+															<TimerTimeAction
+																mode="start"
+																nowMs={tracker.nowMs}
+																lastEndMs={tracker.lastEntryEndMs}
 																disabled={tracker.busy}
-																onclick={() => void tracker.continueEntry(sub)}
+																buttonClass="row-action-btn is-compact"
+																ariaLabel="Continue entry"
+																title="Continue — hold for earlier start time"
+																onCommit={(startISO) => void tracker.continueEntry(sub, startISO)}
 															>
 																<Icon name="play" size={13} />
-															</button>
+															</TimerTimeAction>
 														{/if}
 													</div>
 													{#if editingId === sub.id}
@@ -1257,6 +1338,11 @@
 </div>
 
 {#snippet entryEditor(entry: TimeEntry)}
+	{@const prevEndMs = findPreviousEntryEndMs(tracker.entries, {
+		excludeId: entry.id,
+		beforeStartMs: entry.startMs,
+		maxEndMs: entry.endMs ?? tracker.nowMs
+	})}
 	<form
 		class="inline-editor"
 		onsubmit={(e) => {
@@ -1301,6 +1387,7 @@
 						type="text"
 						class="input tabular"
 						bind:value={editStart}
+						oninput={() => (editExactStartMs = null)}
 						onblur={syncEditFromTimes}
 					/>
 				</label>
@@ -1324,6 +1411,18 @@
 					/>
 				</label>
 			</div>
+			{#if prevEndMs !== null}
+				<button
+					type="button"
+					class="quick-chip quick-chip-wide tabular"
+					aria-label={`Set start to last entry end (${formatTimeOfDay(prevEndMs)})`}
+					title="Set start time to previous entry end"
+					onclick={() => snapEditStartToLastEnd(prevEndMs, entry)}
+				>
+					<Icon name="clock" size={13} />
+					<span>Start = Last end · {formatTimeOfDay(prevEndMs)}</span>
+				</button>
+			{/if}
 		</div>
 
 		<textarea
@@ -1464,7 +1563,7 @@
 		color: color-mix(in srgb, currentColor 58%, transparent);
 	}
 
-	.timer-action-btn {
+	.timer-card :global(.timer-action-btn) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -1481,11 +1580,11 @@
 			transform var(--motion-spatial-fast);
 	}
 
-	.timer-action-btn:hover:not(:disabled) {
+	.timer-card :global(.timer-action-btn:hover:not(:disabled)) {
 		background: var(--accent-hover);
 	}
 
-	.timer-action-btn:active:not(:disabled) {
+	.timer-card :global(.timer-action-btn:active:not(:disabled)) {
 		border-radius: var(--radius-btn-pressed-xs);
 		transform: scale(0.95);
 	}
@@ -1692,10 +1791,26 @@
 			transform var(--motion-spatial-fast);
 	}
 
+	.quick-chip-wide {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		flex: 0 0 auto;
+		width: 100%;
+		padding: 0 12px;
+		background: var(--tonal-bg);
+		color: var(--tonal-fg);
+	}
+
 	.quick-chip:hover:not(:disabled),
 	.quick-chip.is-active {
 		background: var(--tonal-bg);
 		color: var(--tonal-fg);
+	}
+
+	.quick-chip-wide:hover:not(:disabled) {
+		background: var(--tonal-bg-hover);
 	}
 
 	.quick-chip.is-active {
@@ -2084,7 +2199,7 @@
 		color: var(--text-faint);
 	}
 
-	.row-action-btn {
+	.days-list :global(.row-action-btn) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -2102,17 +2217,17 @@
 			transform var(--motion-spatial-fast);
 	}
 
-	.row-action-btn.is-compact {
+	.days-list :global(.row-action-btn.is-compact) {
 		width: var(--btn-h-xs);
 		height: var(--btn-h-xs);
 	}
 
-	.row-action-btn:hover:not(:disabled) {
+	.days-list :global(.row-action-btn:hover:not(:disabled)) {
 		background: var(--tonal-bg);
 		color: var(--tonal-fg);
 	}
 
-	.row-action-btn:active:not(:disabled) {
+	.days-list :global(.row-action-btn:active:not(:disabled)) {
 		border-radius: var(--radius-btn-pressed-xs);
 		transform: scale(0.94);
 	}

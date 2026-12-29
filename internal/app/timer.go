@@ -401,9 +401,7 @@ func (a *App) ChangeTimer(ctx context.Context, start bool, cmd TimerCommand, now
 	var err error
 	if start && cmd.StartTime != "" {
 		startAt, err = time.Parse(time.RFC3339Nano, cmd.StartTime)
-		if startAt.After(endAt) {
-			endAt = startAt
-		}
+		endAt = startAt
 	}
 	if !start && cmd.EndTime != "" {
 		endAt, err = time.Parse(time.RFC3339Nano, cmd.EndTime)

@@ -40,7 +40,7 @@ var forbiddenSQLTokens = map[string]bool{
 	// Private/internal/operational tables
 	"collector_secrets": true, "collector_files": true, "collector_sources": true,
 	"mesh_ops": true, "mesh_peers": true, "mesh_witnesses": true,
-	"preferences": true, "meta": true, "drafts": true, "exports": true,
+	"preferences": true, "meta": true, "exports": true,
 	"processing_jobs": true, "processing_results": true, "operations": true,
 	"archive_published": true, "revisions": true, "search": true, "wiki_search": true,
 	"embeddings":   true,

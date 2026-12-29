@@ -11,18 +11,14 @@
 	let { active = true }: { active?: boolean } = $props();
 
 	let lastRefresh = -1;
-	let lastEpoch = appStore.vaultEpoch;
 
 	$effect(() => {
-		const epoch = appStore.vaultEpoch;
 		const refresh = appStore.recordRefreshSignal;
 		if (!active) return;
 		untrack(() => {
-			const epochChanged = epoch !== lastEpoch;
-			const force = epochChanged || (lastRefresh !== -1 && refresh !== lastRefresh);
-			lastEpoch = epoch;
+			const force = lastRefresh !== -1 && refresh !== lastRefresh;
 			lastRefresh = refresh;
-			void journalStore.load(force, { silent: force && !epochChanged });
+			void journalStore.load(force, { silent: force });
 		});
 	});
 

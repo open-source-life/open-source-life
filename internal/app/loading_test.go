@@ -16,7 +16,7 @@ func TestLoadingQueriesUseBoundedIndexes(t *testing.T) {
 	for _, test := range []struct {
 		name, query, index string
 	}{
-		{"history", "SELECT json_set(json,'$.sequence',CAST(seq AS TEXT)) FROM events WHERE item_id='item' AND kind NOT IN ('draft.save','preferences.update','source.changed') ORDER BY seq DESC LIMIT 101", "events_item_history"},
+		{"history", "SELECT json_set(json,'$.sequence',CAST(seq AS TEXT)) FROM events WHERE item_id='item' AND kind NOT IN ('preferences.update','source.changed') ORDER BY seq DESC LIMIT 101", "events_item_history"},
 		{"generation", "SELECT coalesce(max(seq),0) FROM events WHERE kind!='source.changed'", "events_read_generation"},
 		{"collection", "SELECT i.json FROM items i WHERE i.deleted=0 AND i.stream_id='notes' ORDER BY i.updated_at DESC,json_extract(i.json,'$.fields.title') COLLATE NOCASE,i.id LIMIT 101", "items_collection_order"},
 		{"time entries collection", "SELECT i.json FROM items i WHERE i.deleted=0 AND i.stream_id='time_entries' ORDER BY json_extract(i.json,'$.fields.start_time') DESC,i.id LIMIT 101", "items_time_entries_start"},

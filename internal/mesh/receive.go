@@ -115,15 +115,27 @@ func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, 
 				return applied, fmt.Errorf("equivocation detected for author %s at prev %s", op.Author, op.Prev)
 			}
 		}
+		allowed := n.AllowsOp(op.Kind, op.EntityID, op.Payload)
+		if !allowed && !IsPublicKind(op.Kind) {
+			// Excluded unchained operational ops (wiki, collectors, preferences) stay off
+			// this node completely without downloading blobs or writing local state.
+			continue
+		}
 		// A failed transfer must leave the operation eligible for re-delivery.
-		if op.Kind == KindWikiFile {
+		if allowed && op.Kind == KindWikiFile {
 			if err := n.maybePullBlob(ctx, op, fromPeerURL); err != nil {
 				return applied, err
 			}
 		}
+		pendingVal := 1
+		if !allowed {
+			// Preserve chained public ops in mesh_ops so hash-chain and Merkle proofs
+			// stay valid, while holding projection (pending=2) until re-enabled.
+			pendingVal = 2
+		}
 		res, err := n.db.ExecContext(ctx,
-			"INSERT OR IGNORE INTO mesh_ops(id, author, prev, hlc, node_id, kind, entity_id, payload, sig, received_at,pending) VALUES(?,?,?,?,?,?,?,?,?,?,1)",
-			op.ID, op.Author, op.Prev, op.HLC, op.NodeID, op.Kind, op.EntityID, encodeStoredPayload(op.Payload), op.Sig, time.Now().UTC().Format(time.RFC3339Nano),
+			"INSERT OR IGNORE INTO mesh_ops(id, author, prev, hlc, node_id, kind, entity_id, payload, sig, received_at,pending) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+			op.ID, op.Author, op.Prev, op.HLC, op.NodeID, op.Kind, op.EntityID, encodeStoredPayload(op.Payload), op.Sig, time.Now().UTC().Format(time.RFC3339Nano), pendingVal,
 		)
 		if err != nil {
 			return applied, err

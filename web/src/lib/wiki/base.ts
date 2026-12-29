@@ -1,8 +1,6 @@
 import type { WikiEntry } from '../api/types';
 import { displayWikiName, fileExtension } from './tree';
 
-export type BaseLayout = 'table' | 'cards' | 'list' | 'kanban';
-
 export interface BaseSortRule {
 	property: string;
 	direction: 'ASC' | 'DESC';
@@ -14,15 +12,12 @@ export interface BaseGroupRule {
 }
 
 export interface ObsidianBaseView {
-	type: BaseLayout;
-	rawType: string;
 	name: string;
 	filters?: unknown;
 	order?: string[];
 	sort?: BaseSortRule[];
 	groupBy?: BaseGroupRule;
 	limit?: number;
-	image?: string;
 }
 
 export interface ObsidianBase {
@@ -35,7 +30,6 @@ export interface ObsidianBase {
 export interface BaseRow {
 	entry: WikiEntry;
 	values: Record<string, unknown>;
-	image?: string;
 }
 
 export interface BaseGroup {
@@ -228,15 +222,6 @@ export function parseYaml(raw: string): unknown {
 
 // --- Obsidian Bases schema normalization ---
 
-export function normalizeLayoutType(rawType?: string, hasGroupBy = false): BaseLayout {
-	const t = (rawType || '').toLowerCase().trim();
-	if (t === 'cards' || t === 'card' || t === 'gallery' || t === 'grid') return 'cards';
-	if (t === 'list') return 'list';
-	if (t === 'kanban' || t === 'board') return 'kanban';
-	if (t === 'table') return 'table';
-	return hasGroupBy ? 'kanban' : 'table';
-}
-
 function parseGroupRule(raw: unknown): BaseGroupRule | undefined {
 	if (typeof raw === 'string' && raw.trim()) {
 		return { property: raw.trim(), direction: 'ASC' };
@@ -283,8 +268,6 @@ export function parseObsidianBase(raw: string): ObsidianBase {
 				parseGroupRule(v.columnProperty) ??
 				parseGroupRule(v.groupProperty) ??
 				parseGroupRule(v.laneProperty);
-			const rawType = typeof v.type === 'string' ? v.type : 'table';
-			const type = normalizeLayoutType(rawType, Boolean(groupBy));
 			const sort: BaseSortRule[] = Array.isArray(v.sort)
 				? v.sort
 						.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && typeof (s as Record<string, unknown>).property === 'string'))
@@ -294,20 +277,17 @@ export function parseObsidianBase(raw: string): ObsidianBase {
 						}))
 				: [];
 			return {
-				type,
-				rawType,
-				name: typeof v.name === 'string' && v.name.trim() ? v.name.trim() : type[0].toUpperCase() + type.slice(1) + (idx > 0 ? ` ${idx + 1}` : ''),
+				name: typeof v.name === 'string' && v.name.trim() ? v.name.trim() : `Table${idx > 0 ? ` ${idx + 1}` : ''}`,
 				filters: v.filters,
 				order: Array.isArray(v.order) ? v.order.map(String) : undefined,
 				sort: sort.length > 0 ? sort : undefined,
 				groupBy,
-				limit: typeof v.limit === 'number' && v.limit > 0 ? v.limit : undefined,
-				image: typeof v.image === 'string' ? v.image : undefined
+				limit: typeof v.limit === 'number' && v.limit > 0 ? v.limit : undefined
 			};
 		});
 
 	if (views.length === 0) {
-		views.push({ type: 'table', rawType: 'table', name: 'Table' });
+		views.push({ name: 'Table' });
 	}
 
 	return { filters: root.filters, formulas, properties, views };
@@ -697,10 +677,8 @@ export function formatBaseValue(val: unknown): string {
 export function evaluateBaseView(
 	base: ObsidianBase,
 	view: ObsidianBaseView,
-	entries: WikiEntry[],
-	layoutOverride?: BaseLayout
+	entries: WikiEntry[]
 ): EvaluatedBaseView {
-	const layout = layoutOverride ?? view.type;
 	const files = entries.filter(
 		(e) => !e.is_dir && matchesFilter(base.filters, e, base) && matchesFilter(view.filters, e, base)
 	);
@@ -735,17 +713,7 @@ export function evaluateBaseView(
 
 	const limited = view.limit ? sorted.slice(0, view.limit) : sorted;
 
-	// Choose grouping key when groupBy is set or layout is kanban
-	let groupRule = view.groupBy;
-	if (!groupRule && layout === 'kanban') {
-		const preferred = ['status', 'stage', 'column', 'state', 'priority', 'category'];
-		const nonFileCols = colKeys.filter((k) => !k.startsWith('file.'));
-		const candidate =
-			nonFileCols.find((k) => preferred.includes(k.replace(/^note\./, '').toLowerCase())) ??
-			nonFileCols[0] ??
-			'file.folder';
-		groupRule = { property: candidate, direction: 'ASC' };
-	}
+	const groupRule = view.groupBy;
 
 	const rows: BaseRow[] = limited.map((entry) => {
 		const values: Record<string, unknown> = {};
@@ -753,14 +721,7 @@ export function evaluateBaseView(
 		if (groupRule && !(groupRule.property in values)) {
 			values[groupRule.property] = resolveProp(entry, groupRule.property, base);
 		}
-		let image: string | undefined;
-		if (view.image) {
-			const rawImg = resolveProp(entry, view.image, base);
-			if (typeof rawImg === 'string' && rawImg.trim()) {
-				image = rawImg.trim().replace(/^!?\[\[([^\]|]+)(?:\|[^\]]+)?\]\]$/, '$1');
-			}
-		}
-		return { entry, values, image };
+		return { entry, values };
 	});
 
 	if (!groupRule) {

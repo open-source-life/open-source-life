@@ -401,23 +401,10 @@
 		}
 	}
 
-	// Reset disclosures & edit mode cleanly whenever navigating to a different item, record, revision, or vault
-	let lastEpoch = appStore.vaultEpoch;
+	// Reset disclosures & edit mode cleanly whenever navigating to a different item, record, or revision
 	$effect(() => {
-		const epoch = appStore.vaultEpoch;
-		const _navKey = `${epoch}:${mode}:${id}:${revision || ''}`;
+		const _navKey = `${mode}:${id}:${revision || ''}`;
 		void _navKey;
-		if (epoch !== lastEpoch) {
-			lastEpoch = epoch;
-			item = null;
-			record = null;
-			history = [];
-			recordHistory = [];
-			historyNextCursor = null;
-			recordHistoryNextCursor = null;
-			errorMsg = null;
-			historicalMissing = null;
-		}
 		showHistory = false;
 		showInfo = false;
 		editing = false;
@@ -426,7 +413,7 @@
 	});
 
 	$effect(() => {
-		const _deps = [appStore.vaultEpoch, mode, id, revision, mode === 'record' ? appStore.recordRefreshSignal : appStore.refreshSignal];
+		const _deps = [mode, id, revision, mode === 'record' ? appStore.recordRefreshSignal : appStore.refreshSignal];
 		void _deps;
 		if (!editing) {
 			// The loaded content is not a dependency of the request that updates it.

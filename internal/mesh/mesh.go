@@ -74,6 +74,7 @@ type Status struct {
 	HeadSeq            int64     `json:"head_seq"`
 	OpCount            int64     `json:"op_count"`
 	TreeHead           *TreeHead `json:"tree_head,omitempty"`
+	SyncExclude        []string  `json:"sync_exclude,omitempty"`
 	Peers              []Peer    `json:"peers"`
 }
 
@@ -90,8 +91,9 @@ type Config struct {
 	HasBlob       func(sha256 string) bool
 	SaveBlob      func(ctx context.Context, sha256 string, body io.Reader) error
 	OpenBlob      func(ctx context.Context, sha256 string) (io.ReadCloser, error)
-	IsPublic      func() bool
-	SetPublic     func(ctx context.Context, public bool) error
+	IsPublic            func() bool
+	SetPublic           func(ctx context.Context, public bool) error
+	OnSyncPolicyChanged func(ctx context.Context, reenabled []string)
 }
 
 type Node struct {
@@ -108,8 +110,9 @@ type Node struct {
 	hasBlob       func(sha256 string) bool
 	saveBlob      func(ctx context.Context, sha256 string, body io.Reader) error
 	openBlob      func(ctx context.Context, sha256 string) (io.ReadCloser, error)
-	isPublic      func() bool
-	setPublic     func(ctx context.Context, public bool) error
+	isPublic            func() bool
+	setPublic           func(ctx context.Context, public bool) error
+	onSyncPolicyChanged func(ctx context.Context, reenabled []string)
 
 	receiveMu      sync.Mutex
 	writeMu        sync.Mutex
@@ -120,6 +123,7 @@ type Node struct {
 
 	mu               sync.RWMutex
 	clusterKey       string
+	syncExclude      map[string]bool
 	peerPublic       map[string]bool
 	subscribers      map[chan struct{}]struct{}
 	peerCancel       map[string]context.CancelFunc
@@ -229,12 +233,14 @@ func New(cfg Config) (*Node, error) {
 		hasBlob:       cfg.HasBlob,
 		saveBlob:      cfg.SaveBlob,
 		openBlob:      cfg.OpenBlob,
-		isPublic:      cfg.IsPublic,
-		setPublic:     cfg.SetPublic,
-		pubKey:        pub,
-		privKey:       priv,
-		clusterKey:    key,
-		peerPublic:    map[string]bool{},
+		isPublic:            cfg.IsPublic,
+		setPublic:           cfg.SetPublic,
+		onSyncPolicyChanged: cfg.OnSyncPolicyChanged,
+		pubKey:              pub,
+		privKey:             priv,
+		clusterKey:          key,
+		syncExclude:         map[string]bool{},
+		peerPublic:          map[string]bool{},
 		subscribers:   map[chan struct{}]struct{}{},
 		peerCancel:        map[string]context.CancelFunc{},
 		peerSyncMu:        map[string]*sync.Mutex{},
@@ -251,6 +257,7 @@ func New(cfg Config) (*Node, error) {
 	if maxHLC != "" {
 		n.clock.Observe(maxHLC)
 	}
+	n.loadSyncExclude()
 	if err := n.ensureGenesisIdentity(context.Background()); err != nil {
 		return nil, err
 	}

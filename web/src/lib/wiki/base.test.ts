@@ -90,10 +90,10 @@ views:
     filters: 'file.hasTag("active")'
 `;
 
-describe('Obsidian Bases (.base) parser and universal evaluator', () => {
-	it('parses filters, formulas, display names, and all 4 view formats (table, kanban, cards, list)', () => {
+describe('Obsidian Bases (.base) parser and table evaluator', () => {
+	it('parses filters, formulas, display names, sorting, grouping, and limits for views', () => {
 		const base = parseObsidianBase(SAMPLE_BASE);
-		expect(base.views.map((v) => v.type)).toEqual(['table', 'kanban', 'cards', 'list']);
+		expect(base.views.map((v) => v.name)).toEqual(['All Projects', 'Board', 'Gallery', 'Compact']);
 
 		// Table view with formula, displayName, and sort
 		const table = evaluateBaseView(base, base.views[0], ENTRIES);
@@ -102,25 +102,18 @@ describe('Obsidian Bases (.base) parser and universal evaluator', () => {
 		expect(table.rows[0].values['formula.urgency']).toBe('High');
 		expect(table.rows[1].values['formula.urgency']).toBe('Normal');
 
-		// Kanban view grouped by status
-		const kanban = evaluateBaseView(base, base.views[1], ENTRIES);
-		expect(kanban.groups.map((g) => g.key)).toEqual(['Backlog', 'Done', 'In Progress']);
-		expect(kanban.groups[2].rows[0].entry.name).toBe('Alpha.md');
+		// Grouped table view via groupBy
+		const grouped = evaluateBaseView(base, base.views[1], ENTRIES);
+		expect(grouped.groups.map((g) => g.key)).toEqual(['Backlog', 'Done', 'In Progress']);
+		expect(grouped.groups[2].rows[0].entry.name).toBe('Alpha.md');
 
-		// Cards view with `not` filter and `limit`
-		const cards = evaluateBaseView(base, base.views[2], ENTRIES);
-		expect(cards.rows.map((r) => r.entry.name)).toEqual(['Alpha.md', 'Beta.md']);
+		// View with `not` filter and `limit`
+		const limited = evaluateBaseView(base, base.views[2], ENTRIES);
+		expect(limited.rows.map((r) => r.entry.name)).toEqual(['Alpha.md', 'Beta.md']);
 
-		// List view with string filter `file.hasTag("active")`
-		const list = evaluateBaseView(base, base.views[3], ENTRIES);
-		expect(list.rows.map((r) => r.entry.name)).toEqual(['Alpha.md']);
-	});
-
-	it('auto-groups any view cleanly when switched to Kanban layout', () => {
-		const base = parseObsidianBase(SAMPLE_BASE);
-		const asKanban = evaluateBaseView(base, base.views[0], ENTRIES, 'kanban');
-		expect(asKanban.groupKey).toBe('status');
-		expect(asKanban.groups).toHaveLength(3);
+		// View with string filter `file.hasTag("active")`
+		const tagged = evaluateBaseView(base, base.views[3], ENTRIES);
+		expect(tagged.rows.map((r) => r.entry.name)).toEqual(['Alpha.md']);
 	});
 
 	it('splits markdown notes with inline ```base code blocks and ![[file.base#View]] embeds', () => {

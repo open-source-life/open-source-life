@@ -149,14 +149,18 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		drain := func() error {
 			for {
 				var batch []Op
+				var nextAfter int64
 				var err error
 				if publicOnly {
 					batch, err = n.PublicOpsAfter(r.Context(), after, 500)
 				} else {
-					batch, err = n.OpsAfter(r.Context(), after, 500)
+					batch, nextAfter, err = n.SyncOpsAfter(r.Context(), after, 500)
 				}
 				if err != nil {
 					return err
+				}
+				if nextAfter > after {
+					after = nextAfter
 				}
 				if len(batch) == 0 {
 					return nil
@@ -223,7 +227,7 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		ops, err := n.OpsAfter(r.Context(), after, limit)
+		ops, _, err := n.SyncOpsAfter(r.Context(), after, limit)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "mesh_error", err.Error())
 			return
@@ -347,10 +351,11 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 			return
 		}
 		var req struct {
-			Public   *bool   `json:"public,omitempty"`
-			NodeName *string `json:"node_name,omitempty"`
+			Public      *bool     `json:"public,omitempty"`
+			NodeName    *string   `json:"node_name,omitempty"`
+			SyncExclude *[]string `json:"sync_exclude,omitempty"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid_request", "Invalid node settings payload")
 			return
 		}
@@ -366,6 +371,12 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		}
 		if req.NodeName != nil {
 			if err := n.SetNodeName(r.Context(), *req.NodeName); err != nil {
+				writeErr(w, http.StatusBadRequest, "invalid_request", err.Error())
+				return
+			}
+		}
+		if req.SyncExclude != nil {
+			if _, err := n.SetSyncExclude(r.Context(), *req.SyncExclude); err != nil {
 				writeErr(w, http.StatusBadRequest, "invalid_request", err.Error())
 				return
 			}

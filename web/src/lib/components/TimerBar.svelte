@@ -8,7 +8,7 @@
 		type TimeEntry
 	} from '$lib/time-tracking';
 	import Icon from './Icon.svelte';
-	import TimerStopButton from './TimerStopButton.svelte';
+	import TimerTimeAction from './TimerTimeAction.svelte';
 
 	let description = $state('');
 	let inputFocused = $state(false);
@@ -22,7 +22,7 @@
 
 	const suggestions = $derived.by(() => {
 		if (!inputFocused || !canStart || activeTimer || suggestionsDismissed) return [];
-		return recentSuggestions(appStore.timeTracker.entries, description, 4);
+		return recentSuggestions(appStore.timeTracker.entries, description, 5);
 	});
 
 	$effect(() => {
@@ -40,7 +40,7 @@
 		appStore.openSidebar({ kind: 'collection', streamId: TIME_STREAM_ID });
 	}
 
-	async function startStopwatch() {
+	async function startStopwatch(startISO?: string) {
 		if (!canStart || appStore.timeTracker.busy) return;
 		const nextDescription = description.trim();
 		description = '';
@@ -48,7 +48,7 @@
 		suggestionsDismissed = true;
 		selectedIdx = -1;
 		try {
-			await appStore.timeTracker.startTimer({ description: nextDescription });
+			await appStore.timeTracker.startTimer({ description: nextDescription, startISO });
 		} catch {
 			if (!description && nextDescription) description = nextDescription;
 		}
@@ -110,14 +110,16 @@
 					<span class="timer-live-clock tabular">{formatTimerClock(appStore.timeTracker.elapsedMs)}</span>
 				</button>
 				{#if appStore.canEdit}
-					<TimerStopButton
+					<TimerTimeAction
+						mode="stop"
 						entry={activeTimer}
 						nowMs={appStore.timeTracker.nowMs}
 						disabled={appStore.timeTracker.busy}
-						iconSize={14}
 						ariaLabel="Stop active timer"
-						onStop={(endISO) => void appStore.timeTracker.stopTimer(activeTimer, endISO)}
-					/>
+						onCommit={(endISO) => void appStore.timeTracker.stopTimer(activeTimer, endISO)}
+					>
+						<Icon name="square" size={14} />
+					</TimerTimeAction>
 				{/if}
 			</div>
 		{:else if canStart}
@@ -194,15 +196,18 @@
 						}, 140);
 					}}
 				/>
-				<button
-					type="submit"
-					class="timer-action-btn"
-					aria-label="Start stopwatch"
-					title="Start stopwatch"
+				<TimerTimeAction
+					mode="start"
+					nowMs={appStore.timeTracker.nowMs}
+					lastEndMs={appStore.timeTracker.lastEntryEndMs}
 					disabled={appStore.timeTracker.busy}
+					buttonClass="timer-action-btn"
+					ariaLabel="Start stopwatch"
+					title="Start stopwatch — hold for earlier start time"
+					onCommit={(startISO) => void startStopwatch(startISO)}
 				>
 					<Icon name="play" size={18} />
-				</button>
+				</TimerTimeAction>
 			</form>
 		{/if}
 	</div>
@@ -450,7 +455,7 @@
 		white-space: nowrap;
 	}
 
-	.timer-action-btn {
+	.timer-pill :global(.timer-action-btn) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -467,16 +472,16 @@
 			transform var(--motion-spatial-fast);
 	}
 
-	.timer-action-btn:hover:not(:disabled) {
+	.timer-pill :global(.timer-action-btn:hover:not(:disabled)) {
 		background: var(--accent-hover);
 	}
 
-	.timer-action-btn:active:not(:disabled) {
+	.timer-pill :global(.timer-action-btn:active:not(:disabled)) {
 		border-radius: var(--radius-btn-pressed-xs);
 		transform: scale(0.95);
 	}
 
-	.timer-action-btn:disabled {
+	.timer-pill :global(.timer-action-btn:disabled) {
 		opacity: 0.6;
 	}
 
@@ -509,7 +514,7 @@
 			animation: none;
 		}
 		.timer-pill,
-		.timer-action-btn {
+		.timer-pill :global(.timer-action-btn) {
 			transition: none;
 		}
 	}

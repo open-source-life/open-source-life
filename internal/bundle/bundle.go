@@ -522,9 +522,6 @@ func mergeMainDB(ctx context.Context, dst *sql.DB, srcPath string) error {
 		 ON CONFLICT(key) DO UPDATE SET hlc=excluded.hlc, json=excluded.json
 		 WHERE main.preferences.hlc = '' OR excluded.hlc >= main.preferences.hlc`,
 
-		`INSERT OR IGNORE INTO main.drafts(id,json)
-		 SELECT id,json FROM import_src.drafts`,
-
 		`INSERT OR IGNORE INTO main.processing_results(id,processor,fingerprint,json)
 		 SELECT id,processor,fingerprint,json FROM import_src.processing_results`,
 

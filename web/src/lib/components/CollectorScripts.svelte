@@ -48,21 +48,7 @@
 		return [...nodeOptions, { value: assigned, label: `Node ${assigned.slice(0, 8)}` }];
 	}
 
-	let lastEpoch = appStore.vaultEpoch;
 	$effect(() => {
-		const epoch = appStore.vaultEpoch;
-		if (epoch !== lastEpoch) {
-			untrack(() => {
-				lastEpoch = epoch;
-				directory = '';
-				nodes = [];
-				items = null;
-				error = '';
-				secretsOpenId = null;
-				secretDraft = {};
-				addOpen = false;
-			});
-		}
 		if (open) untrack(() => void load());
 	});
 

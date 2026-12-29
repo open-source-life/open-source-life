@@ -1080,3 +1080,122 @@ func TestStreamBurstNoDropsPushRetryAndWatchdogReconnect(t *testing.T) {
 	}
 	t.Fatalf("mobile node did not recover stalled SSE stream via watchdog (streamReqs=%d)", streamReqs)
 }
+
+func TestSyncPolicyLocalOnlyAndInboundFiltering(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+	nodeA, srvA, _ := newTestNode(t, "node-a", key)
+	nodeB, srvB, stateB := newTestNode(t, "node-b", key)
+
+	// Node A keeps time_entries and wiki local-only.
+	if _, err := nodeA.SetSyncExclude(ctx, []string{"time_entries", ScopeWiki}); err != nil {
+		t.Fatal(err)
+	}
+	// Verify local-only ops never enter mesh_ops on Node A.
+	if op, err := nodeA.RecordLocal(ctx, KindItemPut, "local-timer", map[string]string{"stream_id": "time_entries", "body": "secret-timer"}); err != nil || op.ID != "" {
+		t.Fatalf("expected excluded time_entries op to stay local-only, got id=%q err=%v", op.ID, err)
+	}
+	blobData := []byte("private wiki content")
+	blobSum := sha256.Sum256(blobData)
+	blobSHA := hex.EncodeToString(blobSum[:])
+	if op, err := nodeA.RecordLocal(ctx, KindWikiFile, "private.md", map[string]any{"path": "private.md", "sha256": blobSHA}); err != nil || op.ID != "" {
+		t.Fatalf("expected excluded wiki op to stay local-only, got id=%q err=%v", op.ID, err)
+	}
+	// Allowed stream still emits and syncs normally.
+	if op, err := nodeA.RecordLocal(ctx, KindItemPut, "hyp-1", map[string]string{"stream_id": "hypotheses", "body": "synced-hyp"}); err != nil || op.ID == "" {
+		t.Fatalf("expected hypotheses op to emit, got id=%q err=%v", op.ID, err)
+	}
+
+	peerOnB, err := nodeB.AddPeer(ctx, srvA.URL, "node-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeB.SyncPeerOnce(ctx, peerOnB.ID, srvA.URL); err != nil {
+		t.Fatalf("SyncPeerOnce: %v", err)
+	}
+	stateB.mu.Lock()
+	if stateB.items["hyp-1"].body != "synced-hyp" {
+		stateB.mu.Unlock()
+		t.Fatalf("expected hyp-1 on B, got %+v", stateB.items)
+	}
+	if _, exists := stateB.items["local-timer"]; exists {
+		stateB.mu.Unlock()
+		t.Fatal("excluded local-timer leaked to B")
+	}
+	stateB.mu.Unlock()
+
+	// Now Node A enables all scopes and writes a wiki file + time_entries item,
+	// while Node B excludes time_entries and wiki via PATCH /api/v1/mesh/node.
+	if _, err := nodeA.SetSyncExclude(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Seed wiki blob on Node A.
+	if err := nodeA.ReceiveBlob(ctx, blobSHA, strings.NewReader(string(blobData))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeA.RecordLocal(ctx, KindWikiFile, "notes.md", map[string]any{"path": "notes.md", "sha256": blobSHA}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeA.RecordLocal(ctx, KindItemPut, "timer-2", map[string]string{"stream_id": "time_entries", "body": "from-a-timer"}); err != nil {
+		t.Fatal(err)
+	}
+
+	patchReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, srvB.URL+"/api/v1/mesh/node", strings.NewReader(`{"sync_exclude":["time_entries","wiki"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchRes, err := srvB.Client().Do(patchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statusAfterPatch Status
+	if err := json.NewDecoder(patchRes.Body).Decode(&statusAfterPatch); err != nil {
+		t.Fatal(err)
+	}
+	patchRes.Body.Close()
+	if patchRes.StatusCode != http.StatusOK || len(statusAfterPatch.SyncExclude) != 2 {
+		t.Fatalf("unexpected PATCH status=%d exclude=%v", patchRes.StatusCode, statusAfterPatch.SyncExclude)
+	}
+
+	if err := nodeB.SyncPeerOnce(ctx, peerOnB.ID, srvA.URL); err != nil {
+		t.Fatalf("SyncPeerOnce with B exclusions: %v", err)
+	}
+
+	// Verify Merkle log on B remains 100% valid while excluded ops were NOT applied locally.
+	report, err := nodeB.Verify(ctx)
+	if err != nil || !report.OK {
+		t.Fatalf("expected valid Merkle log on B, got ok=%v err=%v errors=%v", report.OK, err, report.Errors)
+	}
+	stateB.mu.Lock()
+	if _, exists := stateB.items["timer-2"]; exists {
+		stateB.mu.Unlock()
+		t.Fatal("excluded inbound time_entries op should be held, not applied locally")
+	}
+	if _, hasBlob := stateB.blobs[blobSHA]; hasBlob {
+		stateB.mu.Unlock()
+		t.Fatal("excluded inbound wiki op should not download blob")
+	}
+	stateB.mu.Unlock()
+
+	// Re-enabling on Node B immediately promotes held timer-2 and pulls skipped wiki op on next sync.
+	if _, err := nodeB.SetSyncExclude(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	stateB.mu.Lock()
+	if stateB.items["timer-2"].body != "from-a-timer" {
+		stateB.mu.Unlock()
+		t.Fatalf("expected held timer-2 to project on re-enable, got %+v", stateB.items)
+	}
+	stateB.mu.Unlock()
+
+	if err := nodeB.SyncPeerOnce(ctx, peerOnB.ID, srvA.URL); err != nil {
+		t.Fatalf("SyncPeerOnce after re-enable: %v", err)
+	}
+	stateB.mu.Lock()
+	if string(stateB.blobs[blobSHA]) != string(blobData) {
+		stateB.mu.Unlock()
+		t.Fatalf("expected wiki blob to sync after re-enable")
+	}
+	stateB.mu.Unlock()
+}

@@ -533,4 +533,94 @@ describe('TimeTrackerView & TimerBar live stopwatch UX', () => {
 		expect(customStopped).toBeTruthy();
 		expect(Math.abs(customStopped.endMs! - (beforeCustomMs - 12 * 60_000))).toBeLessThan(3000);
 	});
+
+	it('shows recent activity quick-launch buttons (with hold -5m / Last end) and one-tap Last end when editing timers', async () => {
+		const viewHost = document.createElement('div');
+		document.body.append(viewHost);
+
+		const nowMs = Date.now();
+		const sleepStart = nowMs - 6 * 3_600_000;
+		const sleepEnd = nowMs - 2 * 3_600_000;
+		const workStart = nowMs - 90 * 60_000;
+		const workEnd = nowMs - 30 * 60_000;
+		storedItems = [
+			makeItem('e-work', {
+				title: 'Deep work',
+				start_time: new Date(workStart).toISOString(),
+				end_time: new Date(workEnd).toISOString(),
+				project: 'open-source-life',
+				project_color: '#0b57d0'
+			}),
+			makeItem('e-sleep', {
+				title: 'Sleep',
+				start_time: new Date(sleepStart).toISOString(),
+				end_time: new Date(sleepEnd).toISOString(),
+				project: 'Health',
+				project_color: '#036c4a'
+			})
+		];
+
+		mounted.push(mount(TimeTrackerView, { target: viewHost }));
+		flushSync();
+		await vi.waitFor(() => expect(appStore.timeTracker.loaded).toBe(true));
+		flushSync();
+
+		// Recent activity quick-launch buttons appear right inside the timer card.
+		const recentGroup = viewHost.querySelector<HTMLElement>('[aria-label="Recent activities"]')!;
+		expect(recentGroup).toBeTruthy();
+		const sleepChip = recentGroup.querySelector<HTMLButtonElement>('[aria-label="Start Sleep"]')!;
+		expect(sleepChip).toBeTruthy();
+
+		// Holding a recent activity chip opens the start-earlier menu with Last end and -5m.
+		vi.useFakeTimers();
+		sleepChip.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 3, clientX: 50, clientY: 50, bubbles: true }));
+		await vi.advanceTimersByTimeAsync(320);
+		flushSync();
+
+		const startMenu = viewHost.querySelector<HTMLElement>('[role="menu"][aria-label="Start stopwatch"]')!;
+		expect(startMenu).toBeTruthy();
+		const minus5Btn = startMenu.querySelector<HTMLButtonElement>('[data-time-option="5"]')!;
+		const lastEndOption = startMenu.querySelector<HTMLButtonElement>('[data-time-option="last-end"]')!;
+		expect(minus5Btn).toBeTruthy();
+		expect(lastEndOption).toBeTruthy();
+
+		// Click -5m -> launches Sleep starting 5 minutes earlier.
+		vi.useRealTimers();
+		const beforeStartMs = Date.now();
+		minus5Btn.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry?.description).toBe('Sleep');
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+		expect(Math.abs(appStore.timeTracker.activeEntry!.startMs - (beforeStartMs - 5 * 60_000))).toBeLessThan(3000);
+		flushSync();
+
+		// Editing the current running timer exposes one-tap Last end (workEnd) to snap start time.
+		viewHost.querySelector<HTMLButtonElement>('.timer-clock')!.click();
+		flushSync();
+		const snapRunningBtn = viewHost.querySelector<HTMLButtonElement>('.start-adjust-popover [aria-label^="Set start to last entry end"]')!;
+		expect(snapRunningBtn).toBeTruthy();
+		snapRunningBtn.click();
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.activeEntry?.startMs).toBe(workEnd);
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+
+		// Editing a finished entry (Deep work) exposes one-tap Last end (sleepEnd) to snap its start time.
+		const workRowBtn = Array.from(viewHost.querySelectorAll<HTMLButtonElement>('.entry-main-btn')).find(
+			(btn) => btn.textContent?.includes('Deep work')
+		)!;
+		workRowBtn.click();
+		flushSync();
+		const snapFinishedBtn = viewHost.querySelector<HTMLButtonElement>('.inline-editor [aria-label^="Set start to last entry end"]')!;
+		expect(snapFinishedBtn).toBeTruthy();
+		snapFinishedBtn.click();
+		flushSync();
+		viewHost.querySelector<HTMLButtonElement>('.inline-editor button[type="submit"]')!.click();
+		await vi.waitFor(() => {
+			const updated = appStore.timeTracker.entries.find((e) => e.id === 'e-work');
+			expect(updated?.startMs).toBe(sleepEnd);
+			expect(appStore.timeTracker.busy).toBe(false);
+		});
+	});
 });

@@ -233,3 +233,89 @@ func TestArchiveBridgeSkipsStaleIndexAndWaitsForProjection(t *testing.T) {
 		t.Fatalf("expected exactly 1 archive.put op, got %d err=%v", archiveOpCount, err)
 	}
 }
+
+func TestArchiveBridgeSyncPolicyLocalOnlyColumn(t *testing.T) {
+	ctx := context.Background()
+	key := mesh.GenerateKey()
+
+	if got, want := mesh.ArchiveStreamID("private_screen"), ingest.StreamID("private_screen"); got != want {
+		t.Fatalf("ArchiveStreamID mismatch: got %q want %q", got, want)
+	}
+
+	appA, bridgeA, srvA, dbPathA := newArchiveMeshTestNode(t, "collector-mac", "MacBook", key)
+	defer srvA.Close()
+	appB, _, srvB, dbPathB := newArchiveMeshTestNode(t, "backup-server", "Server", key)
+	defer srvB.Close()
+
+	// Exclude private_screen column on Node A so it stays local-only.
+	if _, err := appA.Mesh.SetSyncExclude(ctx, []string{ingest.StreamID("private_screen")}); err != nil {
+		t.Fatal(err)
+	}
+
+	rdbA, err := openRecordsSQLite(dbPathA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rdbA.ExecContext(ctx, `
+		INSERT INTO records(key,record,source,group_path,rid,month,fingerprint)
+		VALUES
+			('k-health','{"id":"r1","title":"Run"}','health','workouts','r1','2026-12','fp-h1'),
+			('k-screen','{"id":"r2","title":"Private Window"}','private_screen','apps','r2','2026-12','fp-s1');
+		INSERT INTO timeline_index(key,fingerprint,version,data)
+		VALUES
+			('k-health','fp-h1',1,'{"source":"health","title":"Run"}'),
+			('k-screen','fp-s1',1,'{"source":"private_screen","title":"Private Window"}');
+	`)
+	rdbA.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	published, err := bridgeA.PublishChanges(ctx)
+	if err != nil || published != 1 {
+		t.Fatalf("expected only 1 published op (health), got %d err=%v", published, err)
+	}
+
+	peerOnB, err := appB.Mesh.AddPeer(ctx, srvA.URL, "MacBook", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appB.Mesh.SyncPeerOnce(ctx, peerOnB.ID, srvA.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	rdbB, err := openRecordsSQLite(dbPathB, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var healthCount, screenCount int
+	_ = rdbB.QueryRowContext(ctx, "SELECT COUNT(*) FROM records WHERE key='k-health'").Scan(&healthCount)
+	_ = rdbB.QueryRowContext(ctx, "SELECT COUNT(*) FROM records WHERE key='k-screen'").Scan(&screenCount)
+	rdbB.Close()
+	if healthCount != 1 || screenCount != 0 {
+		t.Fatalf("expected health=1 private_screen=0 on B, got health=%d screen=%d", healthCount, screenCount)
+	}
+
+	// Re-enable private_screen on Node A and verify backfill publishes it cleanly to Node B.
+	if _, err := appA.Mesh.SetSyncExclude(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	bridgeA.ResetSignature()
+	published, err = bridgeA.PublishChanges(ctx)
+	if err != nil || published != 1 {
+		t.Fatalf("expected 1 backfilled op after re-enable, got %d err=%v", published, err)
+	}
+	if err := appB.Mesh.SyncPeerOnce(ctx, peerOnB.ID, srvA.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	rdbB, err = openRecordsSQLite(dbPathB, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rdbB.QueryRowContext(ctx, "SELECT COUNT(*) FROM records WHERE key='k-screen'").Scan(&screenCount)
+	rdbB.Close()
+	if screenCount != 1 {
+		t.Fatalf("expected private_screen=1 on B after re-enable, got %d", screenCount)
+	}
+}

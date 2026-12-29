@@ -1,12 +1,9 @@
 package runtime_test
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -202,8 +199,6 @@ func TestRuntimeOwnerBoundaryAndOfflineRestart(t *testing.T) {
 	}
 	response, raw = request(t, anonymous, "POST", f.service.URL+"/api/v1/operations", model.Object{}, nil)
 	status(t, response, raw, 401)
-	response, raw = request(t, anonymous, "GET", f.service.URL+"/api/v1/drafts", nil, nil)
-	status(t, response, raw, 401)
 	f.authenticate(t)
 	response, raw = request(t, f.owner, "POST", f.service.URL+"/api/v1/operations", model.Object{}, nil)
 	status(t, response, raw, 403)
@@ -224,10 +219,6 @@ func TestRuntimeOwnerBoundaryAndOfflineRestart(t *testing.T) {
 	}
 	created := f.apply(t, "item.create", "restart-note", "", model.Object{"stream_id": "hypotheses", "definition_version": 1, "fields": model.Object{"title": "Offline item", "status": "Draft"}, "body": "Durable [[link]]"})
 	f.apply(t, "preferences.update", "layout", "", model.Object{"streams": []string{"hypotheses", "time_entries"}})
-	f.apply(t, "draft.save", "draft-note", "", model.Object{"item_id": "restart-note", "body": "Unsaved working draft"})
-	response, raw = request(t, f.owner, "GET", f.service.URL+"/api/v1/drafts", nil, nil)
-	status(t, response, raw, 200)
-	contract(t, response, raw)
 	response, raw = request(t, f.owner, "GET", f.service.URL+"/api/v1/items/restart-note", nil, nil)
 	status(t, response, raw, 200)
 	contract(t, response, raw)
@@ -251,11 +242,6 @@ func TestRuntimeOwnerBoundaryAndOfflineRestart(t *testing.T) {
 	item := decode[model.Item](t, raw)
 	if item.Revision != created.Revision || item.Body != "Durable [[link]]" {
 		t.Fatal("offline restart lost saved revision")
-	}
-	response, raw = request(t, restarted.owner, "GET", restarted.service.URL+"/api/v1/drafts/draft-note", nil, nil)
-	status(t, response, raw, 200)
-	if !bytes.Contains(raw, []byte("Unsaved working draft")) {
-		t.Fatal("changed port lost draft")
 	}
 	response, raw = request(t, restarted.owner, "GET", restarted.service.URL+"/api/v1/preferences", nil, nil)
 	status(t, response, raw, 200)
@@ -335,71 +321,6 @@ func TestUnpublishedExportsAreOwnerOnly(t *testing.T) {
 	for _, suffix := range []string{"", "/" + job.ID, "/" + job.ID + "/download"} {
 		resp, raw = request(t, http.DefaultClient, "GET", base+suffix, nil, nil)
 		status(t, resp, raw, 401)
-	}
-}
-
-func TestRuntimeFrozenExportIsStableAndExcludesOperationalState(t *testing.T) {
-	f := start(t, "")
-	f.authenticate(t)
-	created := f.apply(t, "item.create", "export-note", "", model.Object{"stream_id": "hypotheses", "fields": model.Object{"title": "Frozen title", "status": "Draft"}, "body": "Before freeze"})
-	response, raw := request(t, f.owner, "POST", f.service.URL+"/api/v1/exports", model.Object{"streams": []string{"hypotheses"}, "include_history": true, "formats": []string{"jsonl", "csv"}}, map[string]string{"X-CSRF-Token": f.csrf, "Origin": f.service.URL})
-	status(t, response, raw, 200)
-	contract(t, response, raw)
-	exported := decode[model.Object](t, raw)
-	if exported["status"] != "ready" {
-		t.Fatalf("expected ready export, got: %+v", exported)
-	}
-	response, raw = request(t, f.owner, "GET", f.service.URL+"/api/v1/exports/"+fmt.Sprint(exported["id"]), nil, nil)
-	status(t, response, raw, 200)
-	contract(t, response, raw)
-	download, ok := exported["download_url"].(string)
-	if !ok {
-		t.Fatalf("missing export URL: %s", raw)
-	}
-	response, frozen := request(t, f.owner, "GET", f.service.URL+download, nil, nil)
-	status(t, response, frozen, 200)
-	f.apply(t, "item.update", created.Item.ID, created.Revision, model.Object{"body": "After freeze"})
-	response, again := request(t, f.owner, "GET", f.service.URL+download, nil, nil)
-	status(t, response, again, 200)
-	if !bytes.Equal(frozen, again) {
-		t.Fatal("published export changed after a later edit")
-	}
-	archive, err := zip.NewReader(bytes.NewReader(frozen), int64(len(frozen)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string][]byte{}
-	for _, entry := range archive.File {
-		reader, err := entry.Open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		content, err := io.ReadAll(reader)
-		reader.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[entry.Name] = content
-		if strings.HasPrefix(entry.Name, "markdown/") || (strings.HasPrefix(entry.Name, "items/") && strings.HasSuffix(entry.Name, ".md")) {
-			t.Fatalf("authored Markdown content file materialized: %s", entry.Name)
-		}
-		if strings.Contains(entry.Name, "session") || strings.Contains(entry.Name, "operations") || strings.Contains(entry.Name, "outbox") {
-			t.Fatalf("operational table leaked: %s", entry.Name)
-		}
-	}
-	manifest := decode[model.Object](t, files["manifest.json"])
-	checks, ok := manifest["files"].(map[string]any)
-	if !ok {
-		t.Fatal("export lacks checksums")
-	}
-	for name, want := range checks {
-		sum := sha256.Sum256(files[name])
-		if hex.EncodeToString(sum[:]) != want {
-			t.Fatalf("checksum mismatch: %s", name)
-		}
-	}
-	if !bytes.Contains(files["items.jsonl"], []byte("Before freeze")) || bytes.Contains(files["items.jsonl"], []byte("After freeze")) {
-		t.Fatal("export did not preserve frozen authored content")
 	}
 }
 

@@ -178,7 +178,6 @@
 	});
 
 	let lastRefresh = -1;
-	let lastEpoch = appStore.vaultEpoch;
 	let lastRequestSeq = 0;
 	let lastHistoryPath = '';
 	let treeAbort: AbortController | null = null;
@@ -209,37 +208,6 @@
 	});
 
 	$effect(() => {
-		const epoch = appStore.vaultEpoch;
-		if (epoch !== lastEpoch) {
-			untrack(() => {
-				lastEpoch = epoch;
-				lastRefresh = -1;
-				treeAbort?.abort();
-				fileAbort?.abort();
-				historyAbort?.abort();
-				embedAbort?.abort();
-				metaAbort?.abort();
-				entries = [];
-				vaultDirectory = '';
-				metaEntries = null;
-				metaCacheKey = '';
-				selectedPath = null;
-				snapshotAt = '';
-				fileText = '';
-				fileError = '';
-				treeError = '';
-				lastHistoryPath = '';
-				fileHistory = [];
-				embeddedNotes = {};
-				embeddedBases = {};
-				editorMode = null;
-				draftTitle = '';
-				draftBody = '';
-				initialDraftTitle = '';
-				initialDraftBody = '';
-				confirmDelete = false;
-			});
-		}
 		if (!active) return;
 		const refresh = appStore.recordRefreshSignal;
 		const at = snapshotAt;
@@ -1155,7 +1123,6 @@
 									<WikiBaseView
 										source={seg.source}
 										entries={baseEntries}
-										fileUrl={(p) => appStore.api.wikiFileUrl(p, snapshotAt || undefined)}
 										onopen={(p) => selectFile(p)}
 										embedded
 									/>
@@ -1163,7 +1130,6 @@
 									<WikiBaseView
 										source={embeddedBases[seg.path]}
 										entries={baseEntries}
-										fileUrl={(p) => appStore.api.wikiFileUrl(p, snapshotAt || undefined)}
 										onopen={(p) => selectFile(p)}
 										initialView={seg.viewName}
 										embedded
@@ -1177,7 +1143,6 @@
 							<WikiBaseView
 								source={fileText}
 								entries={baseEntries}
-								fileUrl={(p) => appStore.api.wikiFileUrl(p, snapshotAt || undefined)}
 								onopen={(p) => selectFile(p)}
 							/>
 						</div>

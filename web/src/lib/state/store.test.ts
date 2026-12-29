@@ -212,7 +212,6 @@ describe('column width scale preferences', () => {
 			registry_version: 'v1',
 			streams: FIXTURE_STREAMS
 		});
-		vi.spyOn(api, 'getDrafts').mockResolvedValue({ items: [], next_cursor: null });
 		vi.spyOn(api, 'connectEvents').mockReturnValue(() => {});
 
 		const store = new AppStore(api);
@@ -275,7 +274,6 @@ describe('column width scale preferences', () => {
 			registry_version: 'v1',
 			streams: FIXTURE_STREAMS
 		});
-		vi.spyOn(api, 'getDrafts').mockResolvedValue({ items: [], next_cursor: null });
 		vi.spyOn(api, 'connectEvents').mockReturnValue(() => {});
 
 		const store = new AppStore(api);

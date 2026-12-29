@@ -179,9 +179,7 @@ func TestEmbeddingsSettingsEncryptionAndHybridSearch(t *testing.T) {
 	}
 
 	// 3. Run synchronous SyncNow via the node's bridge so vectors are ready deterministically.
-	svc.stateMu.RLock()
 	bridge := svc.current.embeddings
-	svc.stateMu.RUnlock()
 	syncRes, err := bridge.SyncNow(ctx)
 	if err != nil {
 		t.Fatalf("SyncNow: %v", err)

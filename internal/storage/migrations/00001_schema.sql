@@ -53,9 +53,9 @@ CREATE TABLE events(
 CREATE INDEX events_time ON events(event_time, id);
 CREATE INDEX events_read_generation ON events(seq) WHERE kind != 'source.changed';
 CREATE INDEX events_item_history ON events(item_id, seq)
-	WHERE kind NOT IN ('draft.save', 'preferences.update', 'source.changed');
+	WHERE kind NOT IN ('preferences.update', 'source.changed');
 CREATE INDEX events_timeline_time ON events(event_time, id)
-	WHERE kind NOT IN ('record.import', 'draft.save', 'preferences.update', 'source.changed')
+	WHERE kind NOT IN ('record.import', 'preferences.update', 'source.changed')
 	AND coalesce(json_extract(json, '$.stream_id'), '') != '';
 
 CREATE TABLE operations(
@@ -72,11 +72,6 @@ CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED, stream_id UNINDEXED, text, 
 CREATE TABLE preferences(
 	key TEXT PRIMARY KEY,
 	hlc TEXT NOT NULL DEFAULT '',
-	json TEXT NOT NULL
-);
-
-CREATE TABLE drafts(
-	id TEXT PRIMARY KEY,
 	json TEXT NOT NULL
 );
 
@@ -247,7 +242,6 @@ DROP TABLE collector_sources;
 DROP TABLE processing_results;
 DROP TABLE processing_jobs;
 DROP TABLE exports;
-DROP TABLE drafts;
 DROP TABLE preferences;
 DROP TABLE search;
 DROP TABLE operations;

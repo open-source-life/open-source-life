@@ -293,12 +293,16 @@ func (n *Node) pushPeerOnce(ctx context.Context, peerID, peerURL string) error {
 			mu.Unlock()
 			return err
 		}
-		localOps, err := n.OpsAfter(ctx, pushedSeq, syncBatchSize)
+		localOps, nextSeq, err := n.SyncOpsAfter(ctx, pushedSeq, syncBatchSize)
 		if err != nil {
 			mu.Unlock()
 			return err
 		}
 		if len(localOps) == 0 {
+			if nextSeq > pushedSeq {
+				pushedSeq = nextSeq
+				pushedAny = true
+			}
 			break
 		}
 		if err := n.pushMissingBlobs(ctx, peerURL, localOps); err != nil {
@@ -322,7 +326,7 @@ func (n *Node) pushPeerOnce(ctx context.Context, peerID, peerURL string) error {
 			mu.Unlock()
 			return err
 		}
-		pushedSeq = localOps[len(localOps)-1].Seq
+		pushedSeq = nextSeq
 		pushedAny = true
 		if len(localOps) < syncBatchSize {
 			break
@@ -637,11 +641,14 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		localOps, err := n.OpsAfter(ctx, pushedSeq, syncBatchSize)
+		localOps, nextSeq, err := n.SyncOpsAfter(ctx, pushedSeq, syncBatchSize)
 		if err != nil {
 			return err
 		}
 		if len(localOps) == 0 {
+			if nextSeq > pushedSeq {
+				pushedSeq = nextSeq
+			}
 			break
 		}
 		if err := n.pushMissingBlobs(ctx, peerURL, localOps); err != nil {
@@ -655,7 +662,7 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
 			return err
 		}
-		pushedSeq = localOps[len(localOps)-1].Seq
+		pushedSeq = nextSeq
 		if len(localOps) < syncBatchSize {
 			break
 		}

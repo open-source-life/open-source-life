@@ -631,12 +631,12 @@ func TestNodeActionDiscoveryAndDispatch(t *testing.T) {
 	}
 	owner := manager.LocalWidgetToken()
 	tools := call(owner, "full", "", "")
-	for _, name := range []string{"get_timer", "start_timer", "stop_timer", "list_time_entries", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "get_preferences", "update_preference", "get_drafts", "evaluate_journal_metrics"} {
+	for _, name := range []string{"get_timer", "start_timer", "stop_timer", "list_time_entries", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "get_preferences", "update_preference", "evaluate_journal_metrics"} {
 		if !strings.Contains(tools, `"name":"`+name+`"`) {
 			t.Fatalf("missing %s", name)
 		}
 	}
-	for _, name := range []string{"get_preferences", "get_drafts", "start_timer", "get_timer", "stop_timer", "list_time_entries"} {
+	for _, name := range []string{"get_preferences", "start_timer", "get_timer", "stop_timer", "list_time_entries"} {
 		args := "{}"
 		if name == "start_timer" {
 			args = `{"title":"Test"}`
@@ -657,7 +657,7 @@ func TestNodeActionDiscoveryAndDispatch(t *testing.T) {
 		t.Fatal("incorrect action grants")
 	}
 	for _, pair := range [][2]string{{owner, "wiki"}, {token, "full"}} {
-		for _, name := range []string{"start_timer", "get_preferences", "delete_vault"} {
+		for _, name := range []string{"start_timer", "get_preferences", "update_node"} {
 			if strings.Contains(call(pair[0], pair[1], "", ""), `"name":"`+name+`"`) {
 				t.Fatal("exposed", name)
 			}

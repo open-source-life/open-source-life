@@ -3,7 +3,6 @@ package runtime
 
 import (
 	"context"
-	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -15,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 
@@ -48,7 +46,6 @@ type Config struct {
 }
 
 type nodeInstance struct {
-	vaultID         string
 	dataDir         string
 	archivePath     string
 	collectorsDir   string
@@ -91,26 +88,6 @@ func (n *nodeInstance) close() {
 	}
 }
 
-type vaultAPIAdapter struct {
-	s *Service
-}
-
-func (v vaultAPIAdapter) List(ctx context.Context) (model.VaultsState, error) {
-	return v.s.Vaults(ctx)
-}
-func (v vaultAPIAdapter) Create(ctx context.Context, name string, switchNow bool) (model.VaultsState, error) {
-	return v.s.CreateVault(ctx, name, switchNow)
-}
-func (v vaultAPIAdapter) Switch(ctx context.Context, id string) (model.VaultsState, error) {
-	return v.s.SwitchVault(ctx, id)
-}
-func (v vaultAPIAdapter) Rename(ctx context.Context, id, name string) (model.VaultsState, error) {
-	return v.s.RenameVault(ctx, id, name)
-}
-func (v vaultAPIAdapter) Delete(ctx context.Context, id string) (model.VaultsState, error) {
-	return v.s.DeleteVault(ctx, id)
-}
-
 type Service struct {
 	URL, BootstrapURL string
 	App               *app.App
@@ -118,19 +95,16 @@ type Service struct {
 	Processing        *processing.Runner
 	Sources           *processing.Sources
 
-	cfg           Config
-	origin        string
-	rootCtx       context.Context
-	cancel        context.CancelFunc
-	once          sync.Once
-	lock          *os.File
-	auth          *auth.Manager
-	server        *http.Server
-	httpServer    *http.Server
-	vaultMu       sync.Mutex
-	stateMu       sync.RWMutex
-	current       *nodeInstance
-	activeHandler atomic.Pointer[http.Handler]
+	cfg        Config
+	origin     string
+	rootCtx    context.Context
+	cancel     context.CancelFunc
+	once       sync.Once
+	lock       *os.File
+	auth       *auth.Manager
+	server     *http.Server
+	httpServer *http.Server
+	current    *nodeInstance
 }
 
 func Start(parent context.Context, cfg Config) (*Service, error) {
@@ -303,29 +277,22 @@ func Start(parent context.Context, cfg Config) (*Service, error) {
 		}
 	}
 
-	// Open the active vault from vaults.json (defaults to "default" at cfg.DataDir).
-	reg, err := s.loadVaultRegistryLocked()
+	node, err := s.openNode()
 	if err != nil {
 		closeListeners()
 		return cleanup(err)
 	}
-	initial, err := s.openNode(reg.ActiveID)
-	if err != nil {
-		closeListeners()
-		return cleanup(err)
-	}
-	s.installNode(initial)
-
-	dynamicHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ptr := s.activeHandler.Load(); ptr != nil {
-			(*ptr).ServeHTTP(w, r)
-			return
-		}
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+	s.current = node
+	s.App = node.app
+	s.Wiki = node.wiki
+	s.Processing = node.processing
+	s.Sources = node.sources
+	s.auth.SetOwnerKeyCheck(func(candidate string) bool {
+		return node.app != nil && node.app.Mesh != nil && node.app.Mesh.CheckClusterKey(candidate)
 	})
 
 	s.server = &http.Server{
-		Handler:           dynamicHandler,
+		Handler:           node.handler,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -355,11 +322,13 @@ func Start(parent context.Context, cfg Config) (*Service, error) {
 	return s, nil
 }
 
-func (s *Service) openNode(vaultID string) (*nodeInstance, error) {
-	dataDir, archivePath, wikiPath, keyDir := s.vaultPaths(vaultID)
+func (s *Service) openNode() (*nodeInstance, error) {
+	dataDir := s.cfg.DataDir
+	archivePath := s.cfg.ArchivePath
+	wikiPath := s.cfg.WikiPath
+	keyDir := filepath.Join(dataDir, "private")
 	nodeCtx, nodeCancel := context.WithCancel(s.rootCtx)
 	n := &nodeInstance{
-		vaultID:     vaultID,
 		dataDir:     dataDir,
 		archivePath: archivePath,
 		cancel:      nodeCancel,
@@ -395,9 +364,6 @@ func (s *Service) openNode(vaultID string) (*nodeInstance, error) {
 	if err = n.archive.AttachSearchIndex(filepath.Join(dataDir, "archive-index.sqlite")); err != nil {
 		return fail(err)
 	}
-	if _, err = n.archive.LoadMediaManifest(filepath.Join(dataDir, "archive-media-manifest.json")); err != nil && !os.IsNotExist(err) {
-		return fail(fmt.Errorf("load archive media manifest: %w", err))
-	}
 	for _, d := range n.archive.Streams() {
 		if err = n.app.StoreDefinition(nodeCtx, d); err != nil {
 			return fail(err)
@@ -422,35 +388,6 @@ func (s *Service) openNode(vaultID string) (*nodeInstance, error) {
 		return fail(err)
 	}
 
-	if n.archive != nil {
-		n.app.SourceExport = func(ctx context.Context, selection model.Object, current, history io.Writer) (model.Object, error) {
-			q := ingest.Query{Undated: selection["scope"] == "undated", DatedOnly: selection["scope"] == "dated"}
-			if include, ok := selection["include_history"].(bool); ok && !include {
-				q.NoHistory = true
-			}
-			if start, ok := selection["start"].(string); ok {
-				parsed, e := time.Parse(time.RFC3339Nano, start)
-				if e != nil {
-					return nil, e
-				}
-				q.Start = parsed
-			}
-			if end, ok := selection["end"].(string); ok {
-				parsed, e := time.Parse(time.RFC3339Nano, end)
-				if e != nil {
-					return nil, e
-				}
-				q.End = parsed
-			}
-			if streams, ok := selection["streams"]; ok {
-				raw, _ := json.Marshal(streams)
-				json.Unmarshal(raw, &q.Streams)
-			}
-			checkpoints, e := n.archive.ExportSnapshot(ctx, q, current, history)
-			return model.Object{"included": true, "source_checkpoints": checkpoints, "row_grain": "archive.jsonl grain distinguishes current record versus retained revision", "media_included": false}, e
-		}
-	}
-
 	collectorsDir := processing.CollectorDir(dataDir)
 	n.collectorsDir = collectorsDir
 	n.collectorBridge = newCollectorBridge(n.app, collectorsDir, func(ctx context.Context) error {
@@ -460,21 +397,47 @@ func (s *Service) openNode(vaultID string) (*nodeInstance, error) {
 	n.embeddings = newEmbeddingsBridge(n.app, n.wiki, n.archive, n.collectorBridge)
 	n.app.Embeddings = n.embeddings.engine
 
-	clusterKey := ""
-	peers := []string(nil)
-	if vaultID == defaultVaultID {
-		clusterKey = s.cfg.ClusterKey
-		peers = s.cfg.Peers
-	}
 	meshNode, err := mesh.New(mesh.Config{
 		DB:         n.app.Store.DB,
 		KeyDir:     keyDir,
 		NodeID:     n.app.Meta(nodeCtx, "node_id"),
 		NodeName:   s.cfg.NodeName,
-		ClusterKey: clusterKey,
+		ClusterKey: s.cfg.ClusterKey,
 		SelfURL:    s.origin,
-		IsPublic:   n.app.IsPublic,
-		SetPublic:  n.app.SetPublic,
+		IsPublic:  n.app.IsPublic,
+		SetPublic: n.app.SetPublic,
+		OnSyncPolicyChanged: func(ctx context.Context, reenabled []string) {
+			if len(reenabled) == 0 {
+				return
+			}
+			_, _ = n.app.PublishUnpublished(ctx, reenabled)
+			var hasArchive, hasWiki, hasCollectors, hasPrefs bool
+			for _, scope := range reenabled {
+				switch {
+				case scope == mesh.ScopeWiki:
+					hasWiki = true
+				case scope == mesh.ScopeCollectors:
+					hasCollectors = true
+				case scope == mesh.ScopePreferences:
+					hasPrefs = true
+				case strings.HasPrefix(scope, "archive."):
+					hasArchive = true
+				}
+			}
+			if hasArchive && n.archiveBridge != nil {
+				n.archiveBridge.ResetSignature()
+				_, _ = n.archiveBridge.PublishChanges(ctx)
+			}
+			if hasWiki && n.wiki != nil {
+				_, _ = n.wiki.PublishUnpublished(ctx)
+			}
+			if hasCollectors && n.collectorBridge != nil {
+				_, _ = n.collectorBridge.PublishFiles(ctx)
+			}
+			if (hasCollectors || hasPrefs) && n.collectorBridge != nil {
+				_, _ = n.collectorBridge.PublishSecrets(ctx)
+			}
+		},
 		ApplyOp: func(ctx context.Context, op mesh.Op) error {
 			switch op.Kind {
 			case mesh.KindArchivePut:
@@ -509,11 +472,9 @@ func (s *Service) openNode(vaultID string) (*nodeInstance, error) {
 		_, _ = meshNode.RecordLocalWithHLC(ctx, hlc, mesh.KindWikiFile, entityID, payload)
 	})
 
-	vaultCfg := s.cfg
-	vaultCfg.DataDir = dataDir
-	vaultCfg.ArchivePath = archivePath
-	vaultCfg.WikiPath = wikiDir
-	if err = n.startProcessing(nodeCtx, vaultCfg); err != nil {
+	nodeCfg := s.cfg
+	nodeCfg.WikiPath = wikiDir
+	if err = n.startProcessing(nodeCtx, nodeCfg); err != nil {
 		return fail(err)
 	}
 
@@ -588,7 +549,6 @@ func (s *Service) openNode(vaultID string) (*nodeInstance, error) {
 				},
 			})
 		},
-		Vaults:       vaultAPIAdapter{s: s},
 		Embeddings:   n.embeddings,
 		App:          n.app,
 		Auth:         s.auth,
@@ -603,35 +563,9 @@ func (s *Service) openNode(vaultID string) (*nodeInstance, error) {
 	go n.wiki.Observe(nodeCtx)
 	go n.collectorBridge.Observe(nodeCtx)
 	go n.embeddings.Observe(nodeCtx)
-	meshNode.Start(nodeCtx, peers...)
+	meshNode.Start(nodeCtx, s.cfg.Peers...)
 	n.refreshWidget = startWidgetSync(nodeCtx, s.cfg, n.app, n.archive, s.auth, s.URL)
 	return n, nil
-}
-
-func (s *Service) installNode(n *nodeInstance) {
-	s.stateMu.Lock()
-	s.current = n
-	s.App = n.app
-	s.Wiki = n.wiki
-	s.Processing = n.processing
-	s.Sources = n.sources
-	s.stateMu.Unlock()
-
-	h := n.handler
-	s.activeHandler.Store(&h)
-
-	// Accept either the active vault's cluster key or the root cluster key for owner sign-in.
-	rootKeyPath := filepath.Join(s.cfg.DataDir, "private", "cluster-key")
-	s.auth.SetOwnerKeyCheck(func(candidate string) bool {
-		if n.app != nil && n.app.Mesh != nil && n.app.Mesh.CheckClusterKey(candidate) {
-			return true
-		}
-		if raw, err := os.ReadFile(rootKeyPath); err == nil {
-			key := strings.TrimSpace(string(raw))
-			return len(candidate) > 0 && len(candidate) == len(key) && subtle.ConstantTimeCompare([]byte(candidate), []byte(key)) == 1
-		}
-		return false
-	})
 }
 
 func (s *Service) Close(ctx context.Context) error {
@@ -648,12 +582,9 @@ func (s *Service) Close(ctx context.Context) error {
 				err = httpErr
 			}
 		}
-		s.vaultMu.Lock()
-		cur := s.current
-		s.current = nil
-		s.vaultMu.Unlock()
-		if cur != nil {
-			cur.close()
+		if s.current != nil {
+			s.current.close()
+			s.current = nil
 		}
 		if s.lock != nil {
 			s.lock.Close()

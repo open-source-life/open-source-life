@@ -58,7 +58,7 @@
 
 	$effect(() => {
 		void appStore.refreshSignal;
-		list.update([appStore.vaultEpoch, streamId, selectedStatus, showDeleted], queryText.trim());
+		list.update([streamId, selectedStatus, showDeleted], queryText.trim());
 	});
 
 	async function handleQuickCreate() {

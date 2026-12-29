@@ -98,6 +98,9 @@ func (b *CollectorBridge) PublishFiles(ctx context.Context) (int, error) {
 	if b == nil || b.app == nil || b.app.Mesh == nil || b.dir == "" {
 		return 0, nil
 	}
+	if !b.app.Mesh.AllowsScope(mesh.ScopeCollectors) {
+		return 0, nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -540,6 +543,54 @@ func (b *CollectorBridge) SaveSecrets(ctx context.Context, collectorID string, s
 	}
 	sort.Strings(keys)
 	return keys, nil
+}
+
+// PublishSecrets emits encrypted collector_secrets rows that are allowed by the
+// local sync policy and not yet recorded in mesh_ops (e.g. after re-enabling sync).
+func (b *CollectorBridge) PublishSecrets(ctx context.Context) (int, error) {
+	if b == nil || b.app == nil || b.app.Mesh == nil {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rows, err := b.app.Store.DB.QueryContext(ctx,
+		`SELECT collector_id, hlc, ciphertext FROM collector_secrets
+		 WHERE hlc != '' AND NOT EXISTS (
+			SELECT 1 FROM mesh_ops WHERE kind = ? AND entity_id = collector_secrets.collector_id AND hlc = collector_secrets.hlc
+		 )`,
+		mesh.KindCollectorSecret,
+	)
+	if err != nil {
+		return 0, err
+	}
+	var ops []mesh.LocalOp
+	for rows.Next() {
+		var id, hlc, ciphertext string
+		if err := rows.Scan(&id, &hlc, &ciphertext); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if !b.app.Mesh.AllowsOp(mesh.KindCollectorSecret, id, nil) {
+			continue
+		}
+		ops = append(ops, mesh.LocalOp{
+			HLC:      hlc,
+			Kind:     mesh.KindCollectorSecret,
+			EntityID: id,
+			Payload: CollectorSecretPayload{
+				CollectorID: id,
+				Ciphertext:  ciphertext,
+			},
+		})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(ops) == 0 {
+		return 0, nil
+	}
+	return b.app.Mesh.RecordLocalBatch(ctx, ops)
 }
 
 // ApplySecretOp applies an incoming signed collector.secret op using HLC ordering.

@@ -144,3 +144,111 @@ func (a *App) ApplyMeshOp(ctx context.Context, op mesh.Op) error {
 	a.Notify()
 	return nil
 }
+
+// PublishUnpublished emits mesh ops for locally authored items, definitions,
+// and preferences belonging to scopes that were created while sync was excluded.
+func (a *App) PublishUnpublished(ctx context.Context, scopes []string) (int, error) {
+	if a == nil || a.Mesh == nil || len(scopes) == 0 {
+		return 0, nil
+	}
+	a.mu.Lock()
+	var ops []mesh.LocalOp
+	for _, scope := range scopes {
+		switch scope {
+		case "", mesh.ScopeWiki, mesh.ScopeCollectors:
+			continue
+		case mesh.ScopePreferences:
+			rows, err := a.Store.DB.QueryContext(ctx,
+				`SELECT key, hlc, json FROM preferences
+				 WHERE hlc != '' AND NOT EXISTS (
+					SELECT 1 FROM mesh_ops WHERE kind = ? AND entity_id = preferences.key AND hlc = preferences.hlc
+				 ) ORDER BY hlc ASC`,
+				mesh.KindPrefPut,
+			)
+			if err != nil {
+				a.mu.Unlock()
+				return 0, err
+			}
+			for rows.Next() {
+				var key, hlc, raw string
+				if err := rows.Scan(&key, &hlc, &raw); err != nil {
+					rows.Close()
+					a.mu.Unlock()
+					return 0, err
+				}
+				ops = append(ops, mesh.LocalOp{
+					HLC:      hlc,
+					Kind:     mesh.KindPrefPut,
+					EntityID: key,
+					Payload:  json.RawMessage(raw),
+				})
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				a.mu.Unlock()
+				return 0, err
+			}
+		default:
+			rows, err := a.Store.DB.QueryContext(ctx,
+				`SELECT id, hlc, json FROM items
+				 WHERE stream_id = ? AND hlc != '' AND NOT EXISTS (
+					SELECT 1 FROM mesh_ops WHERE kind = ? AND entity_id = items.id AND hlc = items.hlc
+				 ) ORDER BY hlc ASC`,
+				scope, mesh.KindItemPut,
+			)
+			if err != nil {
+				a.mu.Unlock()
+				return 0, err
+			}
+			for rows.Next() {
+				var id, hlc, raw string
+				if err := rows.Scan(&id, &hlc, &raw); err != nil {
+					rows.Close()
+					a.mu.Unlock()
+					return 0, err
+				}
+				var item model.Item
+				if json.Unmarshal([]byte(raw), &item) != nil {
+					continue
+				}
+				ops = append(ops, mesh.LocalOp{
+					HLC:      hlc,
+					Kind:     mesh.KindItemPut,
+					EntityID: id,
+					Payload:  item,
+				})
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				a.mu.Unlock()
+				return 0, err
+			}
+
+			var defHLC, defRaw string
+			err = a.Store.DB.QueryRowContext(ctx,
+				`SELECT h.hlc, d.json FROM definition_heads h
+				 JOIN definitions d ON d.stream_id = h.stream_id AND d.revision = h.revision
+				 WHERE h.stream_id = ? AND h.hlc != '' AND NOT EXISTS (
+					SELECT 1 FROM mesh_ops WHERE kind = ? AND entity_id = h.stream_id AND hlc = h.hlc
+				 )`,
+				scope, mesh.KindDefinitionPut,
+			).Scan(&defHLC, &defRaw)
+			if err == nil {
+				var def model.Definition
+				if json.Unmarshal([]byte(defRaw), &def) == nil {
+					ops = append(ops, mesh.LocalOp{
+						HLC:      defHLC,
+						Kind:     mesh.KindDefinitionPut,
+						EntityID: scope,
+						Payload:  def,
+					})
+				}
+			}
+		}
+	}
+	a.mu.Unlock()
+	if len(ops) == 0 {
+		return 0, nil
+	}
+	return a.Mesh.RecordLocalBatch(ctx, ops)
+}

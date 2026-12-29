@@ -260,16 +260,6 @@ func (a *App) preferences(ctx context.Context, owner bool) model.Object {
 	}
 	return out
 }
-func (a *App) Draft(ctx context.Context, id string) (model.Object, error) {
-	var raw string
-	var v model.Object
-	err := a.Store.DB.QueryRowContext(ctx, "SELECT json FROM drafts WHERE id=?", id).Scan(&raw)
-	if err != nil {
-		return nil, fault("not_found", "Draft unavailable")
-	}
-	err = json.Unmarshal([]byte(raw), &v)
-	return v, err
-}
 
 // Match model.RecordBefore even if a page boundary splits a timestamp tie.
 // Events and items receive their public ID prefix on read.
@@ -439,7 +429,7 @@ func (a *App) Record(ctx context.Context, id, rev string) (model.Record, error) 
 	}
 	if strings.HasPrefix(id, "event:") {
 		var raw string
-		err := a.Store.DB.QueryRowContext(ctx, "SELECT json FROM events WHERE id=? AND kind NOT IN ('draft.save','preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&raw)
+		err := a.Store.DB.QueryRowContext(ctx, "SELECT json FROM events WHERE id=? AND kind NOT IN ('preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&raw)
 		if err != nil {
 			return model.Record{}, fault("not_found", "Event unavailable")
 		}

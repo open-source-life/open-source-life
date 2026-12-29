@@ -215,17 +215,3 @@ type Bootstrap struct {
 	CSRFToken       string          `json:"csrf_token,omitempty"`
 	Version         string          `json:"version"`
 }
-
-type Vault struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-	Active    bool   `json:"active"`
-	Default   bool   `json:"default,omitempty"`
-	SizeBytes int64  `json:"size_bytes,omitempty"`
-}
-
-type VaultsState struct {
-	ActiveID string  `json:"active_id"`
-	Vaults   []Vault `json:"vaults"`
-}

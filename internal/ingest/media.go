@@ -47,8 +47,18 @@ func mediaMIME(ext string) string {
 	return "application/octet-stream"
 }
 
+func candidateMediaPaths(vault, target string, p map[string]any) []string {
+	target = localMediaPath(target)
+	if target == "" || strings.ContainsRune(target, 0) {
+		return nil
+	}
+	if filepath.IsAbs(target) {
+		return []string{target}
+	}
+	return []string{filepath.Join(vault, target), filepath.Join(vault, filepath.Dir(str(p, "sourcePath")), target), filepath.Join(vault, filepath.Dir(str(p, "path")), target)}
+}
+
 func (a *Archive) mediaFromProjection(recordID string, p model.Object) []model.Media {
-	catalog := a.mediaCatalog()
 	out := []model.Media{}
 	values, _ := p["media"].([]any)
 	for i, value := range values {
@@ -66,22 +76,18 @@ func (a *Archive) mediaFromProjection(recordID string, p model.Object) []model.M
 			item.URL = target
 		} else {
 			item.MIME = mediaMIME(strings.ToLower(filepath.Ext(localMediaPath(target))))
-			if _, size, err := a.resolveMediaPath(catalog, id, target, p); err == nil {
+			if _, size, err := a.resolveMediaPath(target, p); err == nil {
 				item.Local = true
 				item.Size = strconv.FormatInt(size, 10)
 			}
-		}
-		if snapshot, ok := catalog.IDs[id]; ok {
-			item.SHA256 = snapshot.SHA256
 		}
 		out = append(out, item)
 	}
 	return out
 }
 
-func (a *Archive) resolveMediaPath(catalog *mediaCatalog, id, target string, p model.Object) (string, int64, error) {
-	snapshot := catalog.IDs[id]
-	if strings.ContainsRune(target, 0) || (catalog.Loaded && (!snapshot.Available || snapshot.Target != target)) {
+func (a *Archive) resolveMediaPath(target string, p model.Object) (string, int64, error) {
+	if strings.ContainsRune(target, 0) {
 		return "", 0, ErrNotFound
 	}
 	for _, candidate := range candidateMediaPaths(a.Vault, target, p) {
@@ -91,12 +97,6 @@ func (a *Archive) resolveMediaPath(catalog *mediaCatalog, id, target string, p m
 		}
 		ext := strings.ToLower(filepath.Ext(real))
 		if !permittedMediaExtensions[ext] {
-			continue
-		}
-		if catalog.Loaded {
-			if snapshot.Path == real && snapshot.current() {
-				return real, snapshot.Size, nil
-			}
 			continue
 		}
 		roots := append([]string{filepath.Join(a.Vault, "Data")}, a.MediaRoots...)
@@ -134,7 +134,6 @@ func (a *Archive) MediaLocation(ctx context.Context, id string) (MediaFile, erro
 	if e != nil {
 		return MediaFile{}, e
 	}
-	catalog := a.mediaCatalog()
 	values, _ := r.Payload["media"].([]any)
 	if index >= len(values) {
 		return MediaFile{}, ErrNotFound
@@ -144,7 +143,7 @@ func (a *Archive) MediaLocation(ctx context.Context, id string) (MediaFile, erro
 	if id != mediaID(r.ID, index, target) {
 		return MediaFile{}, ErrNotFound
 	}
-	path, _, e := a.resolveMediaPath(catalog, id, target, r.Payload)
+	path, _, e := a.resolveMediaPath(target, r.Payload)
 	if e != nil {
 		return MediaFile{}, e
 	}

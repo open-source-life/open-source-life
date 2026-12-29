@@ -31,24 +31,13 @@
 	let intentVersion = 0, consumedIntent = 0;
 	let lastWeekId = '';
 	let lastLoadedKey = '';
-	let lastEpoch = appStore.vaultEpoch;
 	// Columns shares the record store. Keep the mounted feed (including any player)
 	// untouched while Columns loads its own records, slots or aggregates.
 	let cards = $state.raw<FeedEntry[]>([]);
 	$effect.pre(() => {
-		const epoch = appStore.vaultEpoch;
-		if (epoch !== lastEpoch) {
-			untrack(() => {
-				lastEpoch = epoch;
-				lastWeekId = '';
-				lastLoadedKey = '';
-				focusKey = '';
-				cards = [];
-			});
-		}
 		if (!active || !appStore.ready) return;
 		const { weekId, startMs, endMs } = appStore.selectedWeekRange;
-		const rangeKey = `${epoch}:${startMs}:${endMs}`;
+		const rangeKey = `${startMs}:${endMs}`;
 		untrack(() => {
 			if (lastWeekId !== weekId || lastCenter !== appStore.centerMs || start !== startMs || end !== endMs) {
 				lastWeekId = weekId;
@@ -97,7 +86,7 @@
 		consumedIntent = intentVersion;
 		before = after = 50;
 		pendingJump = clamped;
-		const rangeKey = `${appStore.vaultEpoch}:${startMs}:${endMs}`;
+		const rangeKey = `${startMs}:${endMs}`;
 		if (resume || start !== startMs || end !== endMs) {
 			start = startMs;
 			end = endMs;

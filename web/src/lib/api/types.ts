@@ -21,9 +21,6 @@ export type ExportRequest = components['schemas']['ExportRequest'];
 export type ExportJob = components['schemas']['Export'];
 export type ExportPage = components['schemas']['ExportPage'];
 export type ImportResult = components['schemas']['ImportResult'];
-export type Vault = components['schemas']['Vault'];
-export type VaultsState = components['schemas']['VaultsState'];
-export type DraftPage = components['schemas']['DraftPage'];
 
 export type MeshPeer = components['schemas']['MeshPeer'];
 

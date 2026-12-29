@@ -153,7 +153,6 @@ func runMCP(ctx context.Context, opts mcpOptions, in io.Reader, out io.Writer) e
 		if _, statErr := os.Stat(indexPath); statErr == nil {
 			_ = archive.AttachSearchIndex(indexPath)
 		}
-		_, _ = archive.LoadMediaManifest(filepath.Join(opts.DataDir, "archive-media-manifest.json"))
 	}
 
 	wikiDir := strings.TrimSpace(opts.WikiPath)

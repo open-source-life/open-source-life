@@ -28,9 +28,23 @@ func (n *Node) projectPending(ctx context.Context, fromPeerURL string) error {
 			return err
 		}
 		var batch []Op
+		var applyOps []Op
+		var heldOps []Op
 		for _, op := range ops {
-			if op.Kind != KindIdentity {
-				batch = append(batch, op)
+			if op.Kind == KindIdentity {
+				applyOps = append(applyOps, op)
+				continue
+			}
+			if !n.AllowsOp(op.Kind, op.EntityID, op.Payload) {
+				heldOps = append(heldOps, op)
+				continue
+			}
+			applyOps = append(applyOps, op)
+			batch = append(batch, op)
+		}
+		for _, op := range heldOps {
+			if _, err := n.db.ExecContext(ctx, "UPDATE mesh_ops SET pending=2 WHERE seq=?", op.Seq); err != nil {
+				return err
 			}
 		}
 		if len(batch) > 0 && n.applyOpsBatch != nil {
@@ -38,7 +52,7 @@ func (n *Node) projectPending(ctx context.Context, fromPeerURL string) error {
 				return err
 			}
 		}
-		for _, op := range ops {
+		for _, op := range applyOps {
 			if n.applyOpsBatch == nil && n.applyOp != nil && op.Kind != KindIdentity {
 				if err := n.applyOp(ctx, op); err != nil {
 					return err

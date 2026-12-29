@@ -494,9 +494,7 @@
 	$effect(() => {
 		const id = !isNewDraft ? week?.id : undefined;
 		const refresh = appStore.refreshSignal;
-		const epoch = appStore.vaultEpoch;
 		void refresh;
-		void epoch;
 		if (!id) return;
 		untrack(() => {
 			if (!snapshotAt) void loadWeekHistory(id);

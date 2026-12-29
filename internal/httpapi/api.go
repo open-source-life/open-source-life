@@ -24,14 +24,6 @@ import (
 	"github.com/open-source-life/open-source-life/internal/wiki"
 )
 
-type VaultManager interface {
-	List(ctx context.Context) (model.VaultsState, error)
-	Create(ctx context.Context, name string, switchNow bool) (model.VaultsState, error)
-	Switch(ctx context.Context, id string) (model.VaultsState, error)
-	Rename(ctx context.Context, id, name string) (model.VaultsState, error)
-	Delete(ctx context.Context, id string) (model.VaultsState, error)
-}
-
 type API struct {
 	Sources                   *processing.Sources
 	Processing                *processing.Runner
@@ -42,7 +34,6 @@ type API struct {
 	SuggestedCollectorSecrets func(processing.CollectorConfig) []string
 	SaveCollectorSecrets      func(context.Context, string, map[string]string, []string) ([]string, error)
 	ImportBundle              func(context.Context, string) (bundle.ImportResult, error)
-	Vaults                    VaultManager
 	Embeddings                EmbeddingsManager
 	App                       *app.App
 	Auth                      *auth.Manager
@@ -123,9 +114,6 @@ func (a *API) Handler() http.Handler {
 	if a.Wiki != nil {
 		a.registerWiki(m)
 	}
-	if a.Vaults != nil {
-		a.registerVaults(m)
-	}
 	if a.Embeddings != nil {
 		a.registerEmbeddings(m)
 	}
@@ -172,34 +160,6 @@ func (a *API) Handler() http.Handler {
 			preferences = a.App.OwnerPreferences(r.Context())
 		}
 		write(w, preferences, nil)
-	})
-	m.HandleFunc("GET /api/v1/drafts", func(w http.ResponseWriter, r *http.Request) {
-		if !a.owner(w, r) {
-			return
-		}
-		rows, err := a.App.Store.DB.QueryContext(r.Context(), "SELECT id,json FROM drafts LIMIT 500")
-		if err != nil {
-			write(w, nil, err)
-			return
-		}
-		defer rows.Close()
-		items := []model.Object{}
-		for rows.Next() {
-			var id, raw string
-			rows.Scan(&id, &raw)
-			var v model.Object
-			json.Unmarshal([]byte(raw), &v)
-			v["id"] = id
-			items = append(items, v)
-		}
-		write(w, model.List[model.Object]{Items: items}, rows.Err())
-	})
-	m.HandleFunc("GET /api/v1/drafts/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !a.owner(w, r) {
-			return
-		}
-		v, e := a.App.Draft(r.Context(), r.PathValue("id"))
-		write(w, v, e)
 	})
 	m.HandleFunc("GET /api/v1/events", a.events)
 	m.HandleFunc("GET /api/v1/media/{id}/metadata", func(w http.ResponseWriter, r *http.Request) {
@@ -555,7 +515,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, event := range events.Items {
-			if !a.Auth.IsOwner(r) && (event.Kind == "draft.save" || event.Kind == "preferences.update") {
+			if !a.Auth.IsOwner(r) && event.Kind == "preferences.update" {
 				seq = event.Sequence
 				continue
 			}

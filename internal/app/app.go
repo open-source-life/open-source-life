@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,10 +31,9 @@ type App struct {
 	exportMu     sync.Mutex
 	notifyMu     sync.Mutex
 	watchers     map[chan struct{}]struct{}
-	closedOnce   sync.Once
-	closed       chan struct{}
-	SourceExport func(context.Context, model.Object, io.Writer, io.Writer) (model.Object, error)
-	NodeExport   func(ctx context.Context, id, created, outputPath string) (model.Object, error)
+	closedOnce sync.Once
+	closed     chan struct{}
+	NodeExport func(ctx context.Context, id, created, outputPath string) (model.Object, error)
 }
 
 func ID() string {
@@ -255,7 +253,7 @@ func (a *App) execute(ctx context.Context, tx *sql.Tx, op model.Operation, r mod
 		return res, nil, err
 	case "definition.update":
 		return a.updateDefinition(ctx, tx, op, r, hlc)
-	case "preferences.update", "draft.save":
+	case "preferences.update":
 		return a.settings(ctx, tx, op, r, hlc)
 	case "item.create", "item.update", "item.delete", "status.change":
 	default:
@@ -420,49 +418,14 @@ func intValue(o model.Object, key string) int {
 }
 
 func (a *App) settings(ctx context.Context, tx *sql.Tx, op model.Operation, r model.OperationResult, hlc string) (model.OperationResult, *mesh.LocalOp, error) {
-	table := "preferences"
-	if op.Kind == "draft.save" {
-		table = "drafts"
-	}
-	var raw string
-	keyCol := map[string]string{"preferences": "key", "drafts": "id"}[table]
-	err := tx.QueryRowContext(ctx, "SELECT json FROM "+table+" WHERE "+keyCol+"=?", op.ItemID).Scan(&raw)
-	old := model.Object{}
-	if err == nil {
-		if err = json.Unmarshal([]byte(raw), &old); err != nil {
-			return r, nil, err
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return r, nil, err
-	}
-	if op.Kind == "draft.save" && stringValue(old, "revision") != op.BaseRevision {
-		return r, nil, fault("conflict", "Draft revision changed")
-	}
 	p := model.Object{"revision": op.ID, "value": op.Payload}
-	if op.Kind == "draft.save" {
-		p = model.Object{}
-		for k, v := range op.Payload {
-			p[k] = v
-		}
-		p["id"] = op.ItemID
-		p["revision"] = op.ID
-		parsed, _ := time.Parse(time.RFC3339Nano, op.EditedAt)
-		p["updated_at"] = parsed.UTC().Format(time.RFC3339Nano)
-		for k, def := range map[string]any{"item_id": op.ItemID, "base_revision": "", "body": "", "fields": model.Object{}} {
-			if _, ok := p[k]; !ok {
-				p[k] = def
-			}
-		}
-		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO drafts(id,json) VALUES(?,?)", op.ItemID, JSON(p))
-	} else {
-		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO preferences(key,hlc,json) VALUES(?,?,?)", op.ItemID, hlc, JSON(p))
-	}
+	_, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO preferences(key,hlc,json) VALUES(?,?,?)", op.ItemID, hlc, JSON(p))
 	r.Revision = op.ID
 	if err == nil {
 		err = saveEvent(ctx, tx, model.Event{ID: op.ID, ItemID: op.ItemID, Revision: op.ID, Kind: op.Kind, EventTime: op.EditedAt, OperationID: op.ID, Snapshot: json.RawMessage(JSON(p))})
 	}
 	var meshEvent *mesh.LocalOp
-	if err == nil && op.Kind == "preferences.update" {
+	if err == nil {
 		meshEvent = &mesh.LocalOp{HLC: hlc, Kind: mesh.KindPrefPut, EntityID: op.ItemID, Payload: p}
 	}
 	return r, meshEvent, err

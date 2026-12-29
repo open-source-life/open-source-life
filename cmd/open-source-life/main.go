@@ -277,23 +277,12 @@ func mainRun() error {
 			Format:      ctxFormat,
 		}, os.Stdin, os.Stdout)
 	}
-	if command == "index" || command == "media-manifest" {
+	if command == "index" {
 		a, err := ingest.Open(*archive)
 		if err != nil {
 			return err
 		}
 		defer a.Close()
-		if command == "media-manifest" {
-			path := *file
-			if path == "" {
-				path = filepath.Join(*dir, "archive-media-manifest.json")
-			}
-			summary, err := a.WriteMediaManifest(ctx, path, 32<<20)
-			if err != nil {
-				return err
-			}
-			return json.NewEncoder(os.Stdout).Encode(model.Object{"records": summary})
-		}
 		if err = a.AttachSearchIndex(filepath.Join(*dir, "archive-index.sqlite")); err != nil {
 			return err
 		}
@@ -338,14 +327,6 @@ func mainRun() error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(r)
 	case "export":
-		format := strings.ToLower(strings.TrimSpace(*exportFormat))
-		if format == "data" {
-			r, err := a.CreateExport(ctx, model.Object{"kind": "data"})
-			if err != nil {
-				return err
-			}
-			return json.NewEncoder(os.Stdout).Encode(r)
-		}
 		prepare := func(ctx context.Context) error {
 			wDir := strings.TrimSpace(*wikiDir)
 			if wDir == "" {
@@ -404,7 +385,7 @@ func mainRun() error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(r)
 	default:
-		return fmt.Errorf("commands: serve, verify, mcp, index, media-manifest, backup, definitions, operation, export, import")
+		return fmt.Errorf("commands: serve, verify, mcp, index, backup, definitions, operation, export, import")
 	}
 }
 

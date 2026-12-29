@@ -127,6 +127,10 @@ paths:
               properties:
                 node_name: {type: string}
                 public: {type: boolean}
+                sync_exclude:
+                  type: array
+                  items: {type: string}
+                  description: Scope identifiers kept local-only on this node (stream IDs, wiki, collectors, preferences).
       responses:
         '200':
           description: update node
@@ -889,186 +893,12 @@ paths:
           maxLength: 512
           pattern: ^[A-Za-z0-9_.:-]{1,512}$
       security: []
-  /api/v1/vaults:
-    get:
-      operationId: getVaults
-      x-mcp-tool: get_vaults
-      summary: List configured vaults (workspaces / databases) and active selection
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/VaultsState'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-      security:
-      - ownerSession: []
-      - syncBearer: []
-      - hostedOwnerSession: []
-    post:
-      operationId: createVault
-      x-mcp-tool: create_vault
-      summary: Create a new isolated vault (workspace / database) and optionally switch to it
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name:
-                  type: string
-                  minLength: 1
-                  maxLength: 60
-                switch:
-                  type: boolean
-              required:
-              - name
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/VaultsState'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-      security:
-      - ownerSession: []
-        csrfToken: []
-      - syncBearer: []
-      - hostedOwnerSession: []
-        csrfToken: []
-  /api/v1/vaults/{id}:
-    patch:
-      operationId: renameVault
-      x-mcp-tool: rename_vault
-      summary: Rename an existing vault
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: ^[a-z0-9][a-z0-9-]{0,47}$
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name:
-                  type: string
-                  minLength: 1
-                  maxLength: 60
-              required:
-              - name
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/VaultsState'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-      security:
-      - ownerSession: []
-        csrfToken: []
-      - syncBearer: []
-      - hostedOwnerSession: []
-        csrfToken: []
-    delete:
-      operationId: deleteVault
-      x-mcp-tool: delete_vault
-      summary: Delete a vault and its database/files
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: ^[a-z0-9][a-z0-9-]{0,47}$
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/VaultsState'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-      security:
-      - ownerSession: []
-        csrfToken: []
-      - syncBearer: []
-      - hostedOwnerSession: []
-        csrfToken: []
-  /api/v1/vaults/{id}/activate:
-    post:
-      operationId: activateVault
-      x-mcp-tool: activate_vault
-      summary: Live-switch the active vault without restarting the node
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 64
-          pattern: ^[a-z0-9][a-z0-9-]{0,47}$
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/VaultsState'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-      security:
-      - ownerSession: []
-        csrfToken: []
-      - syncBearer: []
-      - hostedOwnerSession: []
-        csrfToken: []
   /api/v1/exports:
     post:
       operationId: createExport
       x-mcp-tool: create_export
-      summary: Create a bounded frozen export from consistent per-store snapshots
-      description: Create a bounded frozen export synchronously from consistent per-store snapshots. Exports are owner-only
-        and resource bounded. Portable authored content is JSONL/CSV; no Markdown content files or mirrors are materialized.
+      summary: Create an owner-only full-node bundle export ZIP
+      description: Create a checksum-verified full-node bundle ZIP synchronously (SQLite databases, verifiable mesh log, wiki blobs, and collectors). Exports are owner-only.
       responses:
         '200':
           description: Success
@@ -1322,38 +1152,6 @@ paths:
           minLength: 1
           maxLength: 256
       security: []
-  /api/v1/drafts:
-    get:
-      operationId: getDrafts
-      x-mcp-tool: get_drafts
-      summary: Read owner drafts from durable local storage, independent of the loopback port
-      description: Read owner drafts from durable local storage, independent of the loopback port. Save through draft.save
-        operations.
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DraftPage'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-      security:
-      - ownerSession: []
-      - syncBearer: []
-      - hostedOwnerSession: []
   /api/v1/preferences:
     get:
       operationId: getPreferences
@@ -1382,45 +1180,6 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
       security: []
-  /api/v1/drafts/{id}:
-    get:
-      operationId: getDraft
-      x-mcp-tool: get_draft
-      summary: Read one owner draft and its revision from durable storage
-      description: Read one owner draft and its revision from durable storage.
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Object'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          maxLength: 256
-      security:
-      - ownerSession: []
-      - syncBearer: []
-      - hostedOwnerSession: []
   /auth/local:
     get:
       operationId: establishLocalOwner
@@ -2607,6 +2366,7 @@ components:
         head_seq: {type: number}
         op_count: {type: number}
         tree_head: {$ref: '#/components/schemas/MeshTreeHead'}
+        sync_exclude: {type: array, items: {type: string}}
         peers: {type: array, items: {$ref: '#/components/schemas/MeshPeer'}}
     ProxySettings:
       type: object
@@ -3113,11 +2873,10 @@ components:
           - status.change
           - definition.update
           - preferences.update
-          - draft.save
           - processing.result
         item_id:
           type: string
-          description: Stable target identity. Use a stable preferences/draft namespace for those operations.
+          description: Stable target identity. Use a stable preferences namespace for preferences operations.
         base_revision:
           type: string
           description: Exact revision being edited. Definition operations use the immutable definition content hash.
@@ -3431,41 +3190,7 @@ components:
           type: string
           enum:
           - node
-          - data
-          description: Export mode. "node" creates an owner-only full node bundle (SQLite databases, verifiable mesh log, wiki blobs, and collectors) for fast deployment and import into a new node. "data" creates a bounded public JSONL/CSV export.
-        streams:
-          type: array
-          items:
-            type: string
-        start:
-          type: string
-          format: date-time
-          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
-          nullable: true
-        end:
-          type: string
-          format: date-time
-          description: RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
-          nullable: true
-        scope:
-          type: string
-          enum:
-          - all
-          - dated
-          - undated
-        include_history:
-          type: boolean
-        include_media:
-          type: boolean
-          description: Include registered originals referenced by selected owned rows and retained revisions, with media.jsonl
-            mapping IDs to ZIP paths. Missing files are reported in manifest coverage; external archive media remains separate.
-        formats:
-          type: array
-          items:
-            type: string
-            enum:
-            - jsonl
-            - csv
+          description: Export mode. "node" creates an owner-only full node bundle (SQLite databases, verifiable mesh log, wiki blobs, and collectors) for fast deployment and import into a new node.
     Export:
       type: object
       properties:
@@ -3527,85 +3252,6 @@ components:
       - blobs_imported
       - collectors
       - archive_loaded
-    Vault:
-      type: object
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        created_at:
-          type: string
-          format: date-time
-        active:
-          type: boolean
-        default:
-          type: boolean
-        size_bytes:
-          type: integer
-          format: int64
-      required:
-      - id
-      - name
-      - created_at
-      - active
-    VaultsState:
-      type: object
-      properties:
-        active_id:
-          type: string
-        vaults:
-          type: array
-          items:
-            $ref: '#/components/schemas/Vault'
-      required:
-      - active_id
-      - vaults
-    Draft:
-      type: object
-      properties:
-        id:
-          type: string
-          minLength: 1
-          maxLength: 256
-        item_id:
-          type: string
-        base_revision:
-          type: string
-        fields:
-          $ref: '#/components/schemas/Object'
-        body:
-          type: string
-        updated_at:
-          type: string
-          format: date-time
-          description: Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only
-            or ambiguous values remain in source provenance.
-        revision:
-          type: string
-          description: Current draft-save revision used as base_revision for the next draft operation.
-      required:
-      - id
-      - item_id
-      - base_revision
-      - fields
-      - body
-      - updated_at
-    DraftPage:
-      type: object
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/Draft'
-        next_cursor:
-          type: string
-          nullable: true
-        generation:
-          type: string
-      required:
-      - items
-      - next_cursor
     ExportPage:
       type: object
       properties:

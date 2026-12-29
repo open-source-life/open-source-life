@@ -326,18 +326,14 @@
 			>
 				<div class="pager-slide" class:is-hidden-slide={currentView !== 'main' && !dragging && !pagerAnimating} aria-hidden={currentView !== 'main'} inert={currentView !== 'main' || undefined}>
 					<div class="research-panel">
-						{#key appStore.vaultEpoch}
-							<ResearchView active={appStore.ready && mountedViews.main && (currentView === 'main' || dragging)} />
-						{/key}
+						<ResearchView active={appStore.ready && mountedViews.main && (currentView === 'main' || dragging)} />
 					</div>
 				</div>
 
 				<div class="pager-slide" class:is-hidden-slide={currentView !== 'wiki' && !dragging && !pagerAnimating} aria-hidden={currentView !== 'wiki'} inert={currentView !== 'wiki' || undefined}>
 					<div class="timeline-panel">
 						{#if mountedViews.wiki && wiki.component}
-							{#key appStore.vaultEpoch}
-								<wiki.component active={currentView === 'wiki'} />
-							{/key}
+							<wiki.component active={currentView === 'wiki'} />
 						{:else if mountedViews.wiki && wiki.failed}
 							<ViewLoadError name="Wiki" retry={wiki.retry} />
 						{:else}
@@ -353,9 +349,7 @@
 				<div class="pager-slide" class:is-hidden-slide={currentView !== 'columns' && !dragging && !pagerAnimating} aria-hidden={currentView !== 'columns'} inert={currentView !== 'columns' || undefined}>
 					<div class="timeline-panel">
 						{#if mountedViews.columns && columns.component}
-							{#key appStore.vaultEpoch}
-								<columns.component active={currentView === 'columns'} />
-							{/key}
+							<columns.component active={currentView === 'columns'} />
 						{:else if mountedViews.columns && columns.failed}
 							<ViewLoadError name="Columns" retry={columns.retry} />
 						{:else}
@@ -367,9 +361,7 @@
 				<div class="pager-slide" class:is-hidden-slide={currentView !== 'timeline' && !dragging && !pagerAnimating} aria-hidden={currentView !== 'timeline'} inert={currentView !== 'timeline' || undefined}>
 					<div class="timeline-panel">
 						{#if mountedViews.timeline && timeline.component}
-							{#key appStore.vaultEpoch}
-								<timeline.component active={currentView === 'timeline'} />
-							{/key}
+							<timeline.component active={currentView === 'timeline'} />
 						{:else if mountedViews.timeline && timeline.failed}
 							<ViewLoadError name="Timeline" retry={timeline.retry} />
 						{:else}

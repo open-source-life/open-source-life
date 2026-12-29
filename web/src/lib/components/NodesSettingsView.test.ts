@@ -84,7 +84,8 @@ beforeEach(() => {
 	vi.spyOn(appStore.api, 'getPreferences').mockResolvedValue({});
 	vi.spyOn(appStore.api, 'updateMeshNode').mockImplementation(async (req) => ({
 		...structuredClone(baseMesh),
-		public: req.public ?? baseMesh.public
+		public: req.public ?? baseMesh.public,
+		sync_exclude: req.sync_exclude ?? baseMesh.sync_exclude
 	}));
 	vi.spyOn(appStore.api, 'addMeshPeer').mockResolvedValue({
 		id: 'peer-2',
@@ -334,5 +335,34 @@ describe('NodesSettingsView', () => {
 			delete win.__oslPlatformStateChanged;
 			delete win.__oslVaultDirectoryPicked;
 		}
+	});
+
+	it('lets the owner toggle local-only data types in Sync data and reset back to all', async () => {
+		component = mount(NodesSettingsView, { target: document.body });
+		await settle();
+
+		const syncData = openDisclosure('Sync data');
+		expect(syncData.querySelector('summary')?.textContent).toContain('All');
+
+		const wikiToggle = syncData.querySelector<HTMLInputElement>('input[aria-label="Sync Wiki"]')!;
+		expect(wikiToggle).toBeTruthy();
+		expect(wikiToggle.checked).toBe(true);
+
+		wikiToggle.click();
+		await settle();
+
+		expect(appStore.api.updateMeshNode).toHaveBeenCalledWith({ sync_exclude: ['wiki'] });
+		expect(syncData.querySelector('summary')?.textContent).toContain('1 local only');
+		expect(syncData.textContent).toContain('This node only');
+
+		const resetBtn = Array.from(syncData.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+			b.textContent?.includes('Sync all')
+		)!;
+		expect(resetBtn).toBeTruthy();
+		resetBtn.click();
+		await settle();
+
+		expect(appStore.api.updateMeshNode).toHaveBeenLastCalledWith({ sync_exclude: [] });
+		expect(syncData.querySelector('summary')?.textContent).toContain('All');
 	});
 });

@@ -3,9 +3,11 @@ import type { AuthoredItem } from './api/types';
 import {
 	buildTimeSummary,
 	computeOffsetEndMs,
+	computeOffsetStartMs,
 	entryDurationMs,
 	exportEntriesCSV,
 	extractSavedProjects,
+	findPreviousEntryEndMs,
 	formatCompactDuration,
 	formatStopOffsetLabel,
 	formatTimerClock,
@@ -15,8 +17,10 @@ import {
 	parseTimeEntry,
 	parseTimeOnDate,
 	periodBounds,
+	quickRecentActivities,
 	recentSuggestions,
 	resolveStopEndMs,
+	resolveTimerClockInput,
 	TIME_PROJECTS_PREF_KEY,
 	TIME_STREAM_ID
 } from './time-tracking';
@@ -168,5 +172,19 @@ describe('time-tracking pure domain logic', () => {
 		expect(resolveStopEndMs('-45m', startMs, nowMs)).toEqual({ error: 'Before timer start.' });
 		expect(resolveStopEndMs('13:45', startMs, nowMs)).toEqual({ error: 'Before timer start.' });
 		expect(resolveStopEndMs('nope', startMs, nowMs)).toEqual({ error: 'Use HH:MM or -10m.' });
+
+		// Start-earlier offsets and previous-entry end resolution
+		expect(computeOffsetStartMs(nowMs, 5)).toBe(nowMs - 5 * 60_000);
+		expect(resolveTimerClockInput('-10m', nowMs)).toEqual({ timeMs: nowMs - 10 * 60_000 });
+		expect(resolveTimerClockInput('15:00', nowMs)).toEqual({ error: 'Cannot be in the future.' });
+
+		const eA = parseTimeEntry(makeItem('a', { title: 'Sleep', start_time: '2026-12-27T00:00:00Z', end_time: '2026-12-27T08:00:00Z' }))!;
+		const eB = parseTimeEntry(makeItem('b', { title: 'Deep work', project: 'OSL', start_time: '2026-12-27T08:15:00Z', end_time: '2026-12-27T10:00:00Z' }))!;
+		const eC = parseTimeEntry(makeItem('c', { title: 'Walk', start_time: '2026-12-27T10:15:00Z', end_time: null }))!;
+		const all = [eC, eB, eA];
+		expect(findPreviousEntryEndMs(all, { excludeId: eC.id, maxEndMs: Date.parse('2026-12-27T11:00:00Z') })).toBe(eB.endMs);
+		expect(findPreviousEntryEndMs(all, { excludeId: eB.id, beforeStartMs: eB.startMs, maxEndMs: eB.endMs! })).toBe(eA.endMs);
+		expect(findPreviousEntryEndMs(all, { excludeId: eA.id, beforeStartMs: eA.startMs, maxEndMs: eA.endMs! })).toBeNull();
+		expect(quickRecentActivities(all, eC, 5).map((e) => e.description)).toEqual(['Deep work', 'Sleep']);
 	});
 });

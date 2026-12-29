@@ -72,20 +72,7 @@
 	}
 
 	// Reading grants and sources is only necessary when this panel is in use.
-	let lastEpoch = appStore.vaultEpoch;
 	$effect(() => {
-		const epoch = appStore.vaultEpoch;
-		if (epoch !== lastEpoch) {
-			untrack(() => {
-				lastEpoch = epoch;
-				sources = [];
-				agents = undefined;
-				selected = [];
-				streams = [];
-				token = '';
-				error = '';
-			});
-		}
 		if (open) untrack(() => void refresh());
 	});
 

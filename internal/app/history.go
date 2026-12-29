@@ -50,7 +50,7 @@ func readHistoryPage[T any](ctx context.Context, a *App, q Query, statement stri
 }
 
 func (a *App) History(ctx context.Context, id string, options ...Query) (model.List[model.Event], error) {
-	return readHistoryPage[model.Event](ctx, a, historyQuery("item-history", id, options), "SELECT json_set(json,'$.sequence',CAST(seq AS TEXT)) FROM events WHERE item_id=? AND kind NOT IN ('draft.save','preferences.update','source.changed') ORDER BY seq DESC", id)
+	return readHistoryPage[model.Event](ctx, a, historyQuery("item-history", id, options), "SELECT json_set(json,'$.sequence',CAST(seq AS TEXT)) FROM events WHERE item_id=? AND kind NOT IN ('preferences.update','source.changed') ORDER BY seq DESC", id)
 }
 
 func (a *App) RecordHistory(ctx context.Context, id string, options ...Query) (model.List[model.Record], error) {
@@ -69,10 +69,10 @@ func (a *App) recordHistory(ctx context.Context, id string, options ...Query) (m
 	}
 	if strings.HasPrefix(id, "event:") {
 		var itemID string
-		if err := a.Store.DB.QueryRowContext(ctx, "SELECT item_id FROM events WHERE id=? AND kind NOT IN ('draft.save','preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&itemID); err != nil {
+		if err := a.Store.DB.QueryRowContext(ctx, "SELECT item_id FROM events WHERE id=? AND kind NOT IN ('preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&itemID); err != nil {
 			return model.List[model.Record]{Items: []model.Record{}}, fault("not_found", "Event unavailable")
 		}
-		page, err := readHistoryPage[model.Event](ctx, a, q, "SELECT json FROM events WHERE item_id=? AND kind NOT IN ('draft.save','preferences.update','source.changed') ORDER BY seq DESC", itemID)
+		page, err := readHistoryPage[model.Event](ctx, a, q, "SELECT json FROM events WHERE item_id=? AND kind NOT IN ('preferences.update','source.changed') ORDER BY seq DESC", itemID)
 		out := model.List[model.Record]{Items: []model.Record{}, Generation: page.Generation, NextCursor: page.NextCursor}
 		for _, event := range page.Items {
 			var payload model.Object

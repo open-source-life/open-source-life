@@ -92,15 +92,18 @@ class TimerSyncClient(
         title: String,
         project: String = entry.project,
         projectColor: String = entry.projectColor,
+        startEpochMs: Long = entry.startEpochMs,
+        endEpochMs: Long? = entry.endEpochMs,
         now: Instant = Instant.now(),
     ): TimerEntry {
         val cleanTitle = title.trim()
         val cleanProject = project.trim()
         val cleanColor = if (cleanProject.isNotBlank()) projectColor.trim() else ""
+        val clampedEnd = endEpochMs?.let { maxOf(startEpochMs, it) }
         val fields = JSONObject()
             .put("title", cleanTitle)
-            .put("start_time", Instant.ofEpochMilli(entry.startEpochMs).toString())
-            .put("end_time", entry.endEpochMs?.let { Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL)
+            .put("start_time", Instant.ofEpochMilli(startEpochMs).toString())
+            .put("end_time", clampedEnd?.let { Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL)
             .put("project", cleanProject)
             .put("project_color", cleanColor)
         val res = submitOperation(
@@ -116,6 +119,8 @@ class TimerSyncClient(
             title = cleanTitle,
             project = cleanProject,
             projectColor = cleanColor,
+            startEpochMs = startEpochMs,
+            endEpochMs = clampedEnd,
         )
     }
 

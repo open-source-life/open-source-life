@@ -58,9 +58,7 @@
 			| 'folder-plus'
 			| 'file-plus'
 			| 'book-open'
-			| 'table'
-			| 'layout-grid'
-			| 'list';
+			| 'table';
 		size?: number;
 	}
 
@@ -281,17 +279,5 @@
 		<path d="M3 9h18" />
 		<path d="M3 15h18" />
 		<path d="M9 3v18" />
-	{:else if name === 'layout-grid'}
-		<rect width="7" height="7" x="3" y="3" rx="1" />
-		<rect width="7" height="7" x="14" y="3" rx="1" />
-		<rect width="7" height="7" x="14" y="14" rx="1" />
-		<rect width="7" height="7" x="3" y="14" rx="1" />
-	{:else if name === 'list'}
-		<path d="M8 6h13" />
-		<path d="M8 12h13" />
-		<path d="M8 18h13" />
-		<path d="M3 6h.01" />
-		<path d="M3 12h.01" />
-		<path d="M3 18h.01" />
 	{/if}
 </svg>

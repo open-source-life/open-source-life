@@ -22,15 +22,12 @@ func (n *nodeInstance) currentCollectors() []processing.CollectorConfig {
 	return out
 }
 
-// ReloadCollectors rescans the active vault's user collectors directory and updates sources and scheduled jobs live.
+// ReloadCollectors rescans the user collectors directory and updates sources and scheduled jobs live.
 func (s *Service) ReloadCollectors(ctx context.Context) ([]processing.CollectorConfig, error) {
-	s.stateMu.RLock()
-	cur := s.current
-	s.stateMu.RUnlock()
-	if cur == nil {
+	if s.current == nil {
 		return nil, nil
 	}
-	return cur.reloadCollectors(ctx)
+	return s.current.reloadCollectors(ctx)
 }
 
 func (n *nodeInstance) reloadCollectors(ctx context.Context) ([]processing.CollectorConfig, error) {
@@ -167,17 +164,6 @@ func (n *nodeInstance) startProcessing(ctx context.Context, cfg Config) error {
 				lastCleanIndexSig = sqliteFileSignature(recordsDBPath)
 			}
 			return processing.Result{Changed: nChanged, More: nChanged >= 1000, Detail: "Archive index updated"}, e
-		}); err != nil {
-			return err
-		}
-		if err = register("media", "Media availability", "local", "inventory", time.Minute, 10*time.Minute, func(ctx context.Context, _ json.RawMessage) (processing.Result, error) {
-			path := filepath.Join(cfg.DataDir, "archive-media-manifest.json")
-			_, e := n.archive.WriteMediaManifest(ctx, path, 0)
-			if e != nil {
-				return processing.Result{}, e
-			}
-			v, e := n.archive.LoadMediaManifest(path)
-			return processing.Result{Detail: "Media catalog refreshed", Changed: v.Available}, e
 		}); err != nil {
 			return err
 		}

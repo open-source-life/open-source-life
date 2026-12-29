@@ -20,7 +20,7 @@ func TestOpenAndBackupCleanSchema(t *testing.T) {
 	for _, table := range []string{
 		"meta", "definitions", "definition_heads", "items", "revisions",
 		"events", "operations", "search",
-		"preferences", "drafts", "exports", "processing_jobs",
+		"preferences", "exports", "processing_jobs",
 		"processing_results", "collector_sources", "mesh_ops", "mesh_peers", "mesh_witnesses",
 		"wiki_files", "wiki_history", "wiki_search", "embeddings",
 	} {

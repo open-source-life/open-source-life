@@ -673,7 +673,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 			},
 			Tool{
 				Name:        "apply_operation",
-				Description: "Apply a raw Open Source Life operation matching POST /api/v1/operations (supports item.*, status.change, and for owners preferences.update, draft.save, definition.update).",
+				Description: "Apply a raw Open Source Life operation matching POST /api/v1/operations (supports item.*, status.change, and for owners preferences.update, definition.update).",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{

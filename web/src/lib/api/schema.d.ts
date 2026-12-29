@@ -576,59 +576,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/vaults": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List configured vaults (workspaces / databases) and active selection */
-        get: operations["getVaults"];
-        put?: never;
-        /** Create a new isolated vault (workspace / database) and optionally switch to it */
-        post: operations["createVault"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/vaults/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Delete a vault and its database/files */
-        delete: operations["deleteVault"];
-        options?: never;
-        head?: never;
-        /** Rename an existing vault */
-        patch: operations["renameVault"];
-        trace?: never;
-    };
-    "/api/v1/vaults/{id}/activate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Live-switch the active vault without restarting the node */
-        post: operations["activateVault"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/exports": {
         parameters: {
             query?: never;
@@ -643,8 +590,8 @@ export interface paths {
         get: operations["getExports"];
         put?: never;
         /**
-         * Create a bounded frozen export from consistent per-store snapshots
-         * @description Create a bounded frozen export synchronously from consistent per-store snapshots. Exports are owner-only and resource bounded. Portable authored content is JSONL/CSV; no Markdown content files or mirrors are materialized.
+         * Create an owner-only full-node bundle export ZIP
+         * @description Create a checksum-verified full-node bundle ZIP synchronously (SQLite databases, verifiable mesh log, wiki blobs, and collectors). Exports are owner-only.
          */
         post: operations["createExport"];
         delete?: never;
@@ -757,26 +704,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/drafts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read owner drafts from durable local storage, independent of the loopback port
-         * @description Read owner drafts from durable local storage, independent of the loopback port. Save through draft.save operations.
-         */
-        get: operations["getDrafts"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/preferences": {
         parameters: {
             query?: never;
@@ -789,26 +716,6 @@ export interface paths {
          * @description Read durable owner preferences. Save through preferences.update operations, with revision and idempotency checks.
          */
         get: operations["getPreferences"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/drafts/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read one owner draft and its revision from durable storage
-         * @description Read one owner draft and its revision from durable storage.
-         */
-        get: operations["getDraft"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1434,6 +1341,7 @@ export interface components {
             head_seq: number;
             op_count: number;
             tree_head?: components["schemas"]["MeshTreeHead"];
+            sync_exclude?: string[];
             peers: components["schemas"]["MeshPeer"][];
         };
         ProxySettings: {
@@ -1653,8 +1561,8 @@ export interface components {
             id: string;
             device_id: string;
             /** @enum {string} */
-            kind: "item.create" | "item.update" | "item.delete" | "status.change" | "definition.update" | "preferences.update" | "draft.save" | "processing.result";
-            /** @description Stable target identity. Use a stable preferences/draft namespace for those operations. */
+            kind: "item.create" | "item.update" | "item.delete" | "status.change" | "definition.update" | "preferences.update" | "processing.result";
+            /** @description Stable target identity. Use a stable preferences namespace for preferences operations. */
             item_id: string;
             /** @description Exact revision being edited. Definition operations use the immutable definition content hash. */
             base_revision: string;
@@ -1790,27 +1698,10 @@ export interface components {
         };
         ExportRequest: {
             /**
-             * @description Export mode. "node" creates an owner-only full node bundle (SQLite databases, verifiable mesh log, wiki blobs, and collectors) for fast deployment and import into a new node. "data" creates a bounded public JSONL/CSV export.
+             * @description Export mode. "node" creates an owner-only full node bundle (SQLite databases, verifiable mesh log, wiki blobs, and collectors) for fast deployment and import into a new node.
              * @enum {string}
              */
-            kind?: "node" | "data";
-            streams?: string[];
-            /**
-             * Format: date-time
-             * @description RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
-             */
-            start?: string | null;
-            /**
-             * Format: date-time
-             * @description RFC3339 UTC instant. Source precision and original time/offset remain in provenance.
-             */
-            end?: string | null;
-            /** @enum {string} */
-            scope?: "all" | "dated" | "undated";
-            include_history?: boolean;
-            /** @description Include registered originals referenced by selected owned rows and retained revisions, with media.jsonl mapping IDs to ZIP paths. Missing files are reported in manifest coverage; external archive media remains separate. */
-            include_media?: boolean;
-            formats?: ("jsonl" | "csv")[];
+            kind?: "node";
         };
         Export: {
             id: string;
@@ -1837,39 +1728,6 @@ export interface components {
             blobs_imported: number;
             collectors: number;
             archive_loaded: boolean;
-        };
-        Vault: {
-            id: string;
-            name: string;
-            /** Format: date-time */
-            created_at: string;
-            active: boolean;
-            default?: boolean;
-            /** Format: int64 */
-            size_bytes?: number;
-        };
-        VaultsState: {
-            active_id: string;
-            vaults: components["schemas"]["Vault"][];
-        };
-        Draft: {
-            id: string;
-            item_id: string;
-            base_revision: string;
-            fields: components["schemas"]["Object"];
-            body: string;
-            /**
-             * Format: date-time
-             * @description Known UTC RFC3339 instant. Omitted when legacy content did not retain this time; original date-only or ambiguous values remain in source provenance.
-             */
-            updated_at: string;
-            /** @description Current draft-save revision used as base_revision for the next draft operation. */
-            revision?: string;
-        };
-        DraftPage: {
-            items: components["schemas"]["Draft"][];
-            next_cursor: string | null;
-            generation?: string;
         };
         ExportPage: {
             items: components["schemas"]["Export"][];
@@ -2160,6 +2018,8 @@ export interface operations {
                 "application/json": {
                     node_name?: string;
                     public?: boolean;
+                    /** @description Scope identifiers kept local-only on this node (stream IDs, wiki, collectors, preferences). */
+                    sync_exclude?: string[];
                 };
             };
         };
@@ -2944,141 +2804,6 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
         };
     };
-    getVaults: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VaultsState"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-        };
-    };
-    createVault: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    name: string;
-                    switch?: boolean;
-                };
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VaultsState"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-        };
-    };
-    deleteVault: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VaultsState"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    renameVault: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    name: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VaultsState"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    activateVault: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VaultsState"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
     getExports: {
         parameters: {
             query?: {
@@ -3300,67 +3025,11 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
         };
     };
-    getDrafts: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DraftPage"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            422: components["responses"]["UnprocessableEntity"];
-            429: components["responses"]["TooManyRequests"];
-        };
-    };
     getPreferences: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Success */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Object"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            422: components["responses"]["UnprocessableEntity"];
-            429: components["responses"]["TooManyRequests"];
-        };
-    };
-    getDraft: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
             cookie?: never;
         };
         requestBody?: never;

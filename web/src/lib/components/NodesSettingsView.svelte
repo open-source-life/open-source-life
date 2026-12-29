@@ -9,6 +9,7 @@
 		type PlatformSettingsState
 	} from '../platform/settings';
 	import { formatExactTimestamp, syncStatusLabel } from '../registry/formatting';
+	import { streamColor } from '../registry/stream';
 	import { appStore } from '../state/store.svelte';
 	import CopyChip from './CopyChip.svelte';
 	import Disclosure from './Disclosure.svelte';
@@ -18,12 +19,13 @@
 	import PlatformSettingsView from './PlatformSettingsView.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Skeleton from './Skeleton.svelte';
-	import VaultsView from './VaultsView.svelte';
+	import Switch from './Switch.svelte';
 
 	let mesh = $state<MeshStatus | null>(null);
 	let loading = $state(false);
 	let syncing = $state(false);
 	let updatingVisibility = $state(false);
+	let updatingSyncPolicy = $state(false);
 	let signingOut = $state(false);
 	let error = $state('');
 	let peerUrl = $state('');
@@ -34,6 +36,8 @@
 	let deployDomain = $state('');
 	let deployVisibility = $state<'public' | 'private'>('public');
 	let embedFormat = $state<'script' | 'iframe'>('script');
+	let syncDataOpen = $state(false);
+	let syncQuery = $state('');
 	let detailsOpen = $state(false);
 	let deployOpen = $state(false);
 	let embedOpen = $state(false);
@@ -105,6 +109,57 @@
 			: (boot?.sync.connected_peers ?? 0)
 	);
 	let opCount = $derived(mesh?.op_count ?? boot?.sync.op_count ?? 0);
+
+	type SyncScopeItem = {
+		id: string;
+		label: string;
+		color?: string;
+		icon?: 'book-open' | 'code' | 'sliders';
+	};
+
+	const WORKSPACE_SYNC_SCOPES: SyncScopeItem[] = [
+		{ id: 'wiki', label: 'Wiki', icon: 'book-open' },
+		{ id: 'collectors', label: 'Collectors', icon: 'code' },
+		{ id: 'preferences', label: 'Preferences', icon: 'sliders' }
+	];
+
+	let excludedScopes = $derived(new Set(mesh?.sync_exclude ?? []));
+	let localOnlyCount = $derived(excludedScopes.size);
+
+	let syncScopeItems = $derived.by<SyncScopeItem[]>(() => {
+		const items: SyncScopeItem[] = [];
+		const seen = new Set<string>();
+		const streams = appStore.streams
+			.filter((s) => s.origin !== 'derived')
+			.sort((a, b) => {
+				if (a.origin !== b.origin) return a.origin === 'authored' ? -1 : 1;
+				return a.label.localeCompare(b.label);
+			});
+		for (const s of streams) {
+			if (seen.has(s.id)) continue;
+			seen.add(s.id);
+			items.push({ id: s.id, label: s.label, color: streamColor(s) });
+		}
+		for (const ws of WORKSPACE_SYNC_SCOPES) {
+			if (seen.has(ws.id)) continue;
+			seen.add(ws.id);
+			items.push(ws);
+		}
+		for (const id of mesh?.sync_exclude ?? []) {
+			if (seen.has(id)) continue;
+			seen.add(id);
+			items.push({ id, label: id });
+		}
+		return items;
+	});
+
+	let filteredSyncItems = $derived.by(() => {
+		const q = syncQuery.trim().toLowerCase();
+		if (!q) return syncScopeItems;
+		return syncScopeItems.filter(
+			(item) => item.label.toLowerCase().includes(q) || item.id.toLowerCase().includes(q)
+		);
+	});
 
 	let nodeSummary = $derived.by(() => {
 		const parts: string[] = [];
@@ -576,14 +631,13 @@
 	}
 
 	$effect(() => {
-		const _epoch = appStore.vaultEpoch;
-		void _epoch;
 		if (appStore.isOwner) {
 			mesh = null;
 			error = '';
 			peerUrl = '';
 			joinKey = '';
 			showJoinKey = false;
+			syncQuery = '';
 			vaultDir = '';
 			vaultDirInput = '';
 			vaultError = '';
@@ -646,6 +700,33 @@
 		}
 	}
 
+	async function saveSyncExclude(nextExclude: string[]) {
+		if (updatingSyncPolicy) return;
+		updatingSyncPolicy = true;
+		error = '';
+		try {
+			mesh = await appStore.api.updateMeshNode({ sync_exclude: nextExclude });
+			void appStore.refreshBootstrapQuietly();
+		} catch (err) {
+			error = appStore.describeError(err);
+		} finally {
+			updatingSyncPolicy = false;
+		}
+	}
+
+	async function handleToggleSyncScope(scopeId: string, synced: boolean) {
+		const next = new Set(mesh?.sync_exclude ?? []);
+		if (synced) next.delete(scopeId);
+		else next.add(scopeId);
+		await saveSyncExclude([...next].sort());
+	}
+
+	async function handleResetSyncPolicy() {
+		if (localOnlyCount === 0) return;
+		await saveSyncExclude([]);
+		if (!error) appStore.notify('Syncing all data', 'success');
+	}
+
 	async function handleSignOut() {
 		if (signingOut) return;
 		signingOut = true;
@@ -673,6 +754,7 @@
 			peerUrl = '';
 			joinKey = '';
 			showJoinKey = false;
+			syncQuery = '';
 			appStore.notify('Peer added', 'success');
 			await Promise.all([loadMesh(), appStore.refreshBootstrapQuietly()]);
 		} catch (err) {
@@ -692,10 +774,6 @@
 		}
 	}
 
-	function handleVaultSwitched() {
-		if (journalStore.parsed) void journalStore.load(true);
-	}
-
 	async function handleSyncNow() {
 		if (syncing) return;
 		syncing = true;
@@ -713,8 +791,6 @@
 </script>
 
 <div class="settings-view">
-	<VaultsView onSwitched={handleVaultSwitched} />
-
 	<section class="surface-card node-card">
 		<div class="node-hero">
 			<div
@@ -886,6 +962,77 @@
 
 				<div class="m3-group-list disclosure-stack">
 					<Disclosure
+						title="Sync data"
+						variant="inline"
+						status={localOnlyCount > 0 ? `${localOnlyCount} local only` : 'All'}
+						statusTone={localOnlyCount > 0 ? 'accent' : 'neutral'}
+						bind:open={syncDataOpen}
+					>
+						{#if syncDataOpen}
+							<div class="disclosure-content">
+								<div class="block-head">
+									<p class="hint-text">Turn off anything that should stay on this node only.</p>
+									{#if localOnlyCount > 0}
+										<button
+											type="button"
+											class="btn btn-subtle btn-sm"
+											disabled={updatingSyncPolicy}
+											onclick={() => void handleResetSyncPolicy()}
+										>
+											Sync all
+										</button>
+									{/if}
+								</div>
+
+								{#if syncScopeItems.length > 8}
+									<div class="search-field">
+										<Icon name="search" size={14} />
+										<input
+											type="search"
+											placeholder="Find data type"
+											aria-label="Filter sync data types"
+											bind:value={syncQuery}
+										/>
+									</div>
+								{/if}
+
+								<ul class="list-reset list-box">
+									{#each filteredSyncItems as item (item.id)}
+										{@const synced = !excludedScopes.has(item.id)}
+										<li class="sync-scope-row">
+											<Switch
+												checked={synced}
+												disabled={updatingSyncPolicy}
+												ariaLabel={`Sync ${item.label}`}
+												onchange={(next) => void handleToggleSyncScope(item.id, next)}
+												class="sync-scope-switch"
+											>
+												{#snippet leading()}
+													{#if item.color}
+														<span class="scope-dot" style:background={item.color} aria-hidden="true"></span>
+													{:else if item.icon}
+														<span class="scope-icon" aria-hidden="true">
+															<Icon name={item.icon} size={15} />
+														</span>
+													{/if}
+													<span class="scope-copy">
+														<span class="scope-label">{item.label}</span>
+														{#if !synced}
+															<span class="scope-note">This node only</span>
+														{/if}
+													</span>
+												{/snippet}
+											</Switch>
+										</li>
+									{:else}
+										<li class="empty-state"><span role="status">No matching data types</span></li>
+									{/each}
+								</ul>
+							</div>
+						{/if}
+					</Disclosure>
+
+					<Disclosure
 						title="Node details"
 						variant="inline"
 						status={opCount > 0 ? `${opCount} ${opCount === 1 ? 'op' : 'ops'}` : nodeShortId}
@@ -1026,14 +1173,12 @@
 								<p class="hint-text">Deploy on a public domain (or enter one in Deploy server) to embed externally.</p>
 							{/if}
 							{#if embedOpen}
-								{#key appStore.vaultEpoch}
-									<iframe
-										class="widget-preview"
-										src="/widget"
-										title="Node card widget preview"
-										style:height={`${previewHeight}px`}
-									></iframe>
-								{/key}
+								<iframe
+									class="widget-preview"
+									src="/widget"
+									title="Node card widget preview"
+									style:height={`${previewHeight}px`}
+								></iframe>
 							{/if}
 							<SegmentedControl
 								label="Embed format"
@@ -1577,6 +1722,54 @@
 	.text-toggle:hover {
 		background: var(--bg-ghost-hover);
 		color: var(--text-primary);
+	}
+
+	.sync-scope-row {
+		padding: 2px 14px 2px 16px;
+	}
+
+	.sync-scope-row :global(.sync-scope-switch) {
+		min-height: 48px;
+		gap: 10px;
+	}
+
+	.scope-dot {
+		width: 8px;
+		height: 8px;
+		margin: 0 3.5px;
+		border-radius: 50%;
+		flex-shrink: 0;
+	}
+
+	.scope-icon {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 15px;
+		color: var(--text-secondary);
+		flex-shrink: 0;
+	}
+
+	.scope-copy {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.scope-label {
+		font-size: 13.5px;
+		font-weight: 500;
+		line-height: 19px;
+		color: var(--text-primary);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.scope-note {
+		font-size: 11.5px;
+		line-height: 15px;
+		color: var(--text-muted);
 	}
 
 	/* Grouped inline disclosures inherit M3 Expressive segmented tonal corners */

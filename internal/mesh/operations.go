@@ -74,6 +74,9 @@ func (n *Node) CommitLocal(ctx context.Context, edit func(*sql.Tx) ([]LocalOp, e
 		if err != nil {
 			return nil, err
 		}
+		if !n.AllowsOp(in.Kind, in.EntityID, raw) {
+			continue
+		}
 		hlc := in.HLC
 		if hlc == "" {
 			hlc = n.clock.Next()

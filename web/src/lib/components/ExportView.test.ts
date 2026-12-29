@@ -56,12 +56,6 @@ async function openExports() {
 	return details;
 }
 
-function switchToPublicData() {
-	const buttons = document.querySelectorAll<HTMLButtonElement>('[aria-label="Export type"] button');
-	buttons[1].click();
-	flushSync();
-}
-
 beforeEach(() => {
 	appStore.bootstrap = { ...FIXTURE_BOOTSTRAP };
 	appStore.streams = FIXTURE_STREAMS;
@@ -71,10 +65,6 @@ beforeEach(() => {
 	vi.spyOn(appStore.api, 'getExports').mockResolvedValue(page(ready));
 	vi.spyOn(appStore.api, 'createExport').mockResolvedValue(createdNode);
 	vi.spyOn(appStore.api, 'importBundle').mockResolvedValue(importResult);
-	vi.spyOn(appStore.api, 'getVaults').mockResolvedValue({
-		active_id: 'default',
-		vaults: [{ id: 'default', name: 'Main', created_at: ready.created_at, active: true, default: true, size_bytes: 4096 }]
-	});
 	vi.spyOn(appStore.api, 'getMeshStatus').mockResolvedValue({
 		node_id: 'node-main',
 		cluster_fingerprint: 'aabbccddeeff',
@@ -230,8 +220,7 @@ describe('Exports', () => {
 		);
 	});
 
-	it('opens in Settings on demand, blocks an empty public data selection and creates a ZIP synchronously', async () => {
-		appStore.preferences.hiddenColumns = FIXTURE_STREAMS.map((s) => s.id);
+	it('opens in Settings on demand, prevents duplicate clicks and creates a node bundle synchronously', async () => {
 		component = mount(NodesSettingsView, { target: document.body });
 		await settle();
 		expect(appStore.api.getExports).not.toHaveBeenCalled();
@@ -241,28 +230,13 @@ describe('Exports', () => {
 		exportDetails.open = true;
 		exportDetails.dispatchEvent(new Event('toggle'));
 		await settle();
-		switchToPublicData();
-		expect(button('.export-action').disabled).toBe(true);
-		button('.export-action').click();
-		expect(appStore.api.createExport).not.toHaveBeenCalled();
-		document.querySelectorAll<HTMLButtonElement>('[aria-label="Export range"] button')[1].click();
-		button('.export-view .check-row input').click();
-		flushSync();
 		const pending = deferred<ExportJob>();
 		vi.mocked(appStore.api.createExport).mockReturnValueOnce(pending.promise);
 		button('.export-action').click();
 		button('.export-action').click();
 		flushSync();
 		expect(appStore.api.createExport).toHaveBeenCalledTimes(1);
-		expect(appStore.api.createExport).toHaveBeenCalledWith({
-			kind: 'data',
-			start: null,
-			end: null,
-			streams: undefined,
-			formats: ['jsonl', 'csv'],
-			include_history: false,
-			scope: 'all'
-		});
+		expect(appStore.api.createExport).toHaveBeenCalledWith({ kind: 'node' });
 		expect(button('.export-action').disabled).toBe(true);
 		pending.resolve(created);
 		await settle();
@@ -294,20 +268,11 @@ describe('Exports', () => {
 	it('clears private work on logout and skips disabled exports entirely', async () => {
 		const late = deferred<ExportJob>();
 		vi.mocked(appStore.api.createExport).mockReturnValue(late.promise);
-		appStore.preferences.hiddenColumns = FIXTURE_STREAMS.slice(1).map((s) => s.id);
 		component = mount(ExportView, { target: document.body });
 		await openExports();
-		switchToPublicData();
 		button('.export-action').click();
 		await settle();
-		expect(appStore.api.createExport).toHaveBeenCalledWith(
-			expect.objectContaining({
-				kind: 'data',
-				streams: [FIXTURE_STREAMS[0].id],
-				start: new Date(appStore.windowStartMs).toISOString(),
-				end: new Date(appStore.windowEndMs).toISOString()
-			})
-		);
+		expect(appStore.api.createExport).toHaveBeenCalledWith({ kind: 'node' });
 		appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: false };
 		await settle();
 		late.resolve(created);

@@ -833,6 +833,67 @@ func (s *Store) Scan(ctx context.Context) (int, error) {
 	return len(pendingOps), nil
 }
 
+// PublishUnpublished emits wiki.file mesh ops for tracked wiki files whose
+// current HLC is not yet in mesh_ops (e.g. after re-enabling wiki sync).
+func (s *Store) PublishUnpublished(ctx context.Context) (int, error) {
+	if s == nil {
+		return 0, nil
+	}
+	s.mu.Lock()
+	emit := s.emitMesh
+	s.mu.Unlock()
+	if emit == nil {
+		return 0, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT path, sha256, size, mime, mtime, hlc, deleted FROM wiki_files
+		 WHERE hlc != '' AND NOT EXISTS (
+			SELECT 1 FROM mesh_ops WHERE kind = ? AND entity_id = wiki_files.path AND hlc = wiki_files.hlc
+		 ) ORDER BY hlc ASC`,
+		mesh.KindWikiFile,
+	)
+	if err != nil {
+		return 0, err
+	}
+	type pendingWiki struct {
+		hlc     string
+		payload FilePayload
+	}
+	var list []pendingWiki
+	for rows.Next() {
+		var p, sha, mimeType, mtime, hlc string
+		var size int64
+		var del int
+		if err := rows.Scan(&p, &sha, &size, &mimeType, &mtime, &hlc, &del); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		recAt := mtime
+		if recAt == "" {
+			recAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		list = append(list, pendingWiki{
+			hlc: hlc,
+			payload: FilePayload{
+				Path:       p,
+				SHA256:     sha,
+				Size:       size,
+				MIME:       mimeType,
+				RecordedAt: recAt,
+				Deleted:    del != 0,
+			},
+		})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, item := range list {
+		emit(ctx, item.hlc, item.payload.Path, item.payload)
+	}
+	return len(list), nil
+}
+
 // Observe periodically scans the wiki directory to pick up external edits (e.g. Obsidian).
 func (s *Store) Observe(ctx context.Context) {
 	if s == nil {

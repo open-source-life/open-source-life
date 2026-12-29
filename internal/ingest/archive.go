@@ -31,9 +31,8 @@ type archiveReaders struct {
 type Archive struct {
 	Vault      string
 	MediaRoots []string
-	catalog    atomic.Pointer[mediaCatalog]
 	archiveReaders
-	// Indexed metadata seeks must not queue behind a long export, search or index build.
+	// Indexed metadata seeks must not queue behind a long search or index build.
 	metadata archiveReaders
 	registry atomic.Pointer[sourceCatalog]
 }
@@ -594,9 +593,6 @@ func (a *Archive) Coverage(ctx context.Context) []model.Coverage {
 		missing = append(missing, "full-text index unavailable or still building")
 	} else if status.Checkpoint != revision {
 		missing = append(missing, "full-text index reflects an earlier source checkpoint")
-	}
-	if !a.mediaCatalog().Loaded {
-		missing = append(missing, "exact media availability manifest not loaded")
 	}
 	out = append(out, model.Coverage{SourceID: "records", Checkpoint: revision, Records: "unknown", Complete: false, Missing: missing})
 	return out

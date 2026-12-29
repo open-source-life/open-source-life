@@ -1,8 +1,6 @@
 package com.opensourcelife.mobile
 
 import android.Manifest
-import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -12,16 +10,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
-import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.widget.doAfterTextChanged
@@ -37,14 +30,8 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.shape.ShapeAppearanceModel
 import com.opensourcelife.mobile.databinding.ActivityLauncherBinding
-import com.opensourcelife.mobile.databinding.DialogStopwatchManageBinding
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -76,7 +63,6 @@ class LauncherActivity : AppCompatActivity() {
     private var timerState: TimerState = TimerState()
     private var hypothesisState: HypothesisState? = null
     private var activeDialog: AlertDialog? = null
-    private var dotPulseAnimator: ObjectAnimator? = null
     private var captureMode: CaptureMode = CaptureMode.AUDIO
     private var pendingVideoSelect: Boolean = false
     private var dualCameras: Boolean = false
@@ -126,16 +112,6 @@ class LauncherActivity : AppCompatActivity() {
         if (granted && (config.paired || (config.useLocalNode && LocalNodeManager.isAvailable(this)))) {
             TimerNotificationService.sync(this)
             stopForegroundSse()
-        }
-    }
-
-    private val clockTicker = object : Runnable {
-        override fun run() {
-            if (isFinishing || isDestroyed) return
-            updateClockTexts()
-            if (timerState.running != null) {
-                mainHandler.postDelayed(this, 1000L)
-            }
         }
     }
 
@@ -212,6 +188,7 @@ class LauncherActivity : AppCompatActivity() {
         // Immediately render cached state for zero-flicker cold start.
         timerState = store.loadTimer()
         hypothesisState = store.loadHypothesis()
+        ui.stopwatchCard.setActive(true)
         renderStopwatch()
         renderHypothesis()
         loadLauncherState()
@@ -232,6 +209,7 @@ class LauncherActivity : AppCompatActivity() {
 
         timerState = store.loadTimer()
         hypothesisState = store.loadHypothesis()
+        ui.stopwatchCard.setActive(true)
         renderStopwatch()
         renderHypothesis()
 
@@ -268,8 +246,7 @@ class LauncherActivity : AppCompatActivity() {
     override fun onStop() {
         LiveSyncBus.removeTimerListener(onTimerUpdate)
         LiveSyncBus.removeHypothesisListener(onHypothesisUpdate)
-        stopClockTicker()
-        stopDotPulse()
+        ui.stopwatchCard.setActive(false)
         stopActiveCaptureAndResetPreview()
         stopForegroundSse()
         super.onStop()
@@ -290,8 +267,6 @@ class LauncherActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         activeDialog?.dismiss()
-        stopClockTicker()
-        stopDotPulse()
         mainHandler.removeCallbacks(recordTicker)
         mainHandler.removeCallbacks(clearRecordStatus)
         handleCaptureOutcome(mediaCapture.release())
@@ -463,40 +438,21 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun setupStopwatchViews() {
-        ui.stopwatchBody.setOnClickListener {
-            if (!config.paired) {
-                openConnectionDialog()
-            } else {
+        ui.stopwatchCard.listener = object : StopwatchCardView.Listener {
+            override fun onStart(title: String, project: String, projectColor: String, startEpochMs: Long?) {
+                performStartTimer(title, project, projectColor, startEpochMs)
+            }
+
+            override fun onStop(endEpochMs: Long?) {
+                performStopTimer(endEpochMs)
+            }
+
+            override fun onManage() {
                 showStopwatchManageDialog()
             }
-        }
-        ui.btnStopwatchPrimary.setOnClickListener {
-            if (!config.paired) {
+
+            override fun onConnect() {
                 openConnectionDialog()
-            } else if (timerState.running != null) {
-                performStopTimer()
-            } else {
-                performStartTimer(title = "", project = "", projectColor = "")
-            }
-        }
-        ui.btnStopwatchPrimary.setOnLongClickListener { view ->
-            val running = timerState.running
-            if (!config.paired || running == null) return@setOnLongClickListener false
-            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            showStopEarlierMenu(view, running)
-            true
-        }
-        ui.btnStopwatchSecondary.setOnClickListener {
-            if (!config.paired) return@setOnClickListener
-            if (timerState.running != null) {
-                showStopwatchManageDialog()
-            } else {
-                val last = timerState.latest ?: return@setOnClickListener
-                performStartTimer(
-                    title = last.title,
-                    project = last.project,
-                    projectColor = last.projectColor,
-                )
             }
         }
     }
@@ -848,144 +804,8 @@ class LauncherActivity : AppCompatActivity() {
         startActivity(MainActivity.createStandaloneIntent(this, path))
     }
 
-    private fun applyStopwatchSurface(running: Boolean) {
-        val density = resources.displayMetrics.density
-        ui.stopwatchCard.strokeWidth = 0
-        if (running) {
-            ui.stopwatchCard.setCardBackgroundColor(getColor(R.color.primary_container))
-            ui.stopwatchCard.radius = 32f * density
-            ui.stopwatchDot.setImageResource(R.drawable.widget_status_running)
-            startDotPulse()
-            val onContainer = getColor(R.color.on_primary_container)
-            ui.stopwatchStatus.setTextColor(onContainer)
-            ui.stopwatchClock.setTextColor(onContainer)
-            ui.stopwatchLabel.setTextColor(onContainer)
-            ui.stopwatchToday.setBackgroundResource(R.drawable.launcher_chip_running)
-            ui.stopwatchToday.setTextColor(getColor(R.color.on_primary))
-            val onError = getColor(R.color.on_error)
-            ui.btnStopwatchPrimary.backgroundTintList = ColorStateList.valueOf(getColor(R.color.error))
-            ui.btnStopwatchPrimary.setTextColor(onError)
-            ui.btnStopwatchPrimary.iconTint = ColorStateList.valueOf(onError)
-            val onSurface = getColor(R.color.on_surface)
-            ui.btnStopwatchSecondary.backgroundTintList = ColorStateList.valueOf(getColor(R.color.surface))
-            ui.btnStopwatchSecondary.setTextColor(onSurface)
-            ui.btnStopwatchSecondary.iconTint = ColorStateList.valueOf(onSurface)
-        } else {
-            ui.stopwatchCard.setCardBackgroundColor(getColor(R.color.container))
-            ui.stopwatchCard.radius = 28f * density
-            ui.stopwatchDot.setImageResource(R.drawable.widget_status_idle)
-            stopDotPulse()
-            ui.stopwatchStatus.setTextColor(getColor(R.color.on_surface_variant))
-            ui.stopwatchClock.setTextColor(getColor(R.color.on_surface))
-            ui.stopwatchLabel.setTextColor(getColor(R.color.on_surface_variant))
-            ui.stopwatchToday.setBackgroundResource(R.drawable.widget_chip_bg)
-            ui.stopwatchToday.setTextColor(getColor(R.color.on_primary_container))
-            val onPrimary = getColor(R.color.on_primary)
-            ui.btnStopwatchPrimary.backgroundTintList = ColorStateList.valueOf(getColor(R.color.primary))
-            ui.btnStopwatchPrimary.setTextColor(onPrimary)
-            ui.btnStopwatchPrimary.iconTint = ColorStateList.valueOf(onPrimary)
-            val onTonal = getColor(R.color.on_tonal)
-            ui.btnStopwatchSecondary.backgroundTintList = ColorStateList.valueOf(getColor(R.color.tonal))
-            ui.btnStopwatchSecondary.setTextColor(onTonal)
-            ui.btnStopwatchSecondary.iconTint = ColorStateList.valueOf(onTonal)
-        }
-    }
-
-    private fun startDotPulse() {
-        if (dotPulseAnimator?.isRunning == true) return
-        dotPulseAnimator = ObjectAnimator.ofFloat(ui.stopwatchDot, View.ALPHA, 1f, 0.35f).apply {
-            duration = 900L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            start()
-        }
-    }
-
-    private fun stopDotPulse() {
-        dotPulseAnimator?.cancel()
-        dotPulseAnimator = null
-        if (::ui.isInitialized) {
-            ui.stopwatchDot.alpha = 1f
-        }
-    }
-
     private fun renderStopwatch() {
-        val paired = config.paired
-        if (!paired) {
-            stopClockTicker()
-            applyStopwatchSurface(running = false)
-            ui.stopwatchStatus.setText(R.string.widget_stopwatch_status_unpaired)
-            ui.stopwatchToday.isVisible = false
-            ui.stopwatchClock.setText(R.string.widget_stopwatch_zero)
-            ui.stopwatchLabel.setText(R.string.widget_stopwatch_connect_hint)
-            ui.btnStopwatchPrimary.setText(R.string.connect_owner)
-            ui.btnStopwatchPrimary.icon = null
-            ui.btnStopwatchSecondary.isVisible = false
-            return
-        }
-
-        val running = timerState.running
-        if (running != null) {
-            applyStopwatchSurface(running = true)
-            ui.stopwatchStatus.setText(R.string.widget_stopwatch_status_running)
-            val label = running.displayLabel
-            ui.stopwatchLabel.text = if (label.isNotBlank()) label else getString(R.string.launcher_stopwatch_untitled_hint)
-            ui.btnStopwatchPrimary.setText(R.string.timer_stop)
-            ui.btnStopwatchPrimary.setIconResource(R.drawable.ic_launcher_stop)
-            ui.btnStopwatchSecondary.setText(R.string.launcher_stopwatch_edit)
-            ui.btnStopwatchSecondary.setIconResource(R.drawable.ic_launcher_edit)
-            ui.btnStopwatchSecondary.isVisible = true
-            startClockTicker()
-        } else {
-            stopClockTicker()
-            applyStopwatchSurface(running = false)
-            ui.stopwatchStatus.setText(R.string.widget_stopwatch_status_idle)
-            ui.stopwatchClock.setText(R.string.widget_stopwatch_zero)
-            val lastLabel = timerState.latest?.displayLabel.orEmpty()
-            ui.stopwatchLabel.text = if (lastLabel.isNotBlank()) {
-                getString(R.string.timer_last, lastLabel)
-            } else {
-                getString(R.string.launcher_stopwatch_idle_hint)
-            }
-            ui.btnStopwatchPrimary.setText(R.string.timer_start)
-            ui.btnStopwatchPrimary.setIconResource(R.drawable.ic_launcher_play)
-            if (lastLabel.isNotBlank()) {
-                ui.btnStopwatchSecondary.setText(R.string.timer_continue)
-                ui.btnStopwatchSecondary.setIconResource(R.drawable.ic_launcher_replay)
-                ui.btnStopwatchSecondary.isVisible = true
-            } else {
-                ui.btnStopwatchSecondary.isVisible = false
-            }
-        }
-        updateClockTexts()
-    }
-
-    private fun updateClockTexts() {
-        val nowMs = System.currentTimeMillis()
-        val running = timerState.running
-        if (running != null) {
-            val elapsedMs = maxOf(0L, nowMs - running.startEpochMs)
-            ui.stopwatchClock.text = TimerSyncClient.formatElapsedClock(elapsedMs)
-        }
-        val todayMs = timerState.todayTotalMs(nowMs)
-        if (config.paired && todayMs > 0L) {
-            ui.stopwatchToday.text = getString(
-                R.string.widget_stopwatch_today,
-                WidgetStateStore.formatDurationCompact(todayMs),
-            )
-            ui.stopwatchToday.isVisible = true
-        } else {
-            ui.stopwatchToday.isVisible = false
-        }
-    }
-
-    private fun startClockTicker() {
-        mainHandler.removeCallbacks(clockTicker)
-        mainHandler.post(clockTicker)
-    }
-
-    private fun stopClockTicker() {
-        mainHandler.removeCallbacks(clockTicker)
+        ui.stopwatchCard.bind(timerState, isPaired = config.paired)
     }
 
     private fun renderHypothesis() {
@@ -1028,156 +848,38 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun showStopwatchManageDialog() {
-        val running = timerState.running
-        val builder = MaterialAlertDialogBuilder(this)
-        val form = DialogStopwatchManageBinding.inflate(LayoutInflater.from(builder.context))
+    private fun showStopwatchManageDialog(editingEntry: TimerEntry? = timerState.running) {
+        val dialog = TimerTimeControl.showManageDialog(
+            context = this,
+            state = timerState,
+            editingEntry = editingEntry,
+            callbacks = object : TimerTimeControl.ManageDialogCallbacks {
+                override fun onStartTimer(title: String, project: String, projectColor: String, startEpochMs: Long?) {
+                    performStartTimer(title, project, projectColor, startEpochMs)
+                }
 
-        if (running != null) {
-            form.timerTitleInput.setText(running.title)
-            form.timerTitleInput.setSelection(running.title.length)
-            form.timerProjectInput.setText(running.project)
-            form.timerSheetSubmit.setText(R.string.launcher_stopwatch_save)
-            form.timerSheetDiscard.isVisible = true
-        } else {
-            form.timerSheetSubmit.setText(R.string.timer_start)
-            form.timerSheetDiscard.isVisible = false
-        }
+                override fun onUpdateTimer(
+                    entry: TimerEntry,
+                    title: String,
+                    project: String,
+                    projectColor: String?,
+                    startEpochMs: Long,
+                    endEpochMs: Long?,
+                ) {
+                    performUpdateTimer(entry, title, project, projectColor, startEpochMs, endEpochMs)
+                }
 
-        val dialog = builder
-            .setTitle(if (running != null) R.string.launcher_stopwatch_edit_title else R.string.launcher_stopwatch_manage_title)
-            .setView(form.root)
-            .setNegativeButton(android.R.string.cancel, null)
-            .create()
+                override fun onDiscardTimer(entry: TimerEntry) {
+                    performDiscardTimer(entry)
+                }
 
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        dialog.show()
-
+                override fun onOpenTracker() {
+                    openStandaloneApp(TimerNotificationService.TIME_PANEL_PATH)
+                }
+            },
+        )
         activeDialog = dialog
         dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
-
-        // Immediately focus the Title field and open the soft keyboard.
-        form.timerTitleInput.requestFocus()
-        form.timerTitleInput.post {
-            form.timerTitleInput.requestFocus()
-            form.timerTitleInput.setSelection(form.timerTitleInput.text?.length ?: 0)
-            val imm = getSystemService(InputMethodManager::class.java)
-            imm?.showSoftInput(form.timerTitleInput, InputMethodManager.SHOW_IMPLICIT)
-        }
-
-        fun submitForm() {
-            val title = form.timerTitleInput.text?.toString().orEmpty().trim()
-            val project = form.timerProjectInput.text?.toString().orEmpty().trim()
-            dialog.dismiss()
-            if (running != null) {
-                performUpdateRunningTimer(running, title, project)
-            } else {
-                performStartTimer(title = title, project = project, projectColor = "")
-            }
-        }
-
-        val imeSubmit = TextView.OnEditorActionListener { _, actionId, event ->
-            val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
-            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO || isEnter) {
-                submitForm()
-                true
-            } else {
-                false
-            }
-        }
-        form.timerTitleInput.setOnEditorActionListener(imeSubmit)
-        form.timerProjectInput.setOnEditorActionListener(imeSubmit)
-        form.timerSheetSubmit.setOnClickListener { submitForm() }
-
-        var confirmDiscard = false
-        form.timerSheetDiscard.setOnClickListener {
-            val target = running ?: return@setOnClickListener
-            if (!confirmDiscard) {
-                confirmDiscard = true
-                form.timerSheetDiscard.setText(R.string.launcher_stopwatch_discard_confirm)
-                return@setOnClickListener
-            }
-            dialog.dismiss()
-            performDiscardRunningTimer(target)
-        }
-
-        form.timerSheetOpenTracker.setOnClickListener {
-            dialog.dismiss()
-            openStandaloneApp(TimerNotificationService.TIME_PANEL_PATH)
-        }
-
-        fun renderRecents(query: String) {
-            val needle = query.trim().lowercase()
-            val filtered = timerState.recentEntries.filter { entry ->
-                if (needle.isEmpty()) true
-                else entry.displayLabel.lowercase().contains(needle)
-            }.take(5)
-            form.timerRecentContainer.isVisible = filtered.isNotEmpty()
-            form.timerRecentList.removeAllViews()
-            val untitledRunning = running?.takeIf { it.title.isBlank() && it.project.isBlank() }
-            val density = resources.displayMetrics.density
-            val padH = (16 * density).toInt()
-            val padV = (11 * density).toInt()
-            val gapPx = (2 * density).toInt()
-            val containerBg = getColor(R.color.container)
-            val onSurface = getColor(R.color.on_surface)
-            for ((index, entry) in filtered.withIndex()) {
-                val shapeOverlay = when {
-                    filtered.size == 1 -> R.style.ShapeAppearanceOverlay_OSL_ListCard_Single
-                    index == 0 -> R.style.ShapeAppearanceOverlay_OSL_ListCard_Top
-                    index == filtered.lastIndex -> R.style.ShapeAppearanceOverlay_OSL_ListCard_Bottom
-                    else -> R.style.ShapeAppearanceOverlay_OSL_ListCard_Middle
-                }
-                val card = MaterialCardView(builder.context).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        if (index > 0) topMargin = gapPx
-                    }
-                    setCardBackgroundColor(containerBg)
-                    cardElevation = 0f
-                    strokeWidth = 0
-                    shapeAppearanceModel = ShapeAppearanceModel.builder(builder.context, 0, shapeOverlay).build()
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        dialog.dismiss()
-                        if (untitledRunning != null) {
-                            performUpdateRunningTimer(
-                                entry = untitledRunning,
-                                title = entry.title,
-                                project = entry.project,
-                                projectColor = entry.projectColor,
-                            )
-                        } else {
-                            performStartTimer(
-                                title = entry.title,
-                                project = entry.project,
-                                projectColor = entry.projectColor,
-                            )
-                        }
-                    }
-                }
-                val row = TextView(builder.context).apply {
-                    text = entry.displayLabel
-                    textSize = 15f
-                    setTextColor(onSurface)
-                    minHeight = (46 * density).toInt()
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                    setPadding(padH, padV, padH, padV)
-                }
-                card.addView(row)
-                form.timerRecentList.addView(card)
-            }
-        }
-
-        renderRecents(form.timerTitleInput.text?.toString().orEmpty())
-        form.timerTitleInput.doAfterTextChanged { text ->
-            renderRecents(text?.toString().orEmpty())
-        }
     }
 
     private fun openConnectionDialog() {
@@ -1238,21 +940,35 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun performStartTimer(title: String, project: String, projectColor: String) {
+    private fun performStartTimer(
+        title: String,
+        project: String,
+        projectColor: String,
+        startEpochMs: Long? = null,
+    ) {
         if (!config.paired) return
         val snap = config.snapshot()
         if (snap.token.isBlank()) return
-        val now = Instant.now()
+        val nowMs = System.currentTimeMillis()
+        val effectiveStartMs = if (startEpochMs != null) minOf(startEpochMs, nowMs) else nowMs
+        val startInstant = Instant.ofEpochMilli(effectiveStartMs)
         val optimistic = TimerEntry(
             id = "pending",
             revision = "",
             title = title.trim(),
             project = project.trim(),
             projectColor = projectColor.trim(),
-            startEpochMs = now.toEpochMilli(),
+            startEpochMs = effectiveStartMs,
             endEpochMs = null,
         )
         applyLocalTimerState(timerState.copy(running = optimistic))
+        if (startEpochMs != null) {
+            Toast.makeText(
+                this,
+                getString(R.string.timer_started_at, TimerTimeControl.formatTimeOfDay(effectiveStartMs)),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
 
         io.execute {
             val client = TimerSyncClient(snap.origin, snap.token)
@@ -1262,7 +978,7 @@ class LauncherActivity : AppCompatActivity() {
                     title = optimistic.title,
                     project = optimistic.project,
                     projectColor = optimistic.projectColor,
-                    now = now,
+                    now = startInstant,
                 )
                 client.fetchState()
             }
@@ -1273,38 +989,6 @@ class LauncherActivity : AppCompatActivity() {
                 publishTimerEverywhere(finalState)
             }
         }
-    }
-
-    private fun showStopEarlierMenu(anchor: View, running: TimerEntry) {
-        val nowMs = System.currentTimeMillis()
-        val timeFmt = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
-        val menu = PopupMenu(this, anchor, Gravity.END)
-        menu.menu.add(0, 0, 0, getString(R.string.timer_finish_now_at, timeFmt.format(Instant.ofEpochMilli(nowMs))))
-        val offsetsMin = intArrayOf(2, 5, 10, 15, 30, 60)
-        offsetsMin.forEachIndexed { index, mins ->
-            val endMs = nowMs - mins * 60_000L
-            val offsetLabel = if (mins >= 60 && mins % 60 == 0) "-${mins / 60}h" else "-${mins}m"
-            val valid = endMs > running.startEpochMs
-            val title = if (valid) {
-                getString(R.string.timer_finish_offset_at, offsetLabel, timeFmt.format(Instant.ofEpochMilli(endMs)))
-            } else {
-                offsetLabel
-            }
-            val item = menu.menu.add(0, mins, index + 1, title)
-            item.isEnabled = valid
-        }
-        menu.setOnMenuItemClickListener { item ->
-            val mins = item.itemId
-            if (mins == 0) {
-                performStopTimer()
-            } else {
-                val endMs = System.currentTimeMillis() - mins * 60_000L
-                if (endMs <= running.startEpochMs) return@setOnMenuItemClickListener true
-                performStopTimer(endEpochMs = endMs)
-            }
-            true
-        }
-        menu.show()
     }
 
     private fun performStopTimer(endEpochMs: Long? = null) {
@@ -1329,10 +1013,11 @@ class LauncherActivity : AppCompatActivity() {
         )
         applyLocalTimerState(optimisticState)
         if (endEpochMs != null) {
-            val timeText = DateTimeFormatter.ofPattern("HH:mm")
-                .withZone(ZoneId.systemDefault())
-                .format(Instant.ofEpochMilli(effectiveEndMs))
-            Toast.makeText(this, getString(R.string.timer_stopped_at, timeText), Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                getString(R.string.timer_stopped_at, TimerTimeControl.formatTimeOfDay(effectiveEndMs)),
+                Toast.LENGTH_SHORT,
+            ).show()
         }
 
         io.execute {
@@ -1347,18 +1032,31 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun performUpdateRunningTimer(
+    private fun performUpdateTimer(
         entry: TimerEntry,
         title: String,
         project: String,
         projectColor: String? = null,
+        startEpochMs: Long = entry.startEpochMs,
+        endEpochMs: Long? = entry.endEpochMs,
     ) {
         if (!config.paired) return
         val snap = config.snapshot()
         if (snap.token.isBlank()) return
         val resolvedColor = projectColor ?: if (project.equals(entry.project, ignoreCase = true)) entry.projectColor else ""
-        val updatedLocal = entry.copy(title = title.trim(), project = project.trim(), projectColor = resolvedColor)
-        applyLocalTimerState(timerState.copy(running = updatedLocal))
+        val updatedLocal = entry.copy(
+            title = title.trim(),
+            project = project.trim(),
+            projectColor = resolvedColor,
+            startEpochMs = startEpochMs,
+            endEpochMs = endEpochMs,
+        )
+        val nextState = when {
+            timerState.running?.id == entry.id -> timerState.copy(running = updatedLocal)
+            timerState.latest?.id == entry.id -> timerState.copy(latest = updatedLocal)
+            else -> timerState
+        }
+        applyLocalTimerState(nextState)
 
         io.execute {
             val client = TimerSyncClient(snap.origin, snap.token)
@@ -1374,6 +1072,8 @@ class LauncherActivity : AppCompatActivity() {
                     title = title,
                     project = project,
                     projectColor = projectColor ?: if (project.equals(target.project, ignoreCase = true)) target.projectColor else "",
+                    startEpochMs = startEpochMs,
+                    endEpochMs = endEpochMs,
                 )
                 client.fetchState()
             }
@@ -1386,11 +1086,18 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun performDiscardRunningTimer(entry: TimerEntry) {
+    private fun performDiscardTimer(entry: TimerEntry) {
         if (!config.paired) return
         val snap = config.snapshot()
         if (snap.token.isBlank()) return
-        applyLocalTimerState(timerState.copy(running = null))
+        val nextState = if (timerState.running?.id == entry.id) {
+            timerState.copy(running = null)
+        } else if (timerState.latest?.id == entry.id) {
+            timerState.copy(latest = null)
+        } else {
+            timerState
+        }
+        applyLocalTimerState(nextState)
 
         io.execute {
             val client = TimerSyncClient(snap.origin, snap.token)

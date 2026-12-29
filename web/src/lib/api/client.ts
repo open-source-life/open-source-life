@@ -3,7 +3,6 @@ import type {
 	ApiError,
 	AuthoredItem,
 	BootstrapResponse,
-	DraftPage,
 	EventPage,
 	OpenAISettings,
 	OpenAISettingsUpdate,
@@ -30,8 +29,7 @@ import type {
 	StreamRegistry,
 	TimelinePage,
 	TimelineRecord,
-	TimelineResolution,
-	VaultsState
+	TimelineResolution
 } from './types';
 
 export class ApiClientError extends Error {
@@ -626,7 +624,7 @@ export class OslApiClient {
 		return this.request<MeshStatus>('/mesh/status', { signal });
 	}
 
-	async updateMeshNode(req: { public?: boolean; node_name?: string }): Promise<MeshStatus> {
+	async updateMeshNode(req: { public?: boolean; node_name?: string; sync_exclude?: string[] }): Promise<MeshStatus> {
 		return this.request<MeshStatus>('/mesh/node', { method: 'PATCH', body: req });
 	}
 
@@ -640,10 +638,6 @@ export class OslApiClient {
 
 	async syncMesh(): Promise<{ status?: MeshStatus; warning?: string }> {
 		return this.request<{ status?: MeshStatus; warning?: string }>('/mesh/sync', { method: 'POST', body: {} });
-	}
-
-	async getDrafts(signal?: AbortSignal): Promise<DraftPage> {
-		return this.request<DraftPage>('/drafts', { signal });
 	}
 
 	async getMediaMetadata(id: string, signal?: AbortSignal): Promise<MediaAttachment> {
@@ -687,37 +681,6 @@ export class OslApiClient {
 
 	exportDownloadUrl(id: string): string {
 		return `${this.basePrefix}/exports/${encodeURIComponent(id)}/download`;
-	}
-
-	async getVaults(signal?: AbortSignal): Promise<VaultsState> {
-		return this.request<VaultsState>('/vaults', { signal });
-	}
-
-	async createVault(name: string, switchNow = true): Promise<VaultsState> {
-		return this.request<VaultsState>('/vaults', {
-			method: 'POST',
-			body: { name, switch: switchNow }
-		});
-	}
-
-	async activateVault(id: string): Promise<VaultsState> {
-		return this.request<VaultsState>(`/vaults/${encodeURIComponent(id)}/activate`, {
-			method: 'POST',
-			body: {}
-		});
-	}
-
-	async renameVault(id: string, name: string): Promise<VaultsState> {
-		return this.request<VaultsState>(`/vaults/${encodeURIComponent(id)}`, {
-			method: 'PATCH',
-			body: { name }
-		});
-	}
-
-	async deleteVault(id: string): Promise<VaultsState> {
-		return this.request<VaultsState>(`/vaults/${encodeURIComponent(id)}`, {
-			method: 'DELETE'
-		});
 	}
 
 	async establishLocalSession(capability: string): Promise<void> {

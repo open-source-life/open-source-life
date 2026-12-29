@@ -119,25 +119,66 @@ class LauncherTest {
             assertEquals(1, list.adapter?.itemCount)
             assertEquals(View.GONE, activity.findViewById<View>(R.id.btn_choose_apps).visibility)
 
-            // Idle stopwatch state initially.
+            // Idle stopwatch state initially with recent activity quick-launch buttons (no generic Continue button).
+            val sleepEndMs = System.currentTimeMillis() - 18 * 60_000L
+            val sleepEntry = TimerEntry("t-sleep", "r0", "Sleep", "Health", "#036c4a", sleepEndMs - 3_600_000L, sleepEndMs)
+            val walkEntry = TimerEntry("t-walk", "r-1", "Walk", "", "", sleepEndMs - 7_200_000L, sleepEndMs - 5_400_000L)
+            LiveSyncBus.publishTimer(
+                TimerState(
+                    running = null,
+                    latest = sleepEntry,
+                    todayCompletedMs = 3_600_000L,
+                    recentEntries = listOf(sleepEntry, walkEntry),
+                ),
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+
             assertEquals("Start", activity.findViewById<TextView>(R.id.btn_stopwatch_primary).text.toString())
             assertEquals(View.GONE, activity.findViewById<View>(R.id.btn_stopwatch_secondary).visibility)
+            val recentsRow = activity.findViewById<LinearLayout>(R.id.stopwatch_recents_row)
+            assertEquals(2, recentsRow.childCount)
+            assertEquals("Sleep", (recentsRow.getChildAt(0) as TextView).text.toString())
+            assertEquals("Walk", (recentsRow.getChildAt(1) as TextView).text.toString())
+
+            // Holding a recent activity button opens the start-earlier menu with Last end and -5m.
+            assertTrue(recentsRow.getChildAt(1).performLongClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val startMenu = ShadowPopupMenu.getLatestPopupMenu()
+            assertNotNull(startMenu)
+            assertNotNull(startMenu!!.menu.findItem(TimerTimeControl.MENU_ID_NOW))
+            assertNotNull(startMenu.menu.findItem(TimerTimeControl.MENU_ID_LAST_END))
+            assertNotNull(startMenu.menu.findItem(5))
+            startMenu.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
 
             // Publish a realtime running timer over LiveSyncBus -> UI updates immediately.
             val startMs = System.currentTimeMillis() - 65_000L
             val running = TimerEntry("t1", "r1", "Deep work", "OSL", "#0056d2", startMs, null)
-            LiveSyncBus.publishTimer(TimerState(running = running, todayCompletedMs = 3_600_000L))
+            LiveSyncBus.publishTimer(
+                TimerState(
+                    running = running,
+                    latest = sleepEntry,
+                    todayCompletedMs = 3_600_000L,
+                    recentEntries = listOf(sleepEntry, walkEntry),
+                ),
+            )
             shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals("Stop", activity.findViewById<TextView>(R.id.btn_stopwatch_primary).text.toString())
-            assertEquals("Edit", activity.findViewById<TextView>(R.id.btn_stopwatch_secondary).text.toString())
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.btn_stopwatch_secondary).visibility)
             assertEquals("Deep work · OSL", activity.findViewById<TextView>(R.id.stopwatch_label).text.toString())
             assertTrue(activity.findViewById<TextView>(R.id.stopwatch_clock).text.toString().startsWith("0:01:"))
 
             // Long-pressing Stop opens the finish-earlier menu with offsets bounded by timer start.
             val longStartMs = System.currentTimeMillis() - 12 * 60_000L
-            LiveSyncBus.publishTimer(TimerState(running = running.copy(startEpochMs = longStartMs), todayCompletedMs = 3_600_000L))
+            LiveSyncBus.publishTimer(
+                TimerState(
+                    running = running.copy(startEpochMs = longStartMs),
+                    latest = sleepEntry,
+                    todayCompletedMs = 3_600_000L,
+                    recentEntries = listOf(sleepEntry, walkEntry),
+                ),
+            )
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(activity.findViewById<View>(R.id.btn_stopwatch_primary).performLongClick())
             shadowOf(Looper.getMainLooper()).idle()
@@ -151,19 +192,35 @@ class LauncherTest {
             shadowOf(Looper.getMainLooper()).idle()
 
             // Restore 65s running entry for subsequent assertions.
-            LiveSyncBus.publishTimer(TimerState(running = running, todayCompletedMs = 3_600_000L))
+            LiveSyncBus.publishTimer(
+                TimerState(
+                    running = running,
+                    latest = sleepEntry,
+                    todayCompletedMs = 3_600_000L,
+                    recentEntries = listOf(sleepEntry, walkEntry),
+                ),
+            )
             shadowOf(Looper.getMainLooper()).idle()
 
-            // Tapping the stopwatch card opens the edit dialog with focus immediately on the Title field.
+            // Tapping the stopwatch card opens the edit dialog with focus immediately on Title and Last end chip.
             activity.findViewById<View>(R.id.stopwatch_body).performClick()
             shadowOf(Looper.getMainLooper()).idle()
             val editDialog = ShadowDialog.getLatestDialog()
             assertNotNull(editDialog)
             val titleInput = editDialog!!.findViewById<EditText>(R.id.timer_title_input)
+            val startInput = editDialog.findViewById<EditText>(R.id.timer_start_input)
+            val timeChips = editDialog.findViewById<LinearLayout>(R.id.timer_time_chips)
             assertNotNull(titleInput)
             assertTrue(titleInput.isFocused)
             assertEquals("Deep work", titleInput.text.toString())
             assertEquals("Deep work".length, titleInput.selectionEnd)
+            val expectedLastEndText = TimerTimeControl.formatTimeOfDay(sleepEndMs)
+            val lastEndChip = (0 until timeChips.childCount)
+                .map { timeChips.getChildAt(it) as TextView }
+                .first { it.text.toString().contains(expectedLastEndText) }
+            lastEndChip.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(expectedLastEndText, startInput.text.toString())
             editDialog.dismiss()
             shadowOf(Looper.getMainLooper()).idle()
 

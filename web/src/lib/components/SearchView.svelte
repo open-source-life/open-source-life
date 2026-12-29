@@ -63,7 +63,7 @@
 
 	$effect(() => {
 		void appStore.recordRefreshSignal;
-		list.update([appStore.vaultEpoch, scope, streamFilter], q.trim());
+		list.update([scope, streamFilter], q.trim());
 	});
 
 	function jumpToRecordTime(rec: TimelineRecord) {

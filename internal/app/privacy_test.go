@@ -11,7 +11,6 @@ func TestOperationalContentIsExcludedFromPublicTimelineAndHistory(t *testing.T) 
 	a, _ := testApp(t, "local")
 	ctx := context.Background()
 	item := createDocument(t, a, "public-item", "hypotheses", model.Object{"title": "Public", "status": "Draft"})
-	applyOK(t, a, command("draft.save", item.ID, "", model.Object{"item_id": item.ID, "body": "PRIVATE_DRAFT_TEXT"}))
 	applyOK(t, a, command("preferences.update", item.ID, "", model.Object{"internal": "PRIVATE_SETTINGS_TEXT"}))
 	page, err := a.Timeline(ctx, Query{Limit: 50})
 	if err != nil {

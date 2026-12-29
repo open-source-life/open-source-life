@@ -4,10 +4,8 @@
 	import { appStore } from '../state/store.svelte';
 	import Disclosure from './Disclosure.svelte';
 	import Icon from './Icon.svelte';
-	import SegmentedControl from './SegmentedControl.svelte';
 	import Skeleton from './Skeleton.svelte';
 	import StructuredValue from './StructuredValue.svelte';
-	import Switch from './Switch.svelte';
 
 	let open = $state(false);
 	let jobs = $state.raw<ExportJob[] | null>(null);
@@ -17,30 +15,15 @@
 	let creating = $state.raw<Promise<ExportJob>>();
 	let importing = $state(false);
 	let fileInput = $state<HTMLInputElement | null>(null);
-	let exportKind = $state<'node' | 'data'>('node');
-	let range = $state('selection');
-	let includeHistory = $state(true);
 
 	let available = $derived(Boolean(appStore.bootstrap && appStore.bootstrap.capabilities.exports !== false));
 	let owner = $derived(available && appStore.isOwner);
-	let streams = $derived(
-		exportKind === 'data' && range === 'selection'
-			? appStore.streams.filter((s) => !appStore.preferences.hiddenColumns.includes(s.id)).map((s) => s.id)
-			: undefined
-	);
-	// The API interprets an empty streams array as all streams.
-	let canCreate = $derived(owner && !creating && (exportKind === 'node' || streams?.length !== 0));
-
-	function isNodeBundle(job: ExportJob): boolean {
-		const m = job.manifest as Record<string, unknown> | undefined;
-		return Boolean(m && (m.owner_only === true || m.format === 'open-source-life-node'));
-	}
+	let canCreate = $derived(owner && !creating);
 
 	$effect(() => {
-		// Clear the previous user's or vault's exports and ignore in-flight writes on lock, logout, or vault switch.
+		// Clear the previous user's exports and ignore in-flight writes on lock or logout.
 		owner;
 		available;
-		appStore.vaultEpoch;
 		return () => {
 			jobs = null;
 			creating = undefined;
@@ -53,7 +36,6 @@
 	$effect(() => {
 		if (!available || !open) return;
 		owner;
-		appStore.vaultEpoch;
 		appStore.refreshSignal;
 		retry;
 
@@ -75,18 +57,7 @@
 
 	async function createExport() {
 		if (!canCreate) return;
-		const request =
-			exportKind === 'node'
-				? appStore.api.createExport({ kind: 'node' })
-				: appStore.api.createExport({
-						kind: 'data',
-						streams,
-						start: streams ? new Date(appStore.windowStartMs).toISOString() : null,
-						end: streams ? new Date(appStore.windowEndMs).toISOString() : null,
-						scope: 'all',
-						include_history: includeHistory,
-						formats: ['jsonl', 'csv']
-					});
+		const request = appStore.api.createExport({ kind: 'node' });
 		creating = request;
 		try {
 			const job = await request;
@@ -145,41 +116,11 @@
 			<div class="export-view">
 				{#if owner}
 					<section class="surface-card">
-						<h2>New export</h2>
-						<SegmentedControl
-							label="Export type"
-							items={[
-								{ value: 'node', label: 'Full node' },
-								{ value: 'data', label: 'Public data' }
-							]}
-							value={exportKind}
-							onchange={(value) => (exportKind = value as 'node' | 'data')}
-						/>
-						{#if exportKind === 'node'}
-							<p class="hint-text">Full backup ZIP for restore or deployment.</p>
-						{:else}
-							<SegmentedControl
-								label="Export range"
-								items={[{ value: 'selection', label: 'Current range' }, { value: 'archive', label: 'All records' }]}
-								value={range}
-								onchange={(value) => (range = value)}
-							/>
-							{#if streams}
-								<div class="hint-text tabular">
-									{#if streams.length}
-										{formatExactTimestamp(new Date(appStore.windowStartMs).toISOString())} →
-										{formatExactTimestamp(new Date(appStore.windowEndMs).toISOString())}
-									{:else}
-										Show a column to export.
-									{/if}
-								</div>
-							{/if}
-							<Switch bind:checked={includeHistory} label="Include history" class="check-row" />
-							<p class="hint-text">Public ZIP (JSONL + CSV).</p>
-						{/if}
+						<h2>Node bundle</h2>
+						<p class="hint-text">Full backup ZIP for restore or deployment.</p>
 						<div class="export-buttons">
 							<button type="button" class="btn btn-primary export-action" disabled={!canCreate} onclick={createExport}>
-								{creating ? 'Creating…' : exportKind === 'node' ? 'Export full node' : 'Create ZIP'}
+								{creating ? 'Creating…' : 'Export full node'}
 							</button>
 							<input
 								bind:this={fileInput}
@@ -217,15 +158,12 @@
 						<ul class="list-reset exp-list">
 							{#each jobs as job (job.id)}
 								{@const url = job.download_url || appStore.api.exportDownloadUrl(job.id)}
-								{@const nodeBundle = isNodeBundle(job)}
-								{@const fileName = nodeBundle ? `open-source-life-node-${job.id}.zip` : `${job.id}.zip`}
+								{@const fileName = `open-source-life-node-${job.id}.zip`}
 								<li class="surface-card exp-card">
 									<div class="ec-top">
 										<time class="tabular" datetime={job.created_at}>{formatExactTimestamp(job.created_at)}</time>
 										<div class="ec-pills">
-											{#if nodeBundle}
-												<span class="pill pill-info">Full node</span>
-											{/if}
+											<span class="pill pill-info">Full node</span>
 											<span class="pill pill-success">Ready</span>
 										</div>
 									</div>
@@ -248,9 +186,7 @@
 										><Icon name="download" size={18} /></a>
 									</div>
 									{#if job.manifest && detailsId === job.id}
-										{#if nodeBundle}
-											<pre class="deploy-cmd"><code>open-source-life serve --import {fileName}</code></pre>
-										{/if}
+										<pre class="deploy-cmd"><code>open-source-life serve --import {fileName}</code></pre>
 										<div class="manifest-body"><StructuredValue value={job.manifest} /></div>
 									{/if}
 								</li>
@@ -281,10 +217,6 @@
 		font-size: 20px;
 		font-weight: 600;
 		line-height: 28px;
-	}
-	.export-view :global(.check-row) {
-		min-height: 48px;
-		padding: 4px 2px;
 	}
 	.export-buttons {
 		display: flex;

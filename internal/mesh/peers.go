@@ -56,6 +56,7 @@ func (n *Node) Status(ctx context.Context, includeSecret bool) (Status, error) {
 		HeadSeq:            headSeq,
 		OpCount:            opCount,
 		TreeHead:           head,
+		SyncExclude:        n.SyncExclude(),
 		Peers:              peers,
 	}
 	if includeSecret {

@@ -89,20 +89,6 @@
 		};
 	});
 
-	let lastEpoch = appStore.vaultEpoch;
-	$effect(() => {
-		const epoch = appStore.vaultEpoch;
-		if (epoch === lastEpoch) return;
-		lastEpoch = epoch;
-		pending?.abort();
-		pending = undefined;
-		data = null;
-		error = '';
-		busyId = '';
-		lastRead = 0;
-		void refresh();
-	});
-
 	$effect(() => {
 		if (!open) return;
 		if (!busyId && Date.now() - lastRead >= POLL_MS) void refresh();

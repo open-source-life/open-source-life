@@ -181,22 +181,17 @@ export class AppStore {
 	);
 	canGoBack = $derived(this.sidebarStack.length > 1 && !isMainSidebarRoute(this.sidebar));
 
-	// Active drafts keyed by itemId (protected from SSE & persisted durably via draft.save)
+	// Active drafts keyed by itemId (protected from SSE & persisted locally in browser storage)
 	drafts = $state<Record<string, ActiveDraft>>({});
-	private draftRevisions = new Map<string, string>();
-	private draftSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	private draftWrites = new Map<string, ActiveDraft>();
 	private draftWarningRevisions = new Map<string, string>();
 	private localOperationIds = new Set<string>();
 
 	// Sync, SSE, Notices
 	toasts = $state<ToastNotice[]>([]);
-	vaultEpoch = $state(0);
 	refreshSignal = $state(0);
 	private archiveUpdates = $state(0);
 	recordRefreshSignal = $derived(this.refreshSignal + this.archiveUpdates);
 	private resetListeners = new Set<() => void>();
-	private reloadingWorkspace: Promise<void> | null = null;
 
 	onWorkspaceReset(listener: () => void): () => void {
 		this.resetListeners.add(listener);
@@ -396,7 +391,7 @@ export class AppStore {
 						this.openSidebar({ kind: 'collection', streamId: 'notes' });
 					}
 				});
-				this.loadDurableDrafts().catch(() => {});
+				this.loadLocalDrafts();
 			}
 
 			// 3. Connect SSE for live invalidations & hydrate active timer state
@@ -622,7 +617,7 @@ export class AppStore {
 		// Autosaves and most preferences affect sync status, not visible records.
 		// Journal site preferences (e.g. contact email) refresh the journal view.
 		// Keep the broadest change seen during this burst.
-		if (kind === 'draft.save' || (kind === 'preferences.update' && itemId !== 'journal')) {
+		if (kind === 'preferences.update' && itemId !== 'journal') {
 			this.pendingInvalidation ??= 'status';
 		} else {
 			this.invalidateTimelineSnapshot();
@@ -670,10 +665,6 @@ export class AppStore {
 		this.invalidateTimelineSnapshot();
 		clearWaveformCache();
 		this.historicalDefs.clear();
-		for (const timer of this.draftSaveTimers.values()) clearTimeout(timer);
-		this.draftSaveTimers.clear();
-		this.draftRevisions.clear();
-		this.draftWrites.clear();
 		this.draftWarningRevisions.clear();
 		this.localOperationIds.clear();
 		this.drafts = {};
@@ -687,7 +678,6 @@ export class AppStore {
 			this.sidebarStack = [];
 		}
 		for (const listener of this.resetListeners) listener();
-		this.vaultEpoch += 1;
 		await this.refreshBootstrapQuietly();
 	}
 
@@ -699,25 +689,12 @@ export class AppStore {
 		try {
 			const boot = await this.api.getBootstrap(request.signal);
 			if (request.signal.aborted) return;
-			const prevNodeId = this.bootstrap?.sync?.node_id || '';
-			const prevDeviceId = this.bootstrap?.device_id || '';
-			const nextNodeId = boot.sync?.node_id || '';
-			const nextDeviceId = boot.device_id || '';
-			const vaultChanged =
-				Boolean(this.bootstrap?.owner && boot.owner) &&
-				((Boolean(prevNodeId && nextNodeId) && prevNodeId !== nextNodeId) ||
-					(Boolean(prevDeviceId && nextDeviceId) && prevDeviceId !== nextDeviceId));
-			if (vaultChanged) {
-				this.bootstrap = boot;
-				void this.reloadWorkspace();
-				return;
-			}
 			const wasOwner = this.isOwner;
 			this.bootstrap = boot;
 			if (wasOwner !== boot.owner) {
 				if (boot.owner) {
 					this.connectEvents();
-					void this.loadDurableDrafts().catch(() => {});
+					this.loadLocalDrafts();
 					if (this.streamsById.has('time_entries')) void this.timeTracker.refresh({ silent: true });
 				} else {
 					this.connection.close();
@@ -758,127 +735,6 @@ export class AppStore {
 		if (reg.registry_version !== this.registryVersion) this.invalidateTimelineSnapshot();
 		this.registryVersion = reg.registry_version;
 		this.streams = reg.streams;
-	}
-
-	async reloadWorkspace() {
-		if (this.reloadingWorkspace) return this.reloadingWorkspace;
-		const task = this.performReloadWorkspace();
-		this.reloadingWorkspace = task;
-		try {
-			await task;
-		} finally {
-			if (this.reloadingWorkspace === task) this.reloadingWorkspace = null;
-		}
-	}
-
-	private async performReloadWorkspace() {
-		// 1. Stop all in-flight work from the previous vault before reading the new vault.
-		this.connection.close();
-		this.statusRequest?.abort();
-		this.statusRequest = null;
-		this.statusPending = false;
-		if (this.invalidationTimer) {
-			clearTimeout(this.invalidationTimer);
-			this.invalidationTimer = null;
-		}
-		this.pendingInvalidation = null;
-		this.registryInvalidated = false;
-		this.cancelTimelineLoad();
-		this.api.abortReads();
-
-		// 2. Clear every cached piece of vault state synchronously so no old data can remain visible.
-		clearWaveformCache();
-		this.invalidateTimelineSnapshot();
-		this.timelineRequestKey = '';
-		this.timelineError = null;
-		this.records = [];
-		this.overview = [];
-		this.streams = [];
-		this.registryVersion = '';
-		this.historicalDefs.clear();
-		this.wikiRequest = null;
-		for (const timer of this.draftSaveTimers.values()) clearTimeout(timer);
-		this.draftSaveTimers.clear();
-		this.draftRevisions.clear();
-		this.draftWrites.clear();
-		this.draftWarningRevisions.clear();
-		this.localOperationIds.clear();
-		this.drafts = {};
-		this.timeTracker.reset();
-
-		// Discard item/record detail routes that belonged to the previous vault.
-		if (this.sidebar.kind === 'item' || this.sidebar.kind === 'record') {
-			this.sidebarStack = [];
-			this.syncUrl(false);
-		} else if (this.sidebarStack.length > 1) {
-			this.sidebarStack = [this.sidebar];
-		}
-
-		// Reset saved view layout from the previous vault while preserving active workspace tab & theme.
-		const currentView = this.preferences.view;
-		const currentTheme = this.preferences.theme;
-		this.savedPrefsRevision = '';
-		this.savedPreferences = defaultPreferences();
-		this.preferences = normalizePreferences({ view: currentView, theme: currentTheme });
-		syncLocalPreferences(this.preferences, this.savedPreferences);
-
-		// Notify auxiliary stores (such as JournalStore) to abort loads and clear cached data.
-		for (const listener of this.resetListeners) listener();
-
-		// 3. Hydrate fresh bootstrap, preferences, and stream registry from the newly active vault.
-		const request = new AbortController();
-		this.statusRequest = request;
-		try {
-			const boot = await this.api.getBootstrap(request.signal);
-			if (request.signal.aborted) return;
-			this.bootstrap = boot;
-			if (!boot.owner) {
-				this.streams = [];
-				this.records = [];
-				this.overview = [];
-				this.sidebarStack = [];
-				this.registryVersion = '';
-				return;
-			}
-			const { revision, value: saved } = extractSavedPreferences(
-				boot.preferences as Record<string, unknown> | undefined
-			);
-			this.savedPrefsRevision = revision;
-			this.savedPreferences = saved;
-			this.preferences = normalizePreferences(
-				{ ...saved, view: currentView, theme: currentTheme ?? saved.theme },
-				saved
-			);
-			syncLocalPreferences(this.preferences, this.savedPreferences);
-			this.applyTheme(this.preferences.theme || 'system');
-
-			await this.refreshRegistry().catch(() => {});
-		} catch {
-			// Keep cleared state if node is temporarily unreachable.
-		} finally {
-			if (this.statusRequest === request) this.statusRequest = null;
-		}
-
-		// 4. Advance vaultEpoch so all views/panels remount or reset against the hydrated vault,
-		// then reconnect SSE with the new vault's cursor and reload live workspace data.
-		this.vaultEpoch += 1;
-		if (this.isOwner) {
-			this.connectEvents();
-			void this.loadDurableDrafts().catch(() => {});
-			if (this.streamsById.has('time_entries')) {
-				void this.timeTracker.refresh({ silent: true });
-			}
-			if (this.preferences.view === 'timeline') {
-				const { startMs, endMs } = this.selectedWeekRange;
-				void this.loadTimelineRange(startMs, endMs, true);
-			} else if (this.preferences.view === 'columns') {
-				const { startMs, endMs } = this.selectedWeekRange;
-				const rangeStart = this.windowEndMs > this.windowStartMs ? this.windowStartMs : startMs;
-				const rangeEnd = this.windowEndMs > this.windowStartMs ? this.windowEndMs : endMs;
-				void this.loadTimelineRange(rangeStart, rangeEnd, true);
-			}
-		}
-		this.refreshSignal += 1;
 	}
 
 	async resolveStreamDefinition(
@@ -1335,110 +1191,62 @@ export class AppStore {
 		});
 	}
 
-	// --- Durable Draft protection (persisted via draft.save so port/restart cannot lose work) ---
+	// --- Local Draft protection (persisted in localStorage so reloads cannot lose unsaved edits) ---
 
-	async loadDurableDrafts() {
-		if (!this.isOwner) return;
-		const page = await this.api.getDrafts();
-		if (!this.isOwner) return;
-		const hydrated: Record<string, ActiveDraft> = { ...this.drafts };
-		for (const d of page.items || []) {
-			if (!d.item_id) continue;
-			if (d.revision) this.draftRevisions.set(d.item_id, d.revision);
-			if (hydrated[d.item_id]?.dirty) continue;
-			const hasContent = Boolean(d.body) || Object.keys(d.fields || {}).length > 0;
-			if (!hasContent) continue;
-			hydrated[d.item_id] = {
-				itemId: d.item_id,
-				streamId: String(d.fields?.stream_id || ''),
-				baseRevision: d.base_revision || '',
-				fields: d.fields || {},
-				body: d.body || '',
-				dirty: true
-			};
+	private static readonly LOCAL_DRAFTS_KEY = 'osl.drafts.v1';
+
+	loadLocalDrafts() {
+		if (!this.isOwner || typeof localStorage === 'undefined') return;
+		try {
+			const raw = localStorage.getItem(AppStore.LOCAL_DRAFTS_KEY);
+			if (!raw) return;
+			const parsed = JSON.parse(raw) as Record<string, ActiveDraft>;
+			if (!parsed || typeof parsed !== 'object') return;
+			const hydrated: Record<string, ActiveDraft> = { ...this.drafts };
+			for (const [id, d] of Object.entries(parsed)) {
+				if (!id || !d || hydrated[id]?.dirty) continue;
+				const hasContent = Boolean(d.body) || Object.keys(d.fields || {}).length > 0;
+				if (!hasContent) continue;
+				hydrated[id] = {
+					itemId: d.itemId || id,
+					streamId: String(d.streamId || ''),
+					baseRevision: d.baseRevision || '',
+					fields: d.fields || {},
+					body: d.body || '',
+					dirty: true
+				};
+			}
+			this.drafts = hydrated;
+		} catch {
+			// Ignore unreadable storage
 		}
-		this.drafts = hydrated;
+	}
+
+	private persistLocalDrafts() {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			if (Object.keys(this.drafts).length === 0) {
+				localStorage.removeItem(AppStore.LOCAL_DRAFTS_KEY);
+			} else {
+				localStorage.setItem(AppStore.LOCAL_DRAFTS_KEY, JSON.stringify(this.drafts));
+			}
+		} catch {
+			// Ignore quota/storage errors
+		}
 	}
 
 	setDraft(draft: ActiveDraft) {
 		this.drafts = { ...this.drafts, [draft.itemId]: draft };
-		if (!this.canEdit) return;
-
-		const prevTimer = this.draftSaveTimers.get(draft.itemId);
-		if (prevTimer) clearTimeout(prevTimer);
-		this.draftSaveTimers.set(
-			draft.itemId,
-			setTimeout(() => {
-				this.draftSaveTimers.delete(draft.itemId);
-				this.persistDraftToBackend(draft).catch(() => {});
-			}, 650)
-		);
-	}
-
-	private async persistDraftToBackend(draft: ActiveDraft) {
-		if (!this.canEdit) return;
-		// A save must use the revision returned by the previous one. While it is
-		// running keep only the latest pending edit, including an explicit clear.
-		const id = draft.itemId;
-		const saving = this.draftWrites.has(id);
-		this.draftWrites.set(id, draft);
-		if (saving) return;
-		try {
-			await this.writeDraft(draft);
-		} finally {
-			const latest = this.draftWrites.get(id);
-			this.draftWrites.delete(id);
-			if (latest && latest !== draft) await this.persistDraftToBackend(latest);
-		}
-	}
-
-	private async writeDraft(draft: ActiveDraft) {
-		const op: MutationOperation = {
-			id: createOperationId(),
-			device_id: this.deviceId,
-			kind: 'draft.save',
-			item_id: draft.itemId,
-			base_revision: this.draftRevisions.get(draft.itemId) || '',
-			schema_version: 1,
-			edited_at: new Date().toISOString(),
-			dependencies: [],
-			payload: {
-				item_id: draft.itemId,
-				base_revision: draft.baseRevision,
-				fields: draft.fields,
-				body: draft.body,
-				updated_at: new Date().toISOString()
-			}
-		};
-		const res = await this.api.applyOperation(op);
-		if (res.revision) {
-			this.draftRevisions.set(draft.itemId, res.revision);
-		}
+		this.persistLocalDrafts();
 	}
 
 	clearDraft(itemId: string) {
 		this.draftWarningRevisions.delete(itemId);
-		const prevTimer = this.draftSaveTimers.get(itemId);
-		if (prevTimer) {
-			clearTimeout(prevTimer);
-			this.draftSaveTimers.delete(itemId);
-		}
 		if (!this.drafts[itemId]) return;
 		const next = { ...this.drafts };
 		delete next[itemId];
 		this.drafts = next;
-
-		if (this.canEdit && (this.draftRevisions.has(itemId) || this.draftWrites.has(itemId))) {
-			// Clear durable draft record on backend quietly
-			this.persistDraftToBackend({
-				itemId,
-				streamId: '',
-				baseRevision: '',
-				fields: {},
-				body: '',
-				dirty: false
-			}).catch(() => {});
-		}
+		this.persistLocalDrafts();
 	}
 
 	// --- Shared idempotent operations ---
@@ -1787,8 +1595,6 @@ export class AppStore {
 		this.themeCleanup?.();
 		this.themeCleanup = null;
 		if (this.urlSyncTimer) clearTimeout(this.urlSyncTimer);
-		for (const t of this.draftSaveTimers.values()) clearTimeout(t);
-		this.draftSaveTimers.clear();
 	}
 }
 

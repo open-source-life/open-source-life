@@ -41,7 +41,7 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val action = intent.action ?: return
-        if (action !in setOf(ACTION_START, ACTION_CONTINUE, ACTION_STOP, ACTION_REFRESH)) return
+        if (action !in setOf(ACTION_START, ACTION_CONTINUE, ACTION_START_ACTIVITY, ACTION_STOP, ACTION_REFRESH)) return
 
         val pending = goAsync()
         io.execute {
@@ -49,6 +49,13 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
                 when (action) {
                     ACTION_START -> performStart(context, continueLast = false)
                     ACTION_CONTINUE -> performStart(context, continueLast = true)
+                    ACTION_START_ACTIVITY -> performStart(
+                        context = context,
+                        continueLast = false,
+                        explicitTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty(),
+                        explicitProject = intent.getStringExtra(EXTRA_PROJECT).orEmpty(),
+                        explicitProjectColor = intent.getStringExtra(EXTRA_PROJECT_COLOR).orEmpty(),
+                    )
                     ACTION_STOP -> performStop(context)
                     ACTION_REFRESH -> refreshFromServer(context)
                 }
@@ -88,7 +95,13 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun performStart(context: Context, continueLast: Boolean) {
+    private fun performStart(
+        context: Context,
+        continueLast: Boolean,
+        explicitTitle: String? = null,
+        explicitProject: String? = null,
+        explicitProjectColor: String? = null,
+    ) {
         ensureLocalNodeIfNeeded(context)
         val config = ServerConfig(context)
         if (!config.paired) {
@@ -105,9 +118,9 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
         val optimistic = TimerEntry(
             id = "pending",
             revision = "",
-            title = seed?.title.orEmpty(),
-            project = seed?.project.orEmpty(),
-            projectColor = seed?.projectColor.orEmpty(),
+            title = explicitTitle ?: seed?.title.orEmpty(),
+            project = explicitProject ?: seed?.project.orEmpty(),
+            projectColor = explicitProjectColor ?: seed?.projectColor.orEmpty(),
             startEpochMs = now.toEpochMilli(),
             endEpochMs = null,
         )
@@ -197,8 +210,19 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_START = "com.opensourcelife.mobile.widget.stopwatch.START"
         const val ACTION_CONTINUE = "com.opensourcelife.mobile.widget.stopwatch.CONTINUE"
+        const val ACTION_START_ACTIVITY = "com.opensourcelife.mobile.widget.stopwatch.START_ACTIVITY"
         const val ACTION_STOP = "com.opensourcelife.mobile.widget.stopwatch.STOP"
         const val ACTION_REFRESH = "com.opensourcelife.mobile.widget.stopwatch.REFRESH"
+        const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_PROJECT = "extra_project"
+        const val EXTRA_PROJECT_COLOR = "extra_project_color"
+
+        private val RECENT_SLOT_IDS = intArrayOf(
+            R.id.widget_recent_0,
+            R.id.widget_recent_1,
+            R.id.widget_recent_2,
+            R.id.widget_recent_3,
+        )
 
         private val io = Executors.newSingleThreadExecutor()
 
@@ -254,8 +278,8 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_timer_subtitle, context.getString(R.string.widget_stopwatch_connect_hint))
                 views.setViewVisibility(R.id.widget_btn_stop, View.GONE)
                 views.setViewVisibility(R.id.widget_btn_start, View.GONE)
-                views.setViewVisibility(R.id.widget_btn_continue, View.GONE)
                 views.setViewVisibility(R.id.widget_btn_connect, View.VISIBLE)
+                views.setViewVisibility(R.id.widget_recents_row, View.GONE)
                 views.setOnClickPendingIntent(R.id.widget_btn_connect, openPending)
                 return views
             }
@@ -297,7 +321,6 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
 
                 views.setViewVisibility(R.id.widget_btn_stop, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_btn_start, View.GONE)
-                views.setViewVisibility(R.id.widget_btn_continue, View.GONE)
                 views.setViewVisibility(R.id.widget_btn_connect, View.GONE)
                 views.setOnClickPendingIntent(R.id.widget_btn_stop, actionIntent(context, ACTION_STOP, 102))
             } else {
@@ -320,16 +343,40 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
                 views.setViewVisibility(R.id.widget_btn_start, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_btn_connect, View.GONE)
                 views.setOnClickPendingIntent(R.id.widget_btn_start, actionIntent(context, ACTION_START, 103))
+            }
 
-                if (lastLabel.isNotBlank()) {
-                    views.setViewVisibility(R.id.widget_btn_continue, View.VISIBLE)
-                    views.setOnClickPendingIntent(R.id.widget_btn_continue, actionIntent(context, ACTION_CONTINUE, 104))
-                } else {
-                    views.setViewVisibility(R.id.widget_btn_continue, View.GONE)
+            val recents = TimerTimeControl.quickLaunchActivities(state, limit = RECENT_SLOT_IDS.size)
+            if (recents.isNotEmpty()) {
+                views.setViewVisibility(R.id.widget_recents_row, View.VISIBLE)
+                RECENT_SLOT_IDS.forEachIndexed { idx, viewId ->
+                    val entry = recents.getOrNull(idx)
+                    if (entry != null) {
+                        views.setViewVisibility(viewId, View.VISIBLE)
+                        views.setTextViewText(viewId, TimerTimeControl.chipLabel(entry))
+                        views.setOnClickPendingIntent(viewId, activityActionIntent(context, entry, 110 + idx))
+                    } else {
+                        views.setViewVisibility(viewId, View.GONE)
+                    }
                 }
+            } else {
+                views.setViewVisibility(R.id.widget_recents_row, View.GONE)
             }
 
             return views
+        }
+
+        private fun activityActionIntent(context: Context, entry: TimerEntry, requestCode: Int): PendingIntent {
+            val intent = Intent(context, StopwatchWidgetProvider::class.java)
+                .setAction(ACTION_START_ACTIVITY)
+                .putExtra(EXTRA_TITLE, entry.title)
+                .putExtra(EXTRA_PROJECT, entry.project)
+                .putExtra(EXTRA_PROJECT_COLOR, entry.projectColor)
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
 
         private fun actionIntent(context: Context, action: String, requestCode: Int): PendingIntent {

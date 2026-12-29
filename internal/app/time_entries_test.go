@@ -134,4 +134,44 @@ func TestTimerCommandRollbackAndHistory(t *testing.T) {
 	if err != nil || after.Running == nil || after.Running.Revision != sw.Running.Revision {
 		t.Fatalf("stop was not rolled back: %+v %v", after, err)
 	}
+
+	// Starting a new timer with an earlier start_time cleanly stops the running timer at that same timestamp.
+	handoffAt := now.Add(25 * time.Minute)
+	switched, err := a.ChangeTimer(ctx, true, TimerCommand{
+		Title:     "Review",
+		StartTime: handoffAt.UTC().Format(time.RFC3339Nano),
+	}, now.Add(35*time.Minute))
+	if err != nil {
+		t.Fatalf("switch with earlier start_time: %v", err)
+	}
+	if switched.Running == nil || switched.Running.Title != "Review" {
+		t.Fatalf("expected Review running, got %+v", switched.Running)
+	}
+	if switched.Running.StartTime != handoffAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("expected Review start_time %s, got %s", handoffAt.UTC().Format(time.RFC3339Nano), switched.Running.StartTime)
+	}
+	// Previous timer started at now+31m (> handoffAt), so its end_time is clamped to its own start_time.
+	for _, it := range switched.Items {
+		if it.ID == after.Running.ID {
+			if it.Fields["end_time"] != after.Running.StartTime {
+				t.Fatalf("expected clamped end_time %s, got %v", after.Running.StartTime, it.Fields["end_time"])
+			}
+		}
+	}
+	// Now switch from Review (started at +25m) to Walk at +30m (now is +35m): Review ends at +30m cleanly.
+	walkAt := now.Add(30 * time.Minute)
+	switched2, err := a.ChangeTimer(ctx, true, TimerCommand{
+		Title:     "Walk",
+		StartTime: walkAt.UTC().Format(time.RFC3339Nano),
+	}, now.Add(35*time.Minute))
+	if err != nil {
+		t.Fatalf("switch Review -> Walk: %v", err)
+	}
+	for _, it := range switched2.Items {
+		if it.ID == switched.Running.ID {
+			if it.Fields["end_time"] != walkAt.UTC().Format(time.RFC3339Nano) {
+				t.Fatalf("expected Review end_time %s, got %v", walkAt.UTC().Format(time.RFC3339Nano), it.Fields["end_time"])
+			}
+		}
+	}
 }

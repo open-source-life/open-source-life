@@ -214,6 +214,17 @@ func (b *ArchiveBridge) ensurePublishedCache(ctx context.Context) error {
 	return nil
 }
 
+// ResetSignature clears the cached file signature so the next PublishChanges
+// re-scans Records.sqlite (for example after re-enabling a synced stream).
+func (b *ArchiveBridge) ResetSignature() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.lastSig = ""
+	b.mu.Unlock()
+}
+
 // PublishChanges scans Records.sqlite for rows not yet emitted to mesh_ops (or
 // whose fingerprint / timeline_index updated) and publishes them in bounded batches.
 func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
@@ -239,7 +250,7 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 
 	// Lightweight key/fingerprint scan only (no JSON blobs, no full-table ORDER BY).
 	scanRows, err := rdb.QueryContext(ctx, `
-		SELECT r.key, r.fingerprint, i.fingerprint
+		SELECT r.key, r.fingerprint, i.fingerprint, coalesce(nullif(json_extract(i.data, '$.source'), ''), r.source)
 		FROM records r
 		LEFT JOIN timeline_index i ON i.key = r.key`)
 	if err != nil {
@@ -247,11 +258,14 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 	}
 	var changedKeys []string
 	for scanRows.Next() {
-		var key, fp string
+		var key, fp, src string
 		var idxFP sql.NullString
-		if err := scanRows.Scan(&key, &fp, &idxFP); err != nil {
+		if err := scanRows.Scan(&key, &fp, &idxFP, &src); err != nil {
 			scanRows.Close()
 			return 0, err
+		}
+		if src != "" && !b.app.Mesh.AllowsScope(ingest.StreamID(src)) {
+			continue
 		}
 		hasMatchingIndex := idxFP.Valid && idxFP.String == fp
 		if b.waitForProjection && !hasMatchingIndex {
@@ -341,6 +355,18 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 		}
 		if err != nil {
 			return total, err
+		}
+		effectiveSource := p.Source
+		if idxData.Valid && idxData.String != "" {
+			var projected struct {
+				Source string `json:"source"`
+			}
+			if json.Unmarshal([]byte(idxData.String), &projected) == nil && projected.Source != "" {
+				effectiveSource = projected.Source
+			}
+		}
+		if effectiveSource != "" && !b.app.Mesh.AllowsScope(ingest.StreamID(effectiveSource)) {
+			continue
 		}
 		hasMatchingIndex := idxFP.Valid && idxFP.String == p.Fingerprint
 		if b.waitForProjection && !hasMatchingIndex {

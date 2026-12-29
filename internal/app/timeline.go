@@ -10,7 +10,7 @@ import (
 // Authored items and events are first-class Timeline data.
 const authoredTimelineSQL = `
  SELECT 'event' kind,json,event_time at,id,json_extract(json,'$.stream_id') stream FROM events e
- WHERE coalesce(json_extract(json,'$.stream_id'),'')!='' AND kind NOT IN ('record.import','draft.save','preferences.update','source.changed')
+ WHERE coalesce(json_extract(json,'$.stream_id'),'')!='' AND kind NOT IN ('record.import','preferences.update','source.changed')
  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id=e.item_id AND
  (i.deleted=1 OR i.revision!=e.revision OR i.stream_id='time_entries'))
  UNION ALL SELECT 'item',json,json_extract(json,'$.fields.start_time'),id,stream_id FROM items

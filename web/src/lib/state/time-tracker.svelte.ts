@@ -3,11 +3,13 @@ import type { AuthoredItem, MutationOperation, OperationResult, SSEInvalidation,
 import {
 	entryDurationMs,
 	extractSavedProjects,
+	findPreviousEntryEndMs,
 	formatTimeOfDay,
 	formatTimerClock,
 	mergeProjects,
 	normalizeProjectColor,
 	parseTimeEntry,
+	quickRecentActivities,
 	startOfLocalDay,
 	TIME_PROJECTS_PREF_KEY,
 	TIME_STREAM_ID,
@@ -109,6 +111,10 @@ export class TimeTrackerStore {
 	extraRunningEntries = $derived<TimeEntry[]>(this.runningEntries.slice(1));
 	elapsedMs = $derived(this.activeEntry ? entryDurationMs(this.activeEntry, this.nowMs) : 0);
 	projects = $derived(mergeProjects(this.savedProjects, this.entries));
+	lastEntryEndMs = $derived(
+		findPreviousEntryEndMs(this.entries, { excludeId: this.activeEntry?.id, maxEndMs: this.nowMs })
+	);
+	quickActivities = $derived(quickRecentActivities(this.entries, this.activeEntry, 5));
 
 	todayTotalMs = $derived.by(() => {
 		const start = startOfLocalDay(this.nowMs);
@@ -364,7 +370,7 @@ export class TimeTrackerStore {
 			const optimisticEntry = parseTimeEntry(optimisticItem)!;
 
 			// Optimistically update running state immediately (0ms UI latency)
-			const stopMs = Math.max(Date.parse(nowISO), startMs);
+			const stopMs = startMs;
 
 			this.entries = [
 				optimisticEntry,
@@ -440,11 +446,12 @@ export class TimeTrackerStore {
 		});
 	}
 
-	async continueEntry(entry: TimeEntry): Promise<TimeEntry | null> {
+	async continueEntry(entry: TimeEntry, startISO?: string): Promise<TimeEntry | null> {
 		return this.startTimer({
 			description: entry.description,
 			project: entry.project,
-			projectColor: entry.projectColor
+			projectColor: entry.projectColor,
+			startISO
 		});
 	}
 

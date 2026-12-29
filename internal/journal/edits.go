@@ -291,7 +291,7 @@ func loadChronologicalRevisions(ctx context.Context, a *app.App, item model.Item
 	revRows.Close()
 
 	evRows, err := a.Store.DB.QueryContext(ctx,
-		"SELECT seq, json FROM events WHERE item_id=? AND kind NOT IN ('draft.save','preferences.update','source.changed') ORDER BY seq ASC",
+		"SELECT seq, json FROM events WHERE item_id=? AND kind NOT IN ('preferences.update','source.changed') ORDER BY seq ASC",
 		item.ID,
 	)
 	if err != nil {
