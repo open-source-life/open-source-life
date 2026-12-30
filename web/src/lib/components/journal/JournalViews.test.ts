@@ -330,7 +330,7 @@ describe('Open Source Life Journal Views', () => {
 		);
 	});
 
-	it('supports WYSIWYG hero editing and omits destructive actions in archive preview rows', () => {
+	it('renders read-only hero for owners (editing lives on details page) and omits destructive actions in archive preview rows', () => {
 		appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: true };
 		const parsed = parseJournal(DATA, new Date('2026-12-14T17:00:00Z'));
 		const onNewWeek = vi.fn();
@@ -341,18 +341,11 @@ describe('Open Source Life Journal Views', () => {
 		});
 		flushSync();
 
-		// Hero Save/Discard hidden initially
-		expect(document.querySelector('.save-bar-pill')).toBeNull();
-		const heroTitle = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Hypothesis title"]')!;
-		heroTitle.value = 'Edited on Home';
-		heroTitle.dispatchEvent(new Event('input', { bubbles: true }));
-		flushSync();
-		expect(document.querySelector('.save-bar-pill')).not.toBeNull();
-
-		// Discard hides it
-		document.querySelector<HTMLButtonElement>('.bar-btn.discard')!.click();
-		flushSync();
-		expect(heroTitle.value).toBe('Deferred Optimization');
+		expect(document.querySelector('h1')?.textContent).toBe('Deferred Optimization');
+		expect(document.querySelector('p.prediction')?.textContent).toBe(
+			'Wait until evening to evaluate study ideas.'
+		);
+		expect(document.querySelector('textarea')).toBeNull();
 		expect(document.querySelector('.save-bar-pill')).toBeNull();
 
 		// No duplicate or delete actions in archive preview rows

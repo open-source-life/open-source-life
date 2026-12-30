@@ -1,9 +1,4 @@
 <script lang="ts">
-	import { autosize } from '$lib/journal/autosize';
-	import {
-		createDraftFromWeek,
-		saveWeekDraft
-	} from '$lib/journal/editor';
 	import {
 		DAY_MS,
 		weekRange,
@@ -11,9 +6,7 @@
 	} from '$lib/journal/model';
 	import { writeClipboard } from '$lib/journal/prompt';
 	import { appStore } from '$lib/state/store.svelte';
-	import ConfirmSheet from '../ConfirmSheet.svelte';
 	import Icon from '../Icon.svelte';
-	import FloatingSaveBar from './FloatingSaveBar.svelte';
 	import HypothesisArchive from './HypothesisArchive.svelte';
 	import MetricCard from './MetricCard.svelte';
 	import ObservationDialog, { type JournalDialogState } from './ObservationDialog.svelte';
@@ -28,12 +21,6 @@
 	let { journal, onSelectWeek, onNewWeek }: Props = $props();
 
 	let dialog = $state<JournalDialogState>(null);
-	let exitSheet: ConfirmSheet | undefined = $state();
-	let heroTitle = $state('');
-	let heroPrediction = $state('');
-	let heroSaving = $state(false);
-	let heroError = $state('');
-	let heroPredictionEl: HTMLTextAreaElement | undefined = $state();
 
 	let latest = $derived(journal.latest);
 	let latestIndex = $derived(latest ? journal.weeks.findIndex((w) => w.id === latest.id) : -1);
@@ -41,68 +28,6 @@
 	let priorMetrics = $derived(
 		latest && previousWeek && previousWeek.start === latest.start - 7 * DAY_MS ? previousWeek.metrics : []
 	);
-
-	let lastHeroSync = '';
-	$effect(() => {
-		const key = latest ? `${latest.id}:${latest.title}:${latest.hypothesis}` : 'none';
-		if (key === lastHeroSync) return;
-		lastHeroSync = key;
-		heroTitle = latest?.title ?? '';
-		heroPrediction = latest?.hypothesis ?? '';
-		heroError = '';
-	});
-
-	let heroDirty = $derived(
-		Boolean(
-			appStore.canEdit &&
-				latest &&
-				(heroTitle.trim() !== latest.title.trim() ||
-					heroPrediction.trim() !== latest.hypothesis.trim())
-		)
-	);
-
-	function handleHeroTitleKeydown(event: KeyboardEvent) {
-		if (event.key === 'Enter' && !event.isComposing) {
-			event.preventDefault();
-			heroPredictionEl?.focus();
-		}
-	}
-
-	function discardHeroEdits() {
-		if (!latest || heroSaving) return;
-		heroTitle = latest.title;
-		heroPrediction = latest.hypothesis;
-		heroError = '';
-	}
-
-	async function saveHeroEdits(): Promise<boolean> {
-		if (!latest || heroSaving) return false;
-		heroError = '';
-		heroSaving = true;
-		try {
-			const draft = createDraftFromWeek(latest.id, journal.data);
-			draft.title = heroTitle;
-			draft.hypothesis = heroPrediction;
-			await saveWeekDraft(draft, journal.data);
-			return true;
-		} catch (err) {
-			heroError = appStore.describeError(err);
-			return false;
-		} finally {
-			heroSaving = false;
-		}
-	}
-
-	function guardHeroLeave(proceed: () => void) {
-		if (heroDirty) {
-			exitSheet?.requestExit(() => {
-				discardHeroEdits();
-				proceed();
-			});
-			return;
-		}
-		proceed();
-	}
 
 	async function copyUrl(url: string) {
 		if (await writeClipboard(url)) {
@@ -115,8 +40,7 @@
 	function handleOpenDetails(event: MouseEvent) {
 		if (!latest || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
 		event.preventDefault();
-		const id = latest.id;
-		guardHeroLeave(() => onSelectWeek(id));
+		onSelectWeek(latest.id);
 	}
 
 	function scrollToArchive() {
@@ -148,31 +72,8 @@
 				</span>
 			</div>
 
-			{#if appStore.canEdit}
-				<div id="heading" class="editable-heading" class:long={heroTitle.length > 96}>
-					<textarea
-						class="wysiwyg-input wysiwyg-title"
-						rows="1"
-						aria-label="Hypothesis title"
-						placeholder="Hypothesis title"
-						bind:value={heroTitle}
-						use:autosize={heroTitle}
-						onkeydown={handleHeroTitleKeydown}
-					></textarea>
-				</div>
-				<textarea
-					bind:this={heroPredictionEl}
-					class="wysiwyg-input prediction"
-					rows="1"
-					aria-label="Prediction"
-					placeholder="What do you predict will happen?"
-					bind:value={heroPrediction}
-					use:autosize={heroPrediction}
-				></textarea>
-			{:else}
-				<h1 id="heading" class:long={latest.title.length > 96}>{latest.title}</h1>
-				<p class="prediction">{latest.hypothesis}</p>
-			{/if}
+			<h1 id="heading" class:long={latest.title.length > 96}>{latest.title}</h1>
+			<p class="prediction">{latest.hypothesis}</p>
 
 			<div class="cards" role="group" aria-label="Daily measurements">
 				{#each latest.metrics as metric, idx (metric.key)}
@@ -197,7 +98,7 @@
 					<Icon name="arrow-down" size={20} />
 				</button>
 				{#if appStore.canEdit && onNewWeek}
-					<button type="button" class="action-btn subtle" onclick={() => guardHeroLeave(() => onNewWeek?.())}>
+					<button type="button" class="action-btn subtle" onclick={() => onNewWeek?.()}>
 						<Icon name="plus" size={18} />
 						<span>New</span>
 					</button>
@@ -221,39 +122,18 @@
 		</section>
 	{/if}
 
-	<FloatingSaveBar
-		visible={heroDirty}
-		saving={heroSaving}
-		saveLabel="Save"
-		discardLabel="Discard"
-		statusLabel="Unsaved changes"
-		error={heroError}
-		onSave={() => void saveHeroEdits()}
-		onDiscard={discardHeroEdits}
-	/>
-
 	<OpenSourceLifeSection />
 
 	<HypothesisArchive
 		weeks={journal.weeks}
 		today={journal.today}
-		onSelectWeek={(id) => guardHeroLeave(() => onSelectWeek(id))}
+		{onSelectWeek}
 		onCopyUrl={(url) => void copyUrl(url)}
-		onNewWeek={appStore.canEdit && onNewWeek ? () => guardHeroLeave(() => onNewWeek?.()) : undefined}
+		onNewWeek={appStore.canEdit && onNewWeek ? () => onNewWeek?.() : undefined}
 	/>
 </div>
 
 <ObservationDialog state={dialog} onClose={() => (dialog = null)} />
-
-<ConfirmSheet
-	bind:this={exitSheet}
-	guardId="hypothesis"
-	active={heroDirty}
-	title="Unsaved hypothesis changes"
-	message="You have unsaved changes to this hypothesis. Discard and leave?"
-	dirty={true}
-	onDefaultDiscard={discardHeroEdits}
-/>
 
 <style>
 	.journal-home {
@@ -348,8 +228,7 @@
 		display: inline-flex;
 	}
 
-	h1,
-	.editable-heading {
+	h1 {
 		margin: 16px 0 0;
 		max-width: 26ch;
 		font-size: clamp(1.75rem, 1.25rem + 3cqi, 3.75rem);
@@ -360,59 +239,10 @@
 		user-select: text;
 	}
 
-	h1.long,
-	.editable-heading.long {
+	h1.long {
 		font-size: clamp(1.625rem, 1.15rem + 2cqi, 2.85rem);
 		max-width: 42ch;
 		line-height: 1.18;
-	}
-
-	.editable-heading {
-		max-width: none;
-	}
-
-	.wysiwyg-input {
-		display: block;
-		width: calc(100% + 20px);
-		margin-inline: -10px;
-		padding: 4px 10px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		letter-spacing: inherit;
-		line-height: inherit;
-		resize: none;
-		overflow: hidden;
-		transition:
-			background var(--motion-effect-fast),
-			box-shadow var(--motion-effect-fast),
-			border-radius var(--motion-shape);
-	}
-
-	.wysiwyg-input::placeholder {
-		color: var(--text-faint);
-		font-weight: 450;
-	}
-
-	.wysiwyg-input:hover {
-		background: var(--state-hover);
-	}
-
-	.wysiwyg-input:focus {
-		outline: none;
-		background: var(--bg-card);
-		border-radius: var(--radius-md);
-		box-shadow: inset 0 0 0 2px var(--md-sys-color-primary);
-	}
-
-	.wysiwyg-title {
-		max-width: calc(26ch + 20px);
-	}
-
-	.editable-heading.long .wysiwyg-title {
-		max-width: calc(42ch + 20px);
 	}
 
 	.prediction {
@@ -425,11 +255,6 @@
 		text-wrap: pretty;
 		white-space: pre-line;
 		user-select: text;
-	}
-
-	textarea.prediction {
-		margin: 14px -10px 0;
-		max-width: calc(60ch + 20px);
 	}
 
 	.cards {
