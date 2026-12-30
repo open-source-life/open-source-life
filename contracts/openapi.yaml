@@ -190,6 +190,88 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TimerResult'
+  /api/v1/pings:
+    get:
+      operationId: listDevicePings
+      parameters:
+      - {name: active, in: query, schema: {type: boolean}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Active or recent device calls and pings
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    post:
+      operationId: createDevicePing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                id: {type: string, maxLength: 120}
+                title: {type: string, maxLength: 120}
+                message: {type: string, maxLength: 500}
+                caller: {type: string, maxLength: 80}
+                mode: {type: string, enum: [ring, ping]}
+                sound: {type: string, enum: [alarm, ringtone, notification]}
+                loud: {type: boolean}
+                duration_seconds: {type: integer, minimum: 3, maximum: 300}
+                target_devices:
+                  type: array
+                  maxItems: 20
+                  items: {type: string, maxLength: 120}
+      responses:
+        '200':
+          description: Created device ping
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/pings/{id}:
+    get:
+      operationId: getDevicePing
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 120}}
+      responses:
+        '200':
+          description: Device ping status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/pings/{id}/respond:
+    post:
+      operationId: respondDevicePing
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 120}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: {type: string, enum: [acknowledged, dismissed, cancelled]}
+                device: {type: string, maxLength: 120}
+                note: {type: string, maxLength: 300}
+      responses:
+        '200':
+          description: Updated device ping status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api/v1/processing:
     get:
       operationId: getProcessing
@@ -1633,14 +1715,32 @@ paths:
         required: false
         schema:
           type: string
+      - in: query
+        name: format
+        required: false
+        description: Optional parsed representation (set to "json" for .xmind workbooks or .concepts/.concept drawings)
+        schema:
+          type: string
+          enum: [json]
+      - in: query
+        name: resource
+        required: false
+        description: Optional embedded archive asset path inside an .xmind or .concepts/.concept file (e.g. resources/<id>.png, thumb.jpg, ImportedImages/<uuid>.jpeg)
+        schema:
+          type: string
       responses:
         '200':
-          description: File content
+          description: File content (or parsed XMindWorkbook / ConceptsDrawing JSON when format=json)
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/XMindWorkbook'
+                  - $ref: '#/components/schemas/ConceptsDrawing'
         '206':
           description: Partial content
     head:
@@ -2293,6 +2393,83 @@ components:
         earliest: {type: string}
         latest: {type: string}
         snapshots: {type: array, items: {$ref: '#/components/schemas/WikiSnapshot'}}
+    XMindRelationship:
+      type: object
+      required: [end1, end2]
+      properties:
+        id: {type: string}
+        end1: {type: string}
+        end2: {type: string}
+        title: {type: string}
+    XMindTopic:
+      type: object
+      required: [id, title]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        notes: {type: string}
+        href: {type: string}
+        labels: {type: array, items: {type: string}}
+        markers: {type: array, items: {type: string}}
+        image: {type: string}
+        kind: {type: string}
+        children: {type: array, items: {$ref: '#/components/schemas/XMindTopic'}}
+    XMindSheet:
+      type: object
+      required: [id, title, root_topic]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        root_topic: {$ref: '#/components/schemas/XMindTopic'}
+        relationships: {type: array, items: {$ref: '#/components/schemas/XMindRelationship'}}
+    XMindWorkbook:
+      type: object
+      required: [sheets]
+      properties:
+        sheets: {type: array, items: {$ref: '#/components/schemas/XMindSheet'}}
+    ConceptsStroke:
+      type: object
+      required: [points, width, color]
+      properties:
+        points: {type: array, items: {type: number}}
+        width: {type: number}
+        color: {type: string}
+        closed: {type: boolean}
+        transform: {type: array, items: {type: number}, minItems: 6, maxItems: 6}
+    ConceptsImage:
+      type: object
+      required: [uuid, resource, x, y, width, height]
+      properties:
+        uuid: {type: string}
+        resource: {type: string}
+        x: {type: number}
+        y: {type: number}
+        width: {type: number}
+        height: {type: number}
+        transform: {type: array, items: {type: number}, minItems: 6, maxItems: 6}
+    ConceptsText:
+      type: object
+      required: [text, x, y]
+      properties:
+        text: {type: string}
+        x: {type: number}
+        y: {type: number}
+        color: {type: string}
+        font_size: {type: number}
+        transform: {type: array, items: {type: number}, minItems: 6, maxItems: 6}
+    ConceptsDrawing:
+      type: object
+      required: [format, strokes]
+      properties:
+        format: {type: string}
+        background: {type: string}
+        thumbnail: {type: string}
+        created_at: {type: string}
+        modified_at: {type: string}
+        layer_count: {type: integer}
+        strokes: {type: array, items: {$ref: '#/components/schemas/ConceptsStroke'}}
+        images: {type: array, items: {$ref: '#/components/schemas/ConceptsImage'}}
+        texts: {type: array, items: {$ref: '#/components/schemas/ConceptsText'}}
     OpenAISettings:
       type: object
       required: [enabled, configured, model, base_url, dimensions, indexed_total, wiki_count, items_count, archive_count, indexing]

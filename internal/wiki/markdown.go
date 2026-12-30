@@ -301,7 +301,7 @@ func DisplayWikiTitle(relPath string, props map[string]any, body string) string 
 	}
 	base := path.Base(relPath)
 	ext := path.Ext(base)
-	if strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown") {
+	if strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown") || strings.EqualFold(ext, ".xmind") || strings.EqualFold(ext, ".concepts") || strings.EqualFold(ext, ".concept") {
 		base = strings.TrimSuffix(base, ext)
 	}
 	if strings.EqualFold(base, "SKILL") && strings.Contains(relPath, "/") {

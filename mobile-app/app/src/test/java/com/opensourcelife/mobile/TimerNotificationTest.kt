@@ -108,7 +108,7 @@ class TimerNotificationTest {
             MockConnection(url, 200, sseStream)
         }
         client.watchWidgetEvents(shouldContinue = { true }) { seen.add(it) }
-        assertEquals(listOf(WatchEventKind.TIME_ENTRIES, WatchEventKind.HYPOTHESES), seen)
+        assertEquals(listOf(WatchEventKind.TIME_ENTRIES, WatchEventKind.HYPOTHESES, WatchEventKind.DEVICE_PINGS), seen)
     }
 
     @Test fun buildsOngoingRunningAndIdleNotificationsWithActions() {
@@ -276,7 +276,17 @@ class TimerNotificationTest {
 
         val pkgInfo = context.packageManager.getPackageInfo(
             context.packageName,
-            android.content.pm.PackageManager.GET_SERVICES or android.content.pm.PackageManager.GET_RECEIVERS,
+            android.content.pm.PackageManager.GET_SERVICES or
+                android.content.pm.PackageManager.GET_RECEIVERS or
+                android.content.pm.PackageManager.GET_PERMISSIONS or
+                android.content.pm.PackageManager.GET_META_DATA,
+        )
+        assertTrue(
+            "android.permission.POST_PROMOTED_NOTIFICATIONS" in pkgInfo.requestedPermissions.orEmpty(),
+        )
+        assertEquals(
+            true,
+            pkgInfo.applicationInfo?.metaData?.getBoolean("com.samsung.android.support.ongoing_activity"),
         )
         val timerService = pkgInfo.services?.firstOrNull { it.name == TimerNotificationService::class.java.name }
         assertNotNull(timerService)

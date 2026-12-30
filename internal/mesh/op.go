@@ -23,6 +23,7 @@ const (
 	KindWikiFile        = "wiki.file"
 	KindDefinitionPut   = "definition.put"
 	KindPrefPut         = "preferences.put"
+	KindAlertPut        = "alert.put"
 )
 
 var publicKinds = []string{KindIdentity, KindItemPut, KindArchivePut, KindDefinitionPut}

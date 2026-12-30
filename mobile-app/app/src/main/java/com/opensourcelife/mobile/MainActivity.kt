@@ -129,6 +129,10 @@ class MainActivity : AppCompatActivity() {
         schedulePendingWebPermissionGrant()
         if (config.paired || (config.useLocalNode && LocalNodeManager.isAvailable(this))) {
             TimerNotificationService.sync(this)
+            AgentPingController.ensureChannel(this)
+            if (AgentPingController.isEnabled(this)) {
+                AgentPingController.refreshFromServer(this)
+            }
             if (config.useLocalNode && LocalNodeManager.isRunning()) {
                 LocalNodeManager.nudgeMeshSync(reconnect = false, minIntervalMs = 5_000L)
             }
@@ -204,6 +208,9 @@ class MainActivity : AppCompatActivity() {
         .put("timerNotification", TimerNotificationService.isEnabled(this) && TimerNotificationService.canPostNotifications(this))
         .put("liveNotificationsSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA)
         .put("liveNotifications", TimerNotificationService.canPostPromotedNotifications(this))
+        .put("agentPings", AgentPingController.isEnabled(this) && AgentPingController.canPostAlertNotifications(this))
+        .put("fullScreenIntentSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+        .put("fullScreenIntent", AgentPingController.canUseFullScreenIntent(this))
         .put("localNode", config.useLocalNode && LocalNodeManager.isAvailable(this))
         .put("storageAccess", AndroidVaultStorage.hasAllFilesAccess(this))
         .put("storageRoot", AndroidVaultStorage.primaryStorageRoot())
@@ -226,6 +233,25 @@ class MainActivity : AppCompatActivity() {
             if (runCatching { startActivity(intent) }.isSuccess) return
         }
         openNotificationSettings()
+    }
+
+    private fun openFullScreenIntentSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                Uri.fromParts("package", packageName, null),
+            )
+            if (runCatching { startActivity(intent) }.isSuccess) return
+        }
+        openAgentPingSoundSettings()
+    }
+
+    private fun openAgentPingSoundSettings() {
+        AgentPingController.ensureChannel(this)
+        val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, AgentPingController.CHANNEL_ID)
+        runCatching { startActivity(intent) }.onFailure { openNotificationSettings() }
     }
 
     private fun openNotificationSettings() {
@@ -355,6 +381,53 @@ class MainActivity : AppCompatActivity() {
         fun openLiveNotificationSettings() {
             runTrustedUi {
                 this@MainActivity.openLiveNotificationSettings()
+            }
+        }
+
+        @JavascriptInterface
+        fun setAgentPingsEnabled(enabled: Boolean) {
+            runTrustedUi {
+                AgentPingController.setEnabled(this@MainActivity, enabled)
+                if (!enabled) {
+                    pushPlatformStateToWeb()
+                    return@runTrustedUi
+                }
+                AgentPingController.ensureChannel(this@MainActivity)
+                if (AgentPingController.canPostAlertNotifications(this@MainActivity)) {
+                    TimerNotificationService.sync(this@MainActivity)
+                    pushPlatformStateToWeb()
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !granted(Manifest.permission.POST_NOTIFICATIONS) &&
+                    (!askedNotificationPermission || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))
+                ) {
+                    askedNotificationPermission = true
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    openAgentPingSoundSettings()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openFullScreenIntentSettings() {
+            runTrustedUi {
+                this@MainActivity.openFullScreenIntentSettings()
+            }
+        }
+
+        @JavascriptInterface
+        fun openAgentPingSoundSettings() {
+            runTrustedUi {
+                this@MainActivity.openAgentPingSoundSettings()
+            }
+        }
+
+        @JavascriptInterface
+        fun testAgentPing() {
+            runTrustedUi {
+                AgentPingController.ensureChannel(this@MainActivity)
+                AgentPingController.triggerTestPing(this@MainActivity)
+                startActivity(AgentPingActivity.createIntent(this@MainActivity, AgentPingController.currentPing()?.id.orEmpty()))
             }
         }
 

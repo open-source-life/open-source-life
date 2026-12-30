@@ -58,7 +58,9 @@
 			| 'folder-plus'
 			| 'file-plus'
 			| 'book-open'
-			| 'table';
+			| 'table'
+			| 'network'
+			| 'pen-tool';
 		size?: number;
 	}
 
@@ -279,5 +281,16 @@
 		<path d="M3 9h18" />
 		<path d="M3 15h18" />
 		<path d="M9 3v18" />
+	{:else if name === 'network'}
+		<rect x="16" y="16" width="6" height="6" rx="1" />
+		<rect x="2" y="16" width="6" height="6" rx="1" />
+		<rect x="9" y="2" width="6" height="6" rx="1" />
+		<path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
+		<path d="M12 12V8" />
+	{:else if name === 'pen-tool'}
+		<path d="M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z" />
+		<path d="m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18" />
+		<path d="m2.3 2.3 7.286 7.286" />
+		<circle cx="11" cy="11" r="2" />
 	{/if}
 </svg>

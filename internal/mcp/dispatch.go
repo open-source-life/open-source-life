@@ -126,6 +126,12 @@ func (s *Server) callTool(ctx context.Context, principal Principal, name string,
 		return s.toolDeleteTimeEntry(ctx, principal, rawArgs), nil
 	case "update_time_projects":
 		return s.toolUpdateTimeProjects(ctx, principal, rawArgs), nil
+	case "ping_devices":
+		return s.toolPingDevices(ctx, principal, rawArgs), nil
+	case "get_device_pings":
+		return s.toolGetDevicePings(ctx, principal, rawArgs), nil
+	case "cancel_device_ping":
+		return s.toolCancelDevicePing(ctx, principal, rawArgs), nil
 	default:
 		if result, ok := s.nodeTool(ctx, principal, name, rawArgs); ok {
 			return result, nil

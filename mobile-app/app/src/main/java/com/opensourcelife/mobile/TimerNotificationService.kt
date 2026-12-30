@@ -41,6 +41,7 @@ class TimerNotificationService : Service() {
         super.onCreate()
         activeService = this
         ensureChannel(this)
+        AgentPingController.ensureChannel(this)
         currentState.set(WidgetStateStore(this).loadTimer())
     }
 
@@ -169,6 +170,23 @@ class TimerNotificationService : Service() {
                     WidgetStateStore(this).saveHypothesis(state)
                     LiveSyncBus.publishHypothesis(state)
                     HypothesisWidgetProvider.updateAll(this, state)
+                }
+            }
+        }
+    }
+
+    private fun handleDevicePingsRefresh() {
+        actions.execute {
+            val config = ServerConfig(this)
+            if (!ensureConnectedConfig(config)) return@execute
+            val snap = config.snapshot()
+            if (snap.token.isBlank()) return@execute
+            runCatching {
+                AgentPingClient(snap.origin, snap.token).fetchActivePings()
+            }.onSuccess { res ->
+                if (config.isCurrent(snap)) {
+                    val names = AgentPingController.deviceNameCandidates(this, res.nodeId, res.nodeName)
+                    AgentPingController.syncActivePings(this, res.items, names)
                 }
             }
         }
@@ -321,11 +339,13 @@ class TimerNotificationService : Service() {
                             if (config.isCurrent(snap)) updateNotification(state)
                         }
                         handleHypothesisRefresh()
+                        handleDevicePingsRefresh()
                         backoffMs = 2_000L
                         client.watchWidgetEvents(shouldContinue = { alive.get() && config.isCurrent(snap) }) { kind ->
                             when (kind) {
                                 WatchEventKind.TIME_ENTRIES -> handleRefresh()
                                 WatchEventKind.HYPOTHESES -> handleHypothesisRefresh()
+                                WatchEventKind.DEVICE_PINGS -> handleDevicePingsRefresh()
                             }
                         }
                         cleanExit = true

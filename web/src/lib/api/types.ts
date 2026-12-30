@@ -86,6 +86,22 @@ export type WikiSnapshot = components['schemas']['WikiSnapshot'];
 
 export type WikiSnapshotsResponse = components['schemas']['WikiSnapshotsResponse'];
 
+export type XMindWorkbook = components['schemas']['XMindWorkbook'];
+
+export type XMindSheet = components['schemas']['XMindSheet'];
+
+export type XMindTopic = components['schemas']['XMindTopic'];
+
+export type XMindRelationship = components['schemas']['XMindRelationship'];
+
+export type ConceptsDrawing = components['schemas']['ConceptsDrawing'];
+
+export type ConceptsStroke = components['schemas']['ConceptsStroke'];
+
+export type ConceptsImage = components['schemas']['ConceptsImage'];
+
+export type ConceptsText = components['schemas']['ConceptsText'];
+
 export type OpenAISettings = components['schemas']['OpenAISettings'];
 
 export type OpenAISettingsUpdate = components['schemas']['OpenAISettingsUpdate'];

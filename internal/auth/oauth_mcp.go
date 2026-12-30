@@ -56,7 +56,7 @@ func (m *Manager) oauthProtectedResource(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"resource":                 resource,
 		"authorization_servers":    []string{origin},
-		"scopes_supported":         []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write", "streams:delete"},
+		"scopes_supported":         []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write", "streams:delete", "devices:ping"},
 		"bearer_methods_supported": []string{"header"},
 		"resource_name":            "Open Source Life MCP",
 	})
@@ -72,7 +72,7 @@ func (m *Manager) oauthAuthorizationServer(w http.ResponseWriter, r *http.Reques
 		"token_endpoint":                             origin + "/oauth/token",
 		"registration_endpoint":                      origin + "/oauth/register",
 		"protected_resources":                        []string{origin, origin + "/mcp"},
-		"scopes_supported":                           []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write", "streams:delete"},
+		"scopes_supported":                           []string{"default", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "streams:read", "streams:write", "streams:delete", "devices:ping"},
 		"response_types_supported":                   []string{"code"},
 		"response_modes_supported":                   []string{"query"},
 		"grant_types_supported":                      []string{"authorization_code", "refresh_token"},
@@ -185,7 +185,7 @@ func resolveRequestedScopes(rawScope string) (actions []string, streamsWrite, st
 	if len(parts) == 0 || slices.Contains(parts, "default") {
 		return []string{"wiki:read", "wiki:write"}, false, false, "default"
 	}
-	allowed := []string{"wiki:read", "wiki:write", "wiki:delete", "archive:read"}
+	allowed := []string{"wiki:read", "wiki:write", "wiki:delete", "archive:read", "devices:ping"}
 	seen := map[string]bool{}
 	var normParts []string
 	for _, p := range parts {
@@ -312,6 +312,7 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	canWrite := slices.Contains(actions, "wiki:write")
 	canDelete := slices.Contains(actions, "wiki:delete")
 	canArchive := slices.Contains(actions, "archive:read")
+	canDevicePing := slices.Contains(actions, "devices:ping")
 
 	renderOAuthConsent(w, r, fmt.Sprintf("Connect %s — Open Source Life", client.ClientName), oauthConsentPayload{
 		Authenticated: true,
@@ -374,6 +375,13 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 				Description: "Soft-delete time entries or hypotheses when you explicitly confirm deletion.",
 				Checked:     streamsDelete,
 			},
+			{
+				Field:       "perm",
+				Value:       "devices:ping",
+				Label:       "Call & ping Android devices",
+				Description: "Ring your Android devices with a loud alert sound when you need attention.",
+				Checked:     canDevicePing,
+			},
 		},
 	})
 }
@@ -420,7 +428,7 @@ func (m *Manager) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 			allowItemDelete = true
 			continue
 		}
-		if (perm == "wiki:write" || perm == "wiki:delete" || perm == "archive:read") && !slices.Contains(actions, perm) {
+		if (perm == "wiki:write" || perm == "wiki:delete" || perm == "archive:read" || perm == "devices:ping") && !slices.Contains(actions, perm) {
 			actions = append(actions, perm)
 		}
 	}

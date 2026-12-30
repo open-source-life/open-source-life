@@ -12,6 +12,8 @@ export type WikiFileKind =
 	| 'markdown'
 	| 'base'
 	| 'canvas'
+	| 'xmind'
+	| 'concepts'
 	| 'text'
 	| 'image'
 	| 'audio'
@@ -42,6 +44,8 @@ export function classifyWikiFile(entry: Pick<WikiEntry, 'name' | 'mime'>): WikiF
 
 	if (ext === 'base') return 'base';
 	if (ext === 'canvas') return 'canvas';
+	if (ext === 'xmind' || mime === 'application/vnd.xmind.workbook' || mime === 'application/x-xmind') return 'xmind';
+	if (ext === 'concepts' || ext === 'concept' || mime === 'application/vnd.tophatch.concepts' || mime === 'application/x-concepts') return 'concepts';
 	if (MD_EXTS.has(ext) || mime === 'text/markdown' || mime === 'text/x-markdown') return 'markdown';
 	if (mime.startsWith('image/') || IMAGE_EXTS.has(ext)) return 'image';
 	if (mime.startsWith('audio/') || AUDIO_EXTS.has(ext)) return 'audio';
@@ -60,6 +64,9 @@ export function displayWikiName(entry: Pick<WikiEntry, 'name' | 'mime'>): string
 	if (/\.md$/i.test(name)) return name.slice(0, -3);
 	if (/\.canvas$/i.test(name)) return name.slice(0, -7);
 	if (/\.base$/i.test(name)) return name.slice(0, -5);
+	if (/\.xmind$/i.test(name)) return name.slice(0, -6);
+	if (/\.concepts$/i.test(name)) return name.slice(0, -9);
+	if (/\.concept$/i.test(name)) return name.slice(0, -8);
 	return name;
 }
 
@@ -70,7 +77,7 @@ export function fileExtensionBadge(entry?: Pick<WikiEntry, 'name' | 'mime'>): st
 	if (!entry) return '';
 	const ext = fileExtension(entry.name || '');
 	if (!ext || ext === 'md') return '';
-	return ext.length <= 6 ? ext.toUpperCase() : ext.slice(0, 6).toUpperCase();
+	return ext.length <= 8 ? ext.toUpperCase() : ext.slice(0, 8).toUpperCase();
 }
 
 export function buildWikiTree(entries: WikiEntry[], filter = ''): WikiTreeNode[] {

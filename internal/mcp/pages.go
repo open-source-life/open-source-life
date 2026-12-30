@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
@@ -12,6 +14,14 @@ import (
 	"github.com/open-source-life/open-source-life/internal/model"
 	"github.com/open-source-life/open-source-life/internal/wiki"
 )
+
+func isMarkdownWikiPath(relPath string) bool {
+	switch strings.ToLower(path.Ext(relPath)) {
+	case ".md", ".markdown", ".mdown", ".mkd", ".mdx":
+		return true
+	}
+	return false
+}
 
 func (s *Server) toolListWikiPages(ctx context.Context, principal Principal, rawArgs json.RawMessage) CallToolResult {
 	if err := s.authorizeWiki(principal, "wiki:read"); err != nil {
@@ -233,6 +243,50 @@ func (s *Server) toolCreateWikiPages(ctx context.Context, principal Principal, r
 			}
 		}
 
+		if wiki.IsXMindPath(cleanPath) {
+			fallback := title
+			if fallback == "" {
+				fallback = strings.TrimSuffix(path.Base(cleanPath), path.Ext(cleanPath))
+			}
+			wb, perr := wiki.ParseXMindContent(spec.Content, fallback)
+			if perr != nil {
+				return errorResult(&model.Error{Code: "invalid_request", Message: perr.Error()})
+			}
+			zipBytes, eerr := wiki.EncodeXMind(wb, nil)
+			if eerr != nil {
+				return errorResult(&model.Error{Code: "invalid_request", Message: eerr.Error()})
+			}
+			entry, err := s.wiki.WriteFile(ctx, cleanPath, bytes.NewReader(zipBytes), wiki.XMindMIME)
+			if err != nil {
+				return errorResult(&model.Error{Code: "invalid_request", Message: err.Error()})
+			}
+			created = append(created, model.Object{
+				"id":          "wiki:" + entry.Path,
+				"path":        entry.Path,
+				"title":       wb.Title(fallback),
+				"url":         s.wikiURL(entry.Path),
+				"sha256":      entry.SHA256,
+				"modified_at": entry.ModifiedAt,
+			})
+			continue
+		}
+
+		if !isMarkdownWikiPath(cleanPath) {
+			entry, err := s.wiki.WriteFile(ctx, cleanPath, strings.NewReader(spec.Content), "")
+			if err != nil {
+				return errorResult(&model.Error{Code: "invalid_request", Message: err.Error()})
+			}
+			created = append(created, model.Object{
+				"id":          "wiki:" + entry.Path,
+				"path":        entry.Path,
+				"title":       strings.TrimSuffix(path.Base(entry.Path), path.Ext(entry.Path)),
+				"url":         s.wikiURL(entry.Path),
+				"sha256":      entry.SHA256,
+				"modified_at": entry.ModifiedAt,
+			})
+			continue
+		}
+
 		// Merge any frontmatter already embedded inside spec.Content with spec.Properties.
 		contentProps, order, body, hasFM := wiki.ParseMarkdownDoc(spec.Content)
 		merged := map[string]any{}
@@ -365,7 +419,31 @@ func (s *Server) toolUpdateWikiPage(ctx context.Context, principal Principal, ra
 		}
 	}
 
-	props, order, body, hasFM := wiki.ParseMarkdownDoc(current)
+	if wiki.IsConceptsFile(entry.MIME, entry.Path) {
+		return errorResult(&model.Error{Code: "invalid_request", Message: fmt.Sprintf("Cannot edit binary Concepts drawing %q as text; upload updated drawings via create_wiki_attachment", entry.Path)})
+	}
+	isXMind := wiki.IsXMindFile(entry.MIME, entry.Path)
+	isMarkdown := isMarkdownWikiPath(entry.Path)
+	var baseXMindZip []byte
+	if isXMind {
+		if rc, _, oerr := s.wiki.OpenFile(ctx, entry.Path, ""); oerr == nil {
+			baseXMindZip, _ = io.ReadAll(io.LimitReader(rc, wiki.MaxXMindFileBytes))
+			rc.Close()
+		}
+	}
+
+	var (
+		props map[string]any
+		order []string
+		body  string
+		hasFM bool
+	)
+	if isMarkdown {
+		props, order, body, hasFM = wiki.ParseMarkdownDoc(current)
+	} else {
+		props = map[string]any{}
+		body = current
+	}
 	if isProtectedSystemPath(entry.Path, props) && !in.AllowSystemEdit {
 		return errorResult(&model.Error{
 			Code:    "protected_file",
@@ -410,7 +488,11 @@ func (s *Server) toolUpdateWikiPage(ctx context.Context, principal Principal, ra
 			}
 		}
 		updatedText = candidate
-		props, order, body, hasFM = wiki.ParseMarkdownDoc(updatedText)
+		if isMarkdown {
+			props, order, body, hasFM = wiki.ParseMarkdownDoc(updatedText)
+		} else {
+			body = updatedText
+		}
 
 	case "insert_content":
 		nextBody, iErr := wiki.ApplyInsertContent(body, in.NewStr, in.Position)
@@ -425,62 +507,74 @@ func (s *Server) toolUpdateWikiPage(ctx context.Context, principal Principal, ra
 		}
 
 	case "replace_content":
-		newProps, newOrder, newBody, newHasFM := wiki.ParseMarkdownDoc(in.NewStr)
-		targetBody := in.NewStr
-		if newHasFM {
-			targetBody = newBody
-		}
-		if !in.AllowDeletingContent {
-			if dropped := wiki.DroppedWikiLinks(body, targetBody); len(dropped) > 0 {
-				return errorResult(&model.Error{
-					Code:    "content_deletion_blocked",
-					Message: fmt.Sprintf("replace_content would drop existing links/embeds (%s); preserve them or pass allow_deleting_content=true", strings.Join(dropped, ", ")),
-				})
+		if isMarkdown {
+			newProps, newOrder, newBody, newHasFM := wiki.ParseMarkdownDoc(in.NewStr)
+			targetBody := in.NewStr
+			if newHasFM {
+				targetBody = newBody
 			}
-		}
-		if newHasFM {
-			props, order, body, hasFM = newProps, newOrder, newBody, true
-			updatedText = in.NewStr
+			if !in.AllowDeletingContent {
+				if dropped := wiki.DroppedWikiLinks(body, targetBody); len(dropped) > 0 {
+					return errorResult(&model.Error{
+						Code:    "content_deletion_blocked",
+						Message: fmt.Sprintf("replace_content would drop existing links/embeds (%s); preserve them or pass allow_deleting_content=true", strings.Join(dropped, ", ")),
+					})
+				}
+			}
+			if newHasFM {
+				props, order, body, hasFM = newProps, newOrder, newBody, true
+				updatedText = in.NewStr
+			} else {
+				body = in.NewStr
+				if hasFM {
+					updatedText = wiki.RenderMarkdownDoc(props, order, body)
+				} else {
+					updatedText = body
+				}
+			}
 		} else {
 			body = in.NewStr
-			if hasFM {
-				updatedText = wiki.RenderMarkdownDoc(props, order, body)
-			} else {
-				updatedText = body
-			}
+			updatedText = in.NewStr
 		}
 
 	case "update_properties":
+		if !isMarkdown {
+			return errorResult(&model.Error{Code: "invalid_request", Message: fmt.Sprintf("update_properties is only supported on Markdown files, not %q", entry.Path)})
+		}
 		// Applied below.
 	default:
 		return errorResult(&model.Error{Code: "invalid_request", Message: fmt.Sprintf("Unknown command %q; supported: update_content, insert_content, replace_content, update_properties", cmd)})
 	}
 
 	propsChanged := false
-	for k, v := range in.Properties {
-		if v == nil {
-			delete(props, k)
-		} else {
-			if _, exists := props[k]; !exists {
-				order = append(order, k)
+	if isMarkdown {
+		for k, v := range in.Properties {
+			if v == nil {
+				delete(props, k)
+			} else {
+				if _, exists := props[k]; !exists {
+					order = append(order, k)
+				}
+				props[k] = v
 			}
-			props[k] = v
+			propsChanged = true
 		}
-		propsChanged = true
-	}
-	if in.IsSkill != nil {
-		if _, exists := props["is_skill"]; !exists {
-			order = append(order, "is_skill")
+		if in.IsSkill != nil {
+			if _, exists := props["is_skill"]; !exists {
+				order = append(order, "is_skill")
+			}
+			props["is_skill"] = *in.IsSkill
+			propsChanged = true
 		}
-		props["is_skill"] = *in.IsSkill
-		propsChanged = true
-	}
-	if in.Enabled != nil {
-		if _, exists := props["enabled"]; !exists {
-			order = append(order, "enabled")
+		if in.Enabled != nil {
+			if _, exists := props["enabled"]; !exists {
+				order = append(order, "enabled")
+			}
+			props["enabled"] = *in.Enabled
+			propsChanged = true
 		}
-		props["enabled"] = *in.Enabled
-		propsChanged = true
+	} else if len(in.Properties) > 0 || in.IsSkill != nil || in.Enabled != nil {
+		return errorResult(&model.Error{Code: "invalid_request", Message: fmt.Sprintf("YAML frontmatter properties are only supported on Markdown files, not %q", entry.Path)})
 	}
 	if propsChanged {
 		if strings.HasPrefix(strings.ToLower(entry.Path), strings.ToLower(CanonicalMemoriesDir)+"/") {
@@ -491,23 +585,47 @@ func (s *Server) toolUpdateWikiPage(ctx context.Context, principal Principal, ra
 	if len(updatedText) > maxWikiWriteBytes {
 		return errorResult(&model.Error{Code: "payload_too_large", Message: "Updated content exceeds 4 MiB limit"})
 	}
-	if err := checkMemoryOrSkillSafety(entry.Path, updatedText, wiki.PropBool(props, "is_skill", false)); err != nil {
-		return errorResult(err)
+	if isMarkdown {
+		if err := checkMemoryOrSkillSafety(entry.Path, updatedText, wiki.PropBool(props, "is_skill", false)); err != nil {
+			return errorResult(err)
+		}
 	}
 
-	written, err := s.wiki.WriteFile(ctx, entry.Path, strings.NewReader(updatedText), entry.MIME)
+	var (
+		written      wiki.FileEntry
+		displayTitle string
+	)
+	if isXMind {
+		fallback := strings.TrimSuffix(path.Base(entry.Path), path.Ext(entry.Path))
+		wb, perr := wiki.ParseXMindContent(updatedText, fallback)
+		if perr != nil {
+			return errorResult(&model.Error{Code: "invalid_request", Message: perr.Error()})
+		}
+		zipBytes, eerr := wiki.EncodeXMind(wb, baseXMindZip)
+		if eerr != nil {
+			return errorResult(&model.Error{Code: "invalid_request", Message: eerr.Error()})
+		}
+		written, err = s.wiki.WriteFile(ctx, entry.Path, bytes.NewReader(zipBytes), wiki.XMindMIME)
+		displayTitle = wb.Title(fallback)
+	} else {
+		written, err = s.wiki.WriteFile(ctx, entry.Path, strings.NewReader(updatedText), entry.MIME)
+		displayTitle = wiki.DisplayWikiTitle(written.Path, props, body)
+	}
 	if err != nil {
 		return errorResult(err)
 	}
-	return jsonResult(model.Object{
+	out := model.Object{
 		"id":          "wiki:" + written.Path,
 		"path":        written.Path,
-		"title":       wiki.DisplayWikiTitle(written.Path, props, body),
+		"title":       displayTitle,
 		"url":         s.wikiURL(written.Path),
 		"sha256":      written.SHA256,
 		"modified_at": written.ModifiedAt,
-		"properties":  props,
-	})
+	}
+	if len(props) > 0 {
+		out["properties"] = props
+	}
+	return jsonResult(out)
 }
 
 func (s *Server) toolDuplicateWikiPage(ctx context.Context, principal Principal, rawArgs json.RawMessage) CallToolResult {
@@ -536,7 +654,25 @@ func (s *Server) toolDuplicateWikiPage(ctx context.Context, principal Principal,
 	if err != nil {
 		return errorResult(err)
 	}
-	props, order, body, hasFM := wiki.ParseMarkdownDoc(srcText)
+	srcExt := path.Ext(srcEntry.Path)
+	if srcExt == "" {
+		srcExt = ".md"
+	}
+	isMarkdown := isMarkdownWikiPath(srcEntry.Path)
+	isXMind := wiki.IsXMindFile(srcEntry.MIME, srcEntry.Path)
+	isBinaryCopy := isXMind || wiki.IsConceptsFile(srcEntry.MIME, srcEntry.Path)
+	var (
+		props map[string]any
+		order []string
+		body  string
+		hasFM bool
+	)
+	if isMarkdown {
+		props, order, body, hasFM = wiki.ParseMarkdownDoc(srcText)
+	} else {
+		props = map[string]any{}
+		body = srcText
+	}
 	title := strings.TrimSpace(in.Title)
 	dstRel := stripWikiPrefix(in.To)
 	if dstRel == "" {
@@ -548,18 +684,18 @@ func (s *Server) toolDuplicateWikiPage(ctx context.Context, principal Principal,
 		case "":
 			dir := path.Dir(srcEntry.Path)
 			if dir == "." {
-				dstRel = wiki.SafePageFilename(title) + ".md"
+				dstRel = wiki.SafePageFilename(title) + srcExt
 			} else {
-				dstRel = dir + "/" + wiki.SafePageFilename(title) + ".md"
+				dstRel = dir + "/" + wiki.SafePageFilename(title) + srcExt
 			}
 		case "memory", "memories":
-			dstRel = CanonicalMemoriesDir + "/" + wiki.SafePageFilename(title) + ".md"
+			dstRel = CanonicalMemoriesDir + "/" + wiki.SafePageFilename(title) + srcExt
 		case "documents", "docs":
-			dstRel = CanonicalDocumentsDir + "/" + wiki.SafePageFilename(title) + ".md"
+			dstRel = CanonicalDocumentsDir + "/" + wiki.SafePageFilename(title) + srcExt
 		case "skills":
 			dstRel = CanonicalSkillsDir + "/" + wiki.SafeSkillSlug(title) + "/SKILL.md"
 		default:
-			dstRel = parent + "/" + wiki.SafePageFilename(title) + ".md"
+			dstRel = parent + "/" + wiki.SafePageFilename(title) + srcExt
 		}
 	}
 	cleanDst, err := wiki.SafeRelPath(dstRel)
@@ -572,15 +708,25 @@ func (s *Server) toolDuplicateWikiPage(ctx context.Context, principal Principal,
 			return errorResult(&model.Error{Code: "conflict", Message: fmt.Sprintf("Destination %q already exists; set overwrite=true or choose another path", cleanDst)})
 		}
 	}
-	finalContent := srcText
-	if title != "" && (hasFM || len(props) > 0) {
-		if _, exists := props["title"]; !exists {
-			order = append([]string{"title"}, order...)
+	var written wiki.FileEntry
+	if isBinaryCopy {
+		rc, _, oerr := s.wiki.OpenFile(ctx, srcEntry.Path, "")
+		if oerr != nil {
+			return errorResult(oerr)
 		}
-		props["title"] = title
-		finalContent = wiki.RenderMarkdownDoc(props, order, body)
+		written, err = s.wiki.WriteFile(ctx, cleanDst, rc, srcEntry.MIME)
+		rc.Close()
+	} else {
+		finalContent := srcText
+		if isMarkdown && title != "" && (hasFM || len(props) > 0) {
+			if _, exists := props["title"]; !exists {
+				order = append([]string{"title"}, order...)
+			}
+			props["title"] = title
+			finalContent = wiki.RenderMarkdownDoc(props, order, body)
+		}
+		written, err = s.wiki.WriteFile(ctx, cleanDst, strings.NewReader(finalContent), srcEntry.MIME)
 	}
-	written, err := s.wiki.WriteFile(ctx, cleanDst, strings.NewReader(finalContent), srcEntry.MIME)
 	if err != nil {
 		return errorResult(err)
 	}

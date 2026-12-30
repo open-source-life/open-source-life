@@ -49,6 +49,14 @@ func DetectMIME(meta Metadata, prefix []byte) string {
 		return typ
 	}
 	detected, _, _ := mime.ParseMediaType(http.DetectContentType(prefix))
+	if detected == "application/zip" {
+		switch strings.ToLower(filepath.Ext(meta.Name)) {
+		case ".xmind":
+			return "application/vnd.xmind.workbook"
+		case ".concepts", ".concept":
+			return "application/vnd.tophatch.concepts"
+		}
+	}
 	if detected == "application/octet-stream" || detected == "text/plain" {
 		if ext, _, _ := mime.ParseMediaType(mime.TypeByExtension(strings.ToLower(filepath.Ext(meta.Name)))); ext != "" {
 			return ext

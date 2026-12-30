@@ -75,6 +75,34 @@ func (s *Server) readWikiText(ctx context.Context, relPath, at string) (string, 
 		return "", wiki.FileEntry{}, &model.Error{Code: "invalid_request", Message: err.Error()}
 	}
 	defer rc.Close()
+	if wiki.IsXMindFile(entry.MIME, entry.Path) {
+		data, err := io.ReadAll(io.LimitReader(rc, wiki.MaxXMindFileBytes+1))
+		if err != nil {
+			return "", wiki.FileEntry{}, err
+		}
+		if int64(len(data)) > wiki.MaxXMindFileBytes {
+			return "", entry, &model.Error{Code: "payload_too_large", Message: "XMind file exceeds maximum parse size"}
+		}
+		wb, perr := wiki.ParseXMindBytes(data)
+		if perr != nil {
+			return "", entry, &model.Error{Code: "invalid_request", Message: fmt.Sprintf("Failed to parse XMind file %q: %v", entry.Path, perr)}
+		}
+		return wb.Markdown(), entry, nil
+	}
+	if wiki.IsConceptsFile(entry.MIME, entry.Path) {
+		data, err := io.ReadAll(io.LimitReader(rc, wiki.MaxConceptsFileBytes+1))
+		if err != nil {
+			return "", wiki.FileEntry{}, err
+		}
+		if int64(len(data)) > wiki.MaxConceptsFileBytes {
+			return "", entry, &model.Error{Code: "payload_too_large", Message: "Concepts file exceeds maximum parse size"}
+		}
+		drawing, perr := wiki.ParseConceptsBytes(data)
+		if perr != nil {
+			return "", entry, &model.Error{Code: "invalid_request", Message: fmt.Sprintf("Failed to parse Concepts file %q: %v", entry.Path, perr)}
+		}
+		return drawing.Markdown(entry.Name), entry, nil
+	}
 	data, err := io.ReadAll(io.LimitReader(rc, maxWikiReadBytes+1))
 	if err != nil {
 		return "", wiki.FileEntry{}, err

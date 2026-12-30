@@ -227,7 +227,19 @@ CREATE TABLE embeddings(
 );
 CREATE INDEX embeddings_kind_model ON embeddings(kind, model);
 
+CREATE TABLE device_pings(
+	id TEXT PRIMARY KEY,
+	hlc TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'ringing',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	expires_at TEXT NOT NULL DEFAULT '',
+	json TEXT NOT NULL
+);
+CREATE INDEX device_pings_updated ON device_pings(updated_at DESC, id);
+
 -- +goose Down
+DROP TABLE device_pings;
 DROP TABLE embeddings;
 DROP TABLE wiki_search;
 DROP TABLE wiki_history;

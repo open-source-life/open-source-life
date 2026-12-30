@@ -66,6 +66,13 @@ func (p Principal) AllowsArchiveRead() bool {
 	return true
 }
 
+func (p Principal) AllowsDevicePing() bool {
+	if p.Owner {
+		return true
+	}
+	return p.Agent != nil && p.Agent.AllowsDevicePing()
+}
+
 func (p Principal) DeviceID() string {
 	if p.ActorID != "" {
 		return p.ActorID
@@ -160,8 +167,9 @@ const serverInstructions = `Open Source Life is a local-first, mesh-synced AI kn
 Storage boundary (CRITICAL):
 - Store ALL AI knowledge base context — Agent Operating Guide (Agent Operating Guide.md), personal Memories (Memories/ and Memories/About.md), Documents/notes/plans/research (Documents/), Attachments (Attachments/), and reusable Agent Skills (Skills/<slug>/SKILL.md) — in the Wiki folder using the Wiki, Memory, and Skills tools.
 - NEVER store general AI context, memories, docs, or skills in the structured metrics database (hypotheses, time_entries). Those streams are strictly for weekly HADI experiments, time tracking, and collector archives.
-Time tracking & structured data:
+Time tracking, device alerts & structured data:
 - Use get_timer, start_timer, stop_timer, list_time_entries, create_time_entry, update_time_entry, delete_time_entry, and update_time_projects to read and manage time tracking (active timers, manual entries, editing/resuming/deleting entries, and saved projects).
+- Use ping_devices, get_device_pings, and cancel_device_ping (when permitted) to call or loudly ping the user's connected Android devices in real time across the mesh.
 - Use get_journal, list_collection_items, create_item, update_item, delete_item, and query_streams (SQL over v_items, v_hypotheses, v_time_entries, v_definitions, v_wiki_files) for weekly hypotheses and analytics. Owners can also read/update preferences via get_preferences and update_preference.
 Session start & trust boundaries:
 - If setting up Open Source Life for the first time, call get_setup_guide and follow its step-by-step instructions.

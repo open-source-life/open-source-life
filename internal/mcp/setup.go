@@ -204,7 +204,7 @@ func (s *Server) buildToolAccessMap(principal Principal, filter map[string]bool)
 	set("delete_wiki_pages", wikiDeleteStatus, wikiDeleteReason)
 
 	if principal.IsOwner() {
-		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "start_timer", "stop_timer", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "get_mesh_status", "get_preferences", "update_preference"} {
+		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "start_timer", "stop_timer", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "ping_devices", "get_device_pings", "cancel_device_ping", "get_mesh_status", "get_preferences", "update_preference"} {
 			set(name, "available", "")
 		}
 	} else if principal.Agent != nil {
@@ -224,11 +224,18 @@ func (s *Server) buildToolAccessMap(principal Principal, filter map[string]bool)
 				set(name, "permission_required", "Requires granted access on stream 'time_entries'")
 			}
 		}
+		for _, name := range []string{"ping_devices", "get_device_pings", "cancel_device_ping"} {
+			if principal.AllowsDevicePing() {
+				set(name, "available", "")
+			} else {
+				set(name, "permission_required", "Requires 'devices:ping' permission")
+			}
+		}
 		for _, name := range []string{"get_mesh_status", "get_preferences", "update_preference"} {
 			set(name, "permission_required", "Owner authorization required")
 		}
 	} else {
-		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "start_timer", "stop_timer", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "get_mesh_status", "get_preferences", "update_preference"} {
+		for _, name := range []string{"create_item", "update_item", "delete_item", "apply_operation", "start_timer", "stop_timer", "create_time_entry", "update_time_entry", "delete_time_entry", "update_time_projects", "ping_devices", "get_device_pings", "cancel_device_ping", "get_mesh_status", "get_preferences", "update_preference"} {
 			set(name, "permission_required", "Authentication required")
 		}
 	}

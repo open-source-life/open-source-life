@@ -2,7 +2,6 @@
 	import { autosize } from '$lib/journal/autosize';
 	import {
 		createDraftFromWeek,
-		deleteWeekHypothesis,
 		saveWeekDraft
 	} from '$lib/journal/editor';
 	import {
@@ -103,10 +102,6 @@
 			return;
 		}
 		proceed();
-	}
-
-	async function handleDeleteWeek(weekId: string) {
-		await deleteWeekHypothesis(weekId);
 	}
 
 	async function copyUrl(url: string) {
@@ -245,7 +240,6 @@
 		onSelectWeek={(id) => guardHeroLeave(() => onSelectWeek(id))}
 		onCopyUrl={(url) => void copyUrl(url)}
 		onNewWeek={appStore.canEdit && onNewWeek ? () => guardHeroLeave(() => onNewWeek?.()) : undefined}
-		onDeleteWeek={appStore.canEdit ? handleDeleteWeek : undefined}
 	/>
 </div>
 

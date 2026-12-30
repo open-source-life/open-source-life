@@ -116,11 +116,20 @@ describe('Obsidian Bases (.base) parser and table evaluator', () => {
 		expect(tagged.rows.map((r) => r.entry.name)).toEqual(['Alpha.md']);
 	});
 
-	it('splits markdown notes with inline ```base code blocks and ![[file.base#View]] embeds', () => {
+	it('splits markdown notes with inline ```base code blocks and ![[file.base#View]] / ![[file.xmind#Sheet]] / ![[file.concepts]] embeds', () => {
+		const entriesWithEmbeds = [
+			...ENTRIES,
+			{ path: 'Maps/Roadmap.xmind', name: 'Roadmap.xmind', is_dir: false, size: 1024, mime: 'application/vnd.xmind.workbook' },
+			{ path: 'Sketches/Wireframe.concepts', name: 'Wireframe.concepts', is_dir: false, size: 2048, mime: 'application/vnd.tophatch.concepts' }
+		];
 		const md = [
 			'Intro text.',
 			'',
 			'![[Board.base#Board]]',
+			'',
+			'![[Roadmap.xmind#Q2]]',
+			'',
+			'![[Wireframe.concepts]]',
 			'',
 			'```base',
 			'views:',
@@ -130,10 +139,12 @@ describe('Obsidian Bases (.base) parser and table evaluator', () => {
 			'Outro.'
 		].join('\n');
 
-		const segs = splitMarkdownBaseSegments(md, ENTRIES, 'Welcome.md');
+		const segs = splitMarkdownBaseSegments(md, entriesWithEmbeds, 'Welcome.md');
 		expect(segs).toEqual([
 			{ kind: 'markdown', content: 'Intro text.\n' },
 			{ kind: 'base-embed', path: 'Projects/Board.base', viewName: 'Board' },
+			{ kind: 'xmind-embed', path: 'Maps/Roadmap.xmind', sheetName: 'Q2' },
+			{ kind: 'concepts-embed', path: 'Sketches/Wireframe.concepts' },
 			{ kind: 'base-inline', source: 'views:\n  - type: list' },
 			{ kind: 'markdown', content: '\nOutro.' }
 		]);

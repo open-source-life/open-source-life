@@ -615,6 +615,10 @@ func detectFileMIME(name, hint string, prefix []byte) string {
 		return "video/3gpp"
 	case ".pdf":
 		return "application/pdf"
+	case ".xmind":
+		return XMindMIME
+	case ".concepts", ".concept":
+		return ConceptsMIME
 	case ".png":
 		return "image/png"
 	case ".jpg", ".jpeg":

@@ -102,6 +102,7 @@ func (a *API) Handler() http.Handler {
 	m := http.NewServeMux()
 	a.Auth.Register(m)
 	a.registerTimers(m)
+	a.registerPings(m)
 	m.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) { spec, e := LoadSwaggerSpec(); write(w, spec, e) })
 
 	a.registerMCPPrompts(m)
@@ -215,7 +216,7 @@ func (a *API) privateGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if _, ok := a.Auth.Agent(r); ok && (p == "/mcp" || strings.HasPrefix(p, "/api/v1/sources") || p == "/api/v1/operations") {
+		if _, ok := a.Auth.Agent(r); ok && (p == "/mcp" || strings.HasPrefix(p, "/api/v1/sources") || p == "/api/v1/operations" || p == "/api/v1/pings" || strings.HasPrefix(p, "/api/v1/pings/")) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -515,7 +516,7 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, event := range events.Items {
-			if !a.Auth.IsOwner(r) && event.Kind == "preferences.update" {
+			if !a.Auth.IsOwner(r) && (event.Kind == "preferences.update" || event.Kind == "device.ping") {
 				seq = event.Sequence
 				continue
 			}

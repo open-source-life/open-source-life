@@ -27,24 +27,63 @@ func (s *Store) PopulateMetadata(ctx context.Context, res *TreeResponse, at stri
 	}
 	for i := range res.Items {
 		item := &res.Items[i]
-		if item.IsDir || !isMarkdownName(item.Name) {
+		if item.IsDir {
 			continue
 		}
-		rc, _, err := s.OpenFile(ctx, item.Path, at)
-		if err != nil {
+		if isMarkdownName(item.Name) {
+			rc, _, err := s.OpenFile(ctx, item.Path, at)
+			if err != nil {
+				continue
+			}
+			raw, _ := io.ReadAll(io.LimitReader(rc, maxMetaReadBytes))
+			rc.Close()
+			props, tags, links := extractMarkdownMeta(string(raw))
+			if len(props) > 0 {
+				item.Properties = props
+			}
+			if len(tags) > 0 {
+				item.Tags = tags
+			}
+			if len(links) > 0 {
+				item.Links = links
+			}
 			continue
 		}
-		raw, _ := io.ReadAll(io.LimitReader(rc, maxMetaReadBytes))
-		rc.Close()
-		props, tags, links := extractMarkdownMeta(string(raw))
-		if len(props) > 0 {
-			item.Properties = props
+		if IsXMindPath(item.Name) {
+			rc, _, err := s.OpenFile(ctx, item.Path, at)
+			if err != nil {
+				continue
+			}
+			raw, _ := io.ReadAll(io.LimitReader(rc, MaxXMindFileBytes))
+			rc.Close()
+			if wb, err := ParseXMindBytes(raw); err == nil {
+				item.Properties = map[string]any{
+					"type":   "xmind",
+					"sheets": len(wb.Sheets),
+					"topics": wb.TopicCount(),
+				}
+				if labels := wb.Labels(); len(labels) > 0 {
+					item.Tags = labels
+				}
+			}
+			continue
 		}
-		if len(tags) > 0 {
-			item.Tags = tags
-		}
-		if len(links) > 0 {
-			item.Links = links
+		if IsConceptsPath(item.Name) {
+			rc, _, err := s.OpenFile(ctx, item.Path, at)
+			if err != nil {
+				continue
+			}
+			raw, _ := io.ReadAll(io.LimitReader(rc, MaxConceptsFileBytes))
+			rc.Close()
+			if drawing, err := ParseConceptsBytes(raw); err == nil {
+				item.Properties = map[string]any{
+					"type":    "concepts",
+					"format":  drawing.Format,
+					"strokes": len(drawing.Strokes),
+					"layers":  drawing.LayerCount,
+					"images":  len(drawing.Images),
+				}
+			}
 		}
 	}
 }

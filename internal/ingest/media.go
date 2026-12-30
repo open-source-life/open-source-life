@@ -16,7 +16,7 @@ import (
 
 // MediaLocations resolves only media references that exist on a stored record.
 // Additional roots must be configured by the owner, never supplied in HTTP paths.
-var permittedMediaExtensions = map[string]bool{".mp4": true, ".mov": true, ".m4v": true, ".webm": true, ".mp3": true, ".m4a": true, ".wav": true, ".ogg": true, ".opus": true, ".flac": true, ".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true, ".heic": true, ".pdf": true, ".svg": true, ".ico": true, ".bmp": true, ".tiff": true, ".tif": true, ".avif": true, ".tgs": true, ".vcard": true}
+var permittedMediaExtensions = map[string]bool{".mp4": true, ".mov": true, ".m4v": true, ".webm": true, ".mp3": true, ".m4a": true, ".wav": true, ".ogg": true, ".opus": true, ".flac": true, ".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true, ".heic": true, ".pdf": true, ".svg": true, ".ico": true, ".bmp": true, ".tiff": true, ".tif": true, ".avif": true, ".tgs": true, ".vcard": true, ".xmind": true, ".concepts": true, ".concept": true}
 
 type MediaFile struct {
 	Media model.Media
@@ -41,6 +41,12 @@ func localMediaPath(target string) string {
 }
 
 func mediaMIME(ext string) string {
+	switch ext {
+	case ".xmind":
+		return "application/vnd.xmind.workbook"
+	case ".concepts", ".concept":
+		return "application/vnd.tophatch.concepts"
+	}
 	if value := mime.TypeByExtension(ext); value != "" {
 		return value
 	}

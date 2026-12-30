@@ -46,7 +46,9 @@ export interface ObsidianCanvas {
 export type MarkdownSegment =
 	| { kind: 'markdown'; content: string }
 	| { kind: 'base-inline'; source: string }
-	| { kind: 'base-embed'; path: string; viewName?: string };
+	| { kind: 'base-embed'; path: string; viewName?: string }
+	| { kind: 'xmind-embed'; path: string; sheetName?: string }
+	| { kind: 'concepts-embed'; path: string };
 
 /**
  * Splits a Markdown body into ordinary Markdown chunks, inline ```base code blocks,
@@ -82,12 +84,19 @@ export function splitMarkdownBaseSegments(
 			segments.push({ kind: 'base-inline', source: code.join('\n') });
 			continue;
 		}
-		const embed = line.match(/^\s*!\[\[([^\]|\n]+\.base)(?:#([^\]|\n]+))?(?:\|[^\]]*)?\]\]\s*$/i);
+		const embed = line.match(/^\s*!\[\[([^\]|\n]+\.(?:base|xmind|concepts?))(?:#([^\]|\n]+))?(?:\|[^\]]*)?\]\]\s*$/i);
 		if (embed) {
-			const hit = resolveWikiTarget(embed[1].trim(), entries, currentPath);
+			const target = embed[1].trim();
+			const hit = resolveWikiTarget(target, entries, currentPath);
 			if (hit) {
 				flushMd();
-				segments.push({ kind: 'base-embed', path: hit.path, viewName: embed[2]?.trim() });
+				if (/\.xmind$/i.test(hit.path)) {
+					segments.push({ kind: 'xmind-embed', path: hit.path, sheetName: embed[2]?.trim() });
+				} else if (/\.concepts?$/i.test(hit.path)) {
+					segments.push({ kind: 'concepts-embed', path: hit.path });
+				} else {
+					segments.push({ kind: 'base-embed', path: hit.path, viewName: embed[2]?.trim() });
+				}
 				continue;
 			}
 		}

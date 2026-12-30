@@ -78,7 +78,7 @@ func (s *Server) searchWiki(ctx context.Context, opts wikiSearchOptions) ([]wiki
 	hits := make([]wikiSearchHit, 0, limit)
 	for _, fh := range ftsHits {
 		entry := fh.Entry
-		if !wiki.IsTextMIME(entry.MIME, entry.Path) {
+		if !wiki.IsTextMIME(entry.MIME, entry.Path) && !wiki.IsXMindFile(entry.MIME, entry.Path) && !wiki.IsConceptsFile(entry.MIME, entry.Path) {
 			hits = append(hits, wikiSearchHit{
 				ID:         "wiki:" + entry.Path,
 				Kind:       "wiki",

@@ -499,4 +499,147 @@ describe('WikiView (minimal Obsidian-compatible notes)', () => {
 		expect(versionButtons[1].getAttribute('aria-pressed')).toBe('true');
 		expect(document.querySelector('.wiki-restore-btn')).toBeNull();
 	});
+
+	it('renders .xmind workbooks interactively with sheet tabs, map/outline views, and markdown embeds', async () => {
+		const workbook = {
+			sheets: [
+				{
+					id: 's1',
+					title: 'Architecture',
+					root_topic: {
+						id: 'root',
+						title: 'Mesh Engine',
+						labels: ['core'],
+						children: [
+							{
+								id: 'sync',
+								title: 'Real-time Sync',
+								notes: 'Signed Ed25519 op log',
+								children: [{ id: 'hlc', title: 'HLC Clock' }]
+							},
+							{ id: 'float', title: 'Ideas', kind: 'detached' }
+						]
+					},
+					relationships: [{ id: 'rel1', end1: 'sync', end2: 'float', title: 'informs' }]
+				},
+				{
+					id: 's2',
+					title: 'Roadmap',
+					root_topic: { id: 'root2', title: 'Q2 Goals' }
+				}
+			]
+		};
+		vi.spyOn(appStore.api, 'getWikiTree').mockResolvedValue({
+			items: [
+				{ path: 'Maps/Arch.xmind', name: 'Arch.xmind', is_dir: false, size: 4096, mime: 'application/vnd.xmind.workbook' },
+				{ path: 'Overview.md', name: 'Overview.md', is_dir: false, size: 64, mime: 'text/markdown' }
+			]
+		});
+		vi.spyOn(appStore.api, 'getWikiFileText').mockResolvedValue('# Overview\n\n![[Maps/Arch.xmind#Roadmap]]');
+		const xmindSpy = vi.spyOn(appStore.api, 'getWikiXMind').mockResolvedValue(workbook);
+
+		component = mount(WikiView, { target: document.body, props: { active: true } });
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+		await flushAsync();
+
+		// Embedded ![[Maps/Arch.xmind#Roadmap]] renders the requested sheet inside Overview.md.
+		expect(xmindSpy).toHaveBeenCalledWith('Maps/Arch.xmind', undefined);
+		expect(document.body.textContent).toContain('Q2 Goals');
+
+		// Selecting the .xmind file in the tree opens the full interactive viewer.
+		const xmindRow = Array.from(document.querySelectorAll<HTMLButtonElement>('.tree-file')).find(
+			(btn) => btn.querySelector('.tree-ext')?.textContent?.trim() === 'XMIND'
+		)!;
+		expect(xmindRow).toBeTruthy();
+		expect(xmindRow.querySelector('.tree-name')?.textContent?.trim()).toBe('Arch');
+		xmindRow.click();
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+
+		expect(document.body.textContent).toContain('Mesh Engine');
+		expect(document.body.textContent).toContain('Real-time Sync');
+		expect(document.body.textContent).toContain('HLC Clock');
+		expect(document.body.textContent).toContain('informs');
+
+		// Collapsing a branch hides its children and shows descendant count.
+		const foldBtn = document.querySelector<HTMLButtonElement>('.xmind-fold-btn')!;
+		expect(foldBtn).toBeTruthy();
+		foldBtn.click();
+		flushSync();
+		expect(foldBtn.textContent?.trim()).toBe('+1');
+		expect(document.body.textContent).not.toContain('HLC Clock');
+
+		// Switching to Outline mode renders the outline tree cleanly.
+		const outlineTab = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+			(b) => b.textContent?.trim() === 'Outline'
+		)!;
+		outlineTab.click();
+		flushSync();
+		expect(document.querySelector('.xmind-outline-wrap')).toBeTruthy();
+
+		// Switching sheets displays the second sheet.
+		const roadmapTab = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+			(b) => b.textContent?.trim() === 'Roadmap'
+		)!;
+		roadmapTab.click();
+		flushSync();
+		expect(document.body.textContent).toContain('Q2 Goals');
+	});
+
+	it('renders .concepts drawings with interactive canvas, preview toggle, and markdown embeds', async () => {
+		const drawing = {
+			format: 'messagepack',
+			background: '#F9F9F9',
+			thumbnail: 'thumb.jpg',
+			layer_count: 2,
+			strokes: [
+				{ points: [0, 0, 120, 80], width: 3, color: '#112233' },
+				{ points: [20, 40, 60, 10], width: 2, color: '#cc4422', closed: true }
+			]
+		};
+		vi.spyOn(appStore.api, 'getWikiTree').mockResolvedValue({
+			items: [
+				{ path: 'Sketches/Flow.concepts', name: 'Flow.concepts', is_dir: false, size: 8192, mime: 'application/vnd.tophatch.concepts' },
+				{ path: 'Notes.md', name: 'Notes.md', is_dir: false, size: 48, mime: 'text/markdown' }
+			]
+		});
+		vi.spyOn(appStore.api, 'getWikiFileText').mockResolvedValue('# Notes\n\n![[Sketches/Flow.concepts]]');
+		const conceptsSpy = vi.spyOn(appStore.api, 'getWikiConcepts').mockResolvedValue(drawing);
+
+		component = mount(WikiView, { target: document.body, props: { active: true } });
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+		await flushAsync();
+
+		// Embedded ![[Sketches/Flow.concepts]] renders inside Notes.md.
+		expect(conceptsSpy).toHaveBeenCalledWith('Sketches/Flow.concepts', undefined);
+		expect(document.querySelector('.concepts-canvas')).toBeTruthy();
+		expect(document.body.textContent).toContain('2 strokes');
+
+		// Selecting the .concepts file opens the full viewer with Canvas / Preview toggle.
+		const conceptsRow = Array.from(document.querySelectorAll<HTMLButtonElement>('.tree-file')).find(
+			(btn) => btn.querySelector('.tree-ext')?.textContent?.trim() === 'CONCEPTS'
+		)!;
+		expect(conceptsRow).toBeTruthy();
+		expect(conceptsRow.querySelector('.tree-name')?.textContent?.trim()).toBe('Flow');
+		conceptsRow.click();
+		flushSync();
+		await flushAsync();
+		await flushAsync();
+
+		expect(document.querySelector('.concepts-canvas')).toBeTruthy();
+		const previewTab = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+			(b) => b.textContent?.trim() === 'Preview'
+		)!;
+		expect(previewTab).toBeTruthy();
+		previewTab.click();
+		flushSync();
+		const previewImg = document.querySelector<HTMLImageElement>('.concepts-preview-img')!;
+		expect(previewImg).toBeTruthy();
+		expect(previewImg.getAttribute('src')).toContain('resource=thumb.jpg');
+	});
 });

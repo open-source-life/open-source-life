@@ -1,7 +1,10 @@
 package mcp
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -671,6 +674,163 @@ func TestAnchoredEditsChunkingAttachmentsAndWikiReadScope(t *testing.T) {
 	}))
 	if res.IsError || wfSQL["row_count"].(float64) < 2 {
 		t.Fatalf("expected >=2 attachment rows in v_wiki_files, got %+v", wfSQL)
+	}
+
+	// XMind files can be created, read, searched, edited (preserving embedded resources), and duplicated via MCP.
+	var xbuf bytes.Buffer
+	zw := zip.NewWriter(&xbuf)
+	xw, _ := zw.Create("content.json")
+	_, _ = xw.Write([]byte(`[{"id":"s1","title":"Strategy","rootTopic":{"id":"r1","title":"Product Strategy","children":{"attached":[{"id":"c1","title":"Growth Engine","image":{"src":"xap:resources/logo.png"},"notes":{"plain":{"content":"Organic referrals and local-first sharing"}}}]}}}]`))
+	imgw, _ := zw.Create("resources/logo.png")
+	_, _ = imgw.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0})
+	_ = zw.Close()
+	if _, err := s.wiki.WriteFile(context.Background(), "Maps/Strategy.xmind", bytes.NewReader(xbuf.Bytes()), ""); err != nil {
+		t.Fatal(err)
+	}
+	res, xSearch := decodeToolResult(t, rpcCall(t, s, owner, 22, "tools/call", map[string]any{
+		"name":      "search",
+		"arguments": map[string]any{"query": "Organic referrals", "scope": "wiki"},
+	}))
+	if res.IsError {
+		t.Fatalf("xmind search failed: %+v", xSearch)
+	}
+	xHits, _ := xSearch["results"].([]any)
+	if len(xHits) != 1 || xHits[0].(map[string]any)["path"] != "Maps/Strategy.xmind" {
+		t.Fatalf("expected Maps/Strategy.xmind in search results, got %+v", xSearch)
+	}
+	res, xFetch := decodeToolResult(t, rpcCall(t, s, owner, 23, "tools/call", map[string]any{
+		"name":      "fetch",
+		"arguments": map[string]any{"id": "wiki:Maps/Strategy.xmind", "section": "Growth Engine"},
+	}))
+	if res.IsError || !strings.Contains(xFetch["content"].(string), "Organic referrals") {
+		t.Fatalf("xmind fetch failed: %+v", xFetch)
+	}
+	// get_wiki_file_content also returns readable Markdown outline for .xmind.
+	xGetRes, _ := decodeToolResult(t, rpcCall(t, s, owner, 24, "tools/call", map[string]any{
+		"name":      "get_wiki_file_content",
+		"arguments": map[string]any{"path": "Maps/Strategy.xmind"},
+	}))
+	if xGetRes.IsError || xGetRes.Content[0].Type != "text" || !strings.Contains(xGetRes.Content[0].Text, "Product Strategy") {
+		t.Fatalf("expected readable markdown text from get_wiki_file_content on xmind, got %+v", xGetRes)
+	}
+	// Edit existing .xmind via update_wiki_page (insert_content under heading) and verify ZIP validity + preserved PNG resource.
+	res, xUpd := decodeToolResult(t, rpcCall(t, s, owner, 25, "tools/call", map[string]any{
+		"name": "update_wiki_page",
+		"arguments": map[string]any{
+			"path":     "Maps/Strategy.xmind",
+			"command":  "insert_content",
+			"new_str":  "- Community Templates `growth`",
+			"position": map[string]any{"type": "under_heading", "heading": "Growth Engine"},
+		},
+	}))
+	if res.IsError {
+		t.Fatalf("update_wiki_page on xmind failed: %+v", xUpd)
+	}
+	rcX, _, err := s.wiki.OpenFile(context.Background(), "Maps/Strategy.xmind", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	editedZip, _ := io.ReadAll(rcX)
+	rcX.Close()
+	editedWB, err := wiki.ParseXMindBytes(editedZip)
+	if err != nil {
+		t.Fatalf("edited .xmind is not a valid archive: %v", err)
+	}
+	if !strings.Contains(editedWB.Markdown(), "Community Templates") {
+		t.Fatalf("edited .xmind missing inserted topic:\n%s", editedWB.Markdown())
+	}
+	if _, mimeType, err := wiki.OpenXMindResource(editedZip, "resources/logo.png"); err != nil || mimeType != "image/png" {
+		t.Fatalf("expected embedded resource preserved after MCP edit, got mime=%q err=%v", mimeType, err)
+	}
+	// Create a brand-new .xmind file via create_wiki_pages.
+	res, xCreated := decodeToolResult(t, rpcCall(t, s, owner, 26, "tools/call", map[string]any{
+		"name": "create_wiki_pages",
+		"arguments": map[string]any{
+			"path":    "Maps/Created.xmind",
+			"content": "# New Plan\n\n## Phase 1\n- Build\n- Ship\n",
+		},
+	}))
+	if res.IsError || len(xCreated["pages"].([]any)) != 1 {
+		t.Fatalf("create_wiki_pages xmind failed: %+v", xCreated)
+	}
+	// Duplicate preserves .xmind extension and valid binary.
+	res, xDup := decodeToolResult(t, rpcCall(t, s, owner, 27, "tools/call", map[string]any{
+		"name":      "duplicate_wiki_page",
+		"arguments": map[string]any{"from": "Maps/Created.xmind", "title": "Created Copy"},
+	}))
+	if res.IsError || xDup["path"] != "Maps/Created Copy.xmind" {
+		t.Fatalf("duplicate_wiki_page xmind failed: %+v", xDup)
+	}
+
+	// .base files can be created, edited cleanly (without frontmatter mangling), and duplicated via MCP.
+	res, bCreated := decodeToolResult(t, rpcCall(t, s, owner, 28, "tools/call", map[string]any{
+		"name": "create_wiki_pages",
+		"arguments": map[string]any{
+			"path":    "Projects/Board.base",
+			"content": "---\nviews:\n  - type: table\n    name: Active\n",
+		},
+	}))
+	if res.IsError || len(bCreated["pages"].([]any)) != 1 {
+		t.Fatalf("create_wiki_pages .base failed: %+v", bCreated)
+	}
+	res, bUpd := decodeToolResult(t, rpcCall(t, s, owner, 29, "tools/call", map[string]any{
+		"name": "update_wiki_page",
+		"arguments": map[string]any{
+			"path":    "Projects/Board.base",
+			"old_str": "name: Active",
+			"new_str": "name: All Projects",
+		},
+	}))
+	if res.IsError {
+		t.Fatalf("update_wiki_page .base failed: %+v", bUpd)
+	}
+	res, bFetch := decodeToolResult(t, rpcCall(t, s, owner, 30, "tools/call", map[string]any{
+		"name":      "fetch",
+		"arguments": map[string]any{"id": "wiki:Projects/Board.base"},
+	}))
+	if res.IsError || !strings.Contains(bFetch["content"].(string), "name: All Projects") {
+		t.Fatalf("fetch updated .base failed: %+v", bFetch)
+	}
+
+	// .concepts drawings return native MCP image preview via get_wiki_file_content, Markdown summary via fetch,
+	// reject text overwrite via update_wiki_page, and duplicate losslessly.
+	var cbuf bytes.Buffer
+	czw := zip.NewWriter(&cbuf)
+	cm, _ := czw.Create("metadata.json")
+	_, _ = cm.Write([]byte(`{"backgroundSolidColor":"#F9F9F9"}`))
+	ct, _ := czw.Create("thumb.jpg")
+	_, _ = ct.Write([]byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01})
+	_ = czw.Close()
+	if _, err := s.wiki.WriteFile(context.Background(), "Sketches/Arch.concepts", bytes.NewReader(cbuf.Bytes()), ""); err != nil {
+		t.Fatal(err)
+	}
+	cImgRes, _ := decodeToolResult(t, rpcCall(t, s, owner, 31, "tools/call", map[string]any{
+		"name":      "get_wiki_file_content",
+		"arguments": map[string]any{"path": "Sketches/Arch.concepts"},
+	}))
+	if cImgRes.IsError || cImgRes.Content[0].Type != "image" || cImgRes.Content[0].MimeType != "image/jpeg" {
+		t.Fatalf("expected native MCP image block for .concepts thumbnail, got %+v", cImgRes)
+	}
+	res, cFetch := decodeToolResult(t, rpcCall(t, s, owner, 32, "tools/call", map[string]any{
+		"name":      "fetch",
+		"arguments": map[string]any{"id": "wiki:Sketches/Arch.concepts"},
+	}))
+	if res.IsError || !strings.Contains(cFetch["content"].(string), "Concepts") {
+		t.Fatalf("fetch .concepts failed: %+v", cFetch)
+	}
+	res, _ = decodeToolResult(t, rpcCall(t, s, owner, 33, "tools/call", map[string]any{
+		"name":      "update_wiki_page",
+		"arguments": map[string]any{"path": "Sketches/Arch.concepts", "command": "replace_content", "new_str": "nope"},
+	}))
+	if !res.IsError {
+		t.Fatalf("expected update_wiki_page to reject binary .concepts overwrite")
+	}
+	res, cDup := decodeToolResult(t, rpcCall(t, s, owner, 34, "tools/call", map[string]any{
+		"name":      "duplicate_wiki_page",
+		"arguments": map[string]any{"from": "Sketches/Arch.concepts", "title": "Arch v2"},
+	}))
+	if res.IsError || cDup["path"] != "Sketches/Arch v2.concepts" {
+		t.Fatalf("duplicate_wiki_page .concepts failed: %+v", cDup)
 	}
 }
 

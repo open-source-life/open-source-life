@@ -196,6 +196,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listDevicePings"];
+        put?: never;
+        post: operations["createDevicePing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getDevicePing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pings/{id}/respond": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["respondDevicePing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/processing": {
         parameters: {
             query?: never;
@@ -1280,6 +1328,67 @@ export interface components {
             latest?: string;
             snapshots: components["schemas"]["WikiSnapshot"][];
         };
+        XMindRelationship: {
+            id?: string;
+            end1: string;
+            end2: string;
+            title?: string;
+        };
+        XMindTopic: {
+            id: string;
+            title: string;
+            notes?: string;
+            href?: string;
+            labels?: string[];
+            markers?: string[];
+            image?: string;
+            kind?: string;
+            children?: components["schemas"]["XMindTopic"][];
+        };
+        XMindSheet: {
+            id: string;
+            title: string;
+            root_topic: components["schemas"]["XMindTopic"];
+            relationships?: components["schemas"]["XMindRelationship"][];
+        };
+        XMindWorkbook: {
+            sheets: components["schemas"]["XMindSheet"][];
+        };
+        ConceptsStroke: {
+            points: number[];
+            width: number;
+            color: string;
+            closed?: boolean;
+            transform?: number[];
+        };
+        ConceptsImage: {
+            uuid: string;
+            resource: string;
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+            transform?: number[];
+        };
+        ConceptsText: {
+            text: string;
+            x: number;
+            y: number;
+            color?: string;
+            font_size?: number;
+            transform?: number[];
+        };
+        ConceptsDrawing: {
+            format: string;
+            background?: string;
+            thumbnail?: string;
+            created_at?: string;
+            modified_at?: string;
+            layer_count?: number;
+            strokes: components["schemas"]["ConceptsStroke"][];
+            images?: components["schemas"]["ConceptsImage"][];
+            texts?: components["schemas"]["ConceptsText"][];
+        };
         OpenAISettings: {
             enabled: boolean;
             configured: boolean;
@@ -2119,6 +2228,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TimerResult"];
+                };
+            };
+        };
+    };
+    listDevicePings: {
+        parameters: {
+            query?: {
+                active?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active or recent device calls and pings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    createDevicePing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    id?: string;
+                    title?: string;
+                    message?: string;
+                    caller?: string;
+                    /** @enum {string} */
+                    mode?: "ring" | "ping";
+                    /** @enum {string} */
+                    sound?: "alarm" | "ringtone" | "notification";
+                    loud?: boolean;
+                    duration_seconds?: number;
+                    target_devices?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Created device ping */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    getDevicePing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Device ping status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    respondDevicePing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    status: "acknowledged" | "dismissed" | "cancelled";
+                    device?: string;
+                    note?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Updated device ping status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
@@ -3651,6 +3880,10 @@ export interface operations {
             query: {
                 path: string;
                 at?: string;
+                /** @description Optional parsed representation (set to "json" for .xmind workbooks or .concepts/.concept drawings) */
+                format?: "json";
+                /** @description Optional embedded archive asset path inside an .xmind or .concepts/.concept file (e.g. resources/<id>.png, thumb.jpg, ImportedImages/<uuid>.jpeg) */
+                resource?: string;
             };
             header?: never;
             path?: never;
@@ -3658,13 +3891,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description File content */
+            /** @description File content (or parsed XMindWorkbook / ConceptsDrawing JSON when format=json) */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/octet-stream": string;
+                    "application/json": components["schemas"]["XMindWorkbook"] | components["schemas"]["ConceptsDrawing"];
                 };
             };
             /** @description Partial content */

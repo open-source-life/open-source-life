@@ -1,15 +1,19 @@
 <script lang="ts">
 	import {
+		openAndroidAgentPingSoundSettings,
 		openAndroidAppSettings,
 		openAndroidConnection,
+		openAndroidFullScreenIntentSettings,
 		openAndroidLiveNotifications,
 		openMacOSSystemSettings,
 		readPlatformSettings,
 		revealMacOSDataDir,
+		setAndroidAgentPings,
 		setAndroidTimerNotification,
 		setMacOSLaunchAtLogin,
 		setMacOSMenuBarStopwatch,
 		subscribePlatformSettings,
+		testAndroidAgentPing,
 		type PlatformSettingsState
 	} from '../platform/settings';
 	import Icon from './Icon.svelte';
@@ -23,6 +27,9 @@
 	let timerNotification = $state(
 		initialPlatform?.platform === 'android' ? initialPlatform.timerNotification : false
 	);
+	let agentPings = $state(
+		initialPlatform?.platform === 'android' ? initialPlatform.agentPings : true
+	);
 	let menuBarStopwatch = $state(
 		initialPlatform?.platform === 'macos' ? initialPlatform.menuBarStopwatch : true
 	);
@@ -32,6 +39,7 @@
 		if (!state) return;
 		if (state.platform === 'android') {
 			timerNotification = state.timerNotification;
+			agentPings = state.agentPings;
 		} else {
 			menuBarStopwatch = state.menuBarStopwatch;
 			launchAtLogin = state.launchAtLogin;
@@ -62,6 +70,13 @@
 		timerNotification = platformState.timerNotification;
 		revertInputChecked(event, platformState.timerNotification);
 		setAndroidTimerNotification(next);
+	}
+
+	function handleAndroidAgentPings(next: boolean, event: Event) {
+		if (platformState?.platform !== 'android') return;
+		agentPings = platformState.agentPings;
+		revertInputChecked(event, platformState.agentPings);
+		setAndroidAgentPings(next);
 	}
 
 	function handleMacOSMenuBar(next: boolean) {
@@ -109,9 +124,42 @@
 					</span>
 				</button>
 			{/if}
+
+			<div class="m3-group-item m3-group-switch">
+				<Switch
+					bind:checked={agentPings}
+					label="Agent calls & loud pings"
+					description="Ring this device loudly when an authorized AI agent calls"
+					onchange={handleAndroidAgentPings}
+				/>
+			</div>
+
+			{#if platformState.agentPings && platformState.fullScreenIntentSupported && !platformState.fullScreenIntent}
+				<button
+					type="button"
+					class="m3-group-item platform-action-item"
+					onclick={openAndroidFullScreenIntentSettings}
+				>
+					<span class="platform-item-copy">
+						<span class="platform-item-label">Full-screen call alerts</span>
+						<span class="platform-item-desc">Wake lock screen when an AI agent rings</span>
+					</span>
+					<span class="platform-item-chevron" aria-hidden="true">
+						<Icon name="chevron-right" size={16} />
+					</span>
+				</button>
+			{/if}
 		</div>
 
 		<div class="action-row">
+			{#if platformState.agentPings}
+				<button type="button" class="btn btn-sm" onclick={testAndroidAgentPing}>
+					<span>Test ping</span>
+				</button>
+				<button type="button" class="btn btn-sm" onclick={openAndroidAgentPingSoundSettings}>
+					<span>Alert sound</span>
+				</button>
+			{/if}
 			<button type="button" class="btn btn-sm" onclick={openAndroidConnection}>
 				<span>Connection</span>
 			</button>

@@ -44,6 +44,9 @@ func (a Agent) AllowsWiki(action string) bool {
 func (a Agent) AllowsArchiveRead() bool {
 	return slices.Contains(a.Actions, "archive:read")
 }
+func (a Agent) AllowsDevicePing() bool {
+	return slices.Contains(a.Actions, "devices:ping")
+}
 func (m *Manager) readAgents() ([]Agent, error) {
 	raw, err := os.ReadFile(filepath.Join(m.cfg.DataDir, "agents.json"))
 	if os.IsNotExist(err) {
@@ -171,7 +174,7 @@ func (m *Manager) saveAgents(agents []Agent) error {
 	return writeFileAtomic(m.cfg.DataDir, ".agents-*", "agents.json", raw)
 }
 func (m *Manager) CreateAgent(a Agent) (Agent, string, error) {
-	allowed := []string{"sources:read", "sources:write", "sources:configure", "item.create", "item.update", "item.delete", "status.change", "wiki:read", "wiki:write", "wiki:delete", "archive:read"}
+	allowed := []string{"sources:read", "sources:write", "sources:configure", "item.create", "item.update", "item.delete", "status.change", "wiki:read", "wiki:write", "wiki:delete", "archive:read", "devices:ping"}
 	if strings.TrimSpace(a.Name) == "" || len(a.Name) > 100 || len(a.Actions) == 0 {
 		return Agent{}, "", errors.New("agent needs a name and explicit actions")
 	}

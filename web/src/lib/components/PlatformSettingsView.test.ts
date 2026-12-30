@@ -38,6 +38,9 @@ describe('PlatformSettingsView', () => {
 			timerNotification: true,
 			liveNotificationsSupported: true,
 			liveNotifications: false,
+			agentPings: true,
+			fullScreenIntentSupported: true,
+			fullScreenIntent: false,
 			localNode: true
 		};
 
@@ -45,6 +48,10 @@ describe('PlatformSettingsView', () => {
 			getPlatformState: vi.fn(() => JSON.stringify(androidState)),
 			setTimerNotificationEnabled: vi.fn(),
 			openLiveNotificationSettings: vi.fn(),
+			setAgentPingsEnabled: vi.fn(),
+			openFullScreenIntentSettings: vi.fn(),
+			openAgentPingSoundSettings: vi.fn(),
+			testAgentPing: vi.fn(),
 			openConnectionSettings: vi.fn(),
 			openAppSettings: vi.fn()
 		};
@@ -61,9 +68,10 @@ describe('PlatformSettingsView', () => {
 		expect(section?.textContent).not.toContain('Open launcher');
 
 		const switches = Array.from(document.querySelectorAll<HTMLInputElement>('input[role="switch"]'));
-		expect(switches).toHaveLength(1);
-		const [timerSwitch] = switches;
+		expect(switches).toHaveLength(2);
+		const [timerSwitch, agentPingsSwitch] = switches;
 		expect(timerSwitch.checked).toBe(true);
+		expect(agentPingsSwitch.checked).toBe(true);
 
 		// Stopwatch notification toggle forwards desired boolean without faking state before OS confirms.
 		timerSwitch.click();
@@ -71,22 +79,43 @@ describe('PlatformSettingsView', () => {
 		expect(bridge.setTimerNotificationEnabled).toHaveBeenCalledWith(false);
 		expect(timerSwitch.checked).toBe(true);
 
+		// Agent calls & loud pings toggle forwards desired boolean without faking state before OS confirms.
+		agentPingsSwitch.click();
+		flushSync();
+		expect(bridge.setAgentPingsEnabled).toHaveBeenCalledWith(false);
+		expect(agentPingsSwitch.checked).toBe(true);
+
 		// Action rows & buttons invoke corresponding AndroidBridge methods.
 		const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'));
 		buttons.find((b) => b.textContent?.includes('Live notifications'))!.click();
+		buttons.find((b) => b.textContent?.includes('Full-screen call alerts'))!.click();
+		buttons.find((b) => b.textContent?.includes('Test ping'))!.click();
+		buttons.find((b) => b.textContent?.includes('Alert sound'))!.click();
 		buttons.find((b) => b.textContent?.includes('Connection'))!.click();
 		buttons.find((b) => b.textContent?.includes('App settings'))!.click();
 
 		expect(bridge.openLiveNotificationSettings).toHaveBeenCalledTimes(1);
+		expect(bridge.openFullScreenIntentSettings).toHaveBeenCalledTimes(1);
+		expect(bridge.testAgentPing).toHaveBeenCalledTimes(1);
+		expect(bridge.openAgentPingSoundSettings).toHaveBeenCalledTimes(1);
 		expect(bridge.openConnectionSettings).toHaveBeenCalledTimes(1);
 		expect(bridge.openAppSettings).toHaveBeenCalledTimes(1);
 
-		// Once Live notifications / Now Bar permission is granted, the extra setup row hides cleanly.
-		androidState = { ...androidState, timerNotification: false, liveNotifications: true };
+		// Once permissions are granted or disabled, the extra setup rows hide cleanly.
+		androidState = {
+			...androidState,
+			timerNotification: false,
+			liveNotifications: true,
+			agentPings: false,
+			fullScreenIntent: true
+		};
 		win.__oslPlatformStateChanged?.(androidState);
 		flushSync();
 		expect(timerSwitch.checked).toBe(false);
+		expect(agentPingsSwitch.checked).toBe(false);
 		expect(section?.textContent).not.toContain('Live notifications');
+		expect(section?.textContent).not.toContain('Full-screen call alerts');
+		expect(section?.textContent).not.toContain('Test ping');
 	});
 
 	it('renders macOS controls and dispatches WebKit messages', () => {

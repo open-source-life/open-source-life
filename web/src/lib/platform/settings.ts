@@ -3,6 +3,9 @@ export interface AndroidPlatformState {
 	timerNotification: boolean;
 	liveNotificationsSupported: boolean;
 	liveNotifications: boolean;
+	agentPings: boolean;
+	fullScreenIntentSupported: boolean;
+	fullScreenIntent: boolean;
 	localNode: boolean;
 	storageAccess: boolean;
 	storageRoot: string;
@@ -29,6 +32,10 @@ interface AndroidSettingsBridge {
 	getPlatformState?: () => string;
 	setTimerNotificationEnabled?: (enabled: boolean) => void;
 	openLiveNotificationSettings?: () => void;
+	setAgentPingsEnabled?: (enabled: boolean) => void;
+	openFullScreenIntentSettings?: () => void;
+	openAgentPingSoundSettings?: () => void;
+	testAgentPing?: () => void;
 	openConnectionSettings?: () => void;
 	openAppSettings?: () => void;
 	openStorageAccessSettings?: () => void;
@@ -76,6 +83,9 @@ export function normalizePlatformState(raw: unknown): PlatformSettingsState | nu
 			timerNotification: Boolean(obj.timerNotification),
 			liveNotificationsSupported: Boolean(obj.liveNotificationsSupported),
 			liveNotifications: obj.liveNotifications !== false,
+			agentPings: obj.agentPings !== false,
+			fullScreenIntentSupported: Boolean(obj.fullScreenIntentSupported),
+			fullScreenIntent: obj.fullScreenIntent !== false,
 			localNode: Boolean(obj.localNode),
 			storageAccess: obj.storageAccess !== false,
 			storageRoot: typeof obj.storageRoot === 'string' ? obj.storageRoot : ''
@@ -189,6 +199,22 @@ export function setAndroidTimerNotification(enabled: boolean): void {
 
 export function openAndroidLiveNotifications(): void {
 	getPlatformWindow()?.AndroidBridge?.openLiveNotificationSettings?.();
+}
+
+export function setAndroidAgentPings(enabled: boolean): void {
+	getPlatformWindow()?.AndroidBridge?.setAgentPingsEnabled?.(enabled);
+}
+
+export function openAndroidFullScreenIntentSettings(): void {
+	getPlatformWindow()?.AndroidBridge?.openFullScreenIntentSettings?.();
+}
+
+export function openAndroidAgentPingSoundSettings(): void {
+	getPlatformWindow()?.AndroidBridge?.openAgentPingSoundSettings?.();
+}
+
+export function testAndroidAgentPing(): void {
+	getPlatformWindow()?.AndroidBridge?.testAgentPing?.();
 }
 
 export function openAndroidConnection(): void {

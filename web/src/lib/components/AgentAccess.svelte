@@ -29,6 +29,7 @@
 	let wikiDelete = $state(false);
 	let itemDelete = $state(false);
 	let archiveRead = $state(false);
+	let devicePing = $state(false);
 	let name = $state('');
 	let token = $state('');
 	let error = $state('');
@@ -113,6 +114,9 @@
 		}
 		if (archiveRead) {
 			actions.push('archive:read');
+		}
+		if (devicePing) {
+			actions.push('devices:ping');
 		}
 		if (!actions.length) {
 			actions.push('wiki:read');
@@ -300,12 +304,18 @@
 									description="Imported emails, chats, web clips (untrusted input)"
 									class="choice-switch"
 								/>
+								<Switch
+									bind:checked={devicePing}
+									label="Call & ping Android devices"
+									description="Ring your Android devices loudly when attention is needed"
+									class="choice-switch"
+								/>
 							</div>
 
 							<button
 								type="submit"
 								class="btn btn-primary"
-								disabled={busy || (!selected.length && !streams.length && !wikiWrite && !wikiDelete && !archiveRead)}
+								disabled={busy || (!selected.length && !streams.length && !wikiWrite && !wikiDelete && !archiveRead && !devicePing)}
 							>
 								Create key
 							</button>

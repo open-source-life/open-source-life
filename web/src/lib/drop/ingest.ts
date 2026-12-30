@@ -112,6 +112,9 @@ const MIME_BY_EXT: Record<string, string> = {
 	webm: 'video/webm',
 	mov: 'video/quicktime',
 	pdf: 'application/pdf',
+	xmind: 'application/vnd.xmind.workbook',
+	concepts: 'application/vnd.tophatch.concepts',
+	concept: 'application/vnd.tophatch.concepts',
 	zip: 'application/zip'
 };
 

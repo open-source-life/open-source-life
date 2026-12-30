@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicReference
 enum class WatchEventKind {
     TIME_ENTRIES,
     HYPOTHESES,
+    DEVICE_PINGS,
 }
 
 data class TimerEntry(
@@ -192,11 +193,15 @@ class TimerSyncClient(
                                 lastEventId = ""
                                 onEvent(WatchEventKind.TIME_ENTRIES)
                                 onEvent(WatchEventKind.HYPOTHESES)
+                                onEvent(WatchEventKind.DEVICE_PINGS)
                                 break
                             }
                             if (raw.isNotEmpty() && (name.isEmpty() || name == "invalidate")) {
-                                if (isTimeEvent(raw)) onEvent(WatchEventKind.TIME_ENTRIES)
-                                else if (isHypothesisEvent(raw)) onEvent(WatchEventKind.HYPOTHESES)
+                                when {
+                                    isTimeEvent(raw) -> onEvent(WatchEventKind.TIME_ENTRIES)
+                                    isHypothesisEvent(raw) -> onEvent(WatchEventKind.HYPOTHESES)
+                                    isDevicePingEvent(raw) -> onEvent(WatchEventKind.DEVICE_PINGS)
+                                }
                             }
                         }
                     }
@@ -289,6 +294,11 @@ class TimerSyncClient(
             val obj = runCatching { JSONObject(rawData) }.getOrNull() ?: return false
             if (obj.optString("stream_id") == "hypotheses") return true
             return obj.optString("kind") == "preferences.update" && obj.optString("item_id") == "journal"
+        }
+
+        fun isDevicePingEvent(rawData: String): Boolean {
+            val obj = runCatching { JSONObject(rawData) }.getOrNull() ?: return false
+            return obj.optString("kind") == "device.ping"
         }
     }
 }

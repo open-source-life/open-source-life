@@ -6,7 +6,6 @@
 		weekRange,
 		type ParsedWeek
 	} from '$lib/journal/model';
-	import { appStore } from '$lib/state/store.svelte';
 	import Icon from '../Icon.svelte';
 
 	type ArchiveFilter = 'all' | 'active' | 'reviewed';
@@ -17,7 +16,6 @@
 		onSelectWeek: (id: string) => void;
 		onCopyUrl: (url: string) => void;
 		onNewWeek?: () => void;
-		onDeleteWeek?: (weekId: string) => Promise<void>;
 	}
 
 	let {
@@ -25,15 +23,12 @@
 		today = Date.now(),
 		onSelectWeek,
 		onCopyUrl,
-		onNewWeek,
-		onDeleteWeek
+		onNewWeek
 	}: Props = $props();
 
 	let searchQuery = $state('');
 	let filterMode = $state<ArchiveFilter>('all');
 	let searchInputEl: HTMLInputElement | undefined = $state();
-	let confirmingDeleteId = $state<string | null>(null);
-	let deletingId = $state<string | null>(null);
 
 	function isReviewed(week: ParsedWeek): boolean {
 		return Boolean(week.discussion?.trim());
@@ -93,23 +88,6 @@
 		if (event.key === 'Enter' && !event.isComposing && filtered.length > 0) {
 			const first = document.querySelector<HTMLAnchorElement>('#archive .archive-link');
 			first?.focus();
-		}
-	}
-
-	async function handleDeleteClick(weekId: string) {
-		if (!onDeleteWeek || deletingId) return;
-		if (confirmingDeleteId !== weekId) {
-			confirmingDeleteId = weekId;
-			return;
-		}
-		deletingId = weekId;
-		try {
-			await onDeleteWeek(weekId);
-			confirmingDeleteId = null;
-		} catch (err) {
-			appStore.notify(appStore.describeError(err), 'error');
-		} finally {
-			deletingId = null;
 		}
 	}
 </script>
@@ -237,41 +215,7 @@
 						<p class="row-prediction">{week.hypothesis}</p>
 					</div>
 
-					<div class="row-trail">
-						{#if onDeleteWeek}
-							{#if confirmingDeleteId === week.id}
-								<div class="row-delete-confirm" role="group" aria-label="Confirm delete {week.id}">
-									<button
-										type="button"
-										class="row-confirm-btn danger"
-										disabled={deletingId === week.id}
-										onclick={() => void handleDeleteClick(week.id)}
-									>
-										{deletingId === week.id ? 'Deleting…' : 'Delete?'}
-									</button>
-									<button
-										type="button"
-										class="row-confirm-btn"
-										disabled={deletingId === week.id}
-										onclick={() => (confirmingDeleteId = null)}
-									>
-										Cancel
-									</button>
-								</div>
-							{:else}
-								<button
-									type="button"
-									class="row-action danger-hover"
-									title="Delete {week.id}"
-									aria-label="Delete hypothesis {week.id}"
-									onclick={() => void handleDeleteClick(week.id)}
-								>
-									<Icon name="trash" size={16} />
-								</button>
-							{/if}
-						{/if}
-						<span class="row-arrow" aria-hidden="true"><Icon name="arrow-right" size={20} /></span>
-					</div>
+					<span class="row-arrow" aria-hidden="true"><Icon name="arrow-right" size={20} /></span>
 				</div>
 			{/each}
 		</div>
@@ -668,92 +612,9 @@
 		overflow: hidden;
 	}
 
-	.row-trail {
-		position: relative;
-		z-index: 2;
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		flex-shrink: 0;
-	}
-
-	.row-action {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: var(--btn-h-sm);
-		height: var(--btn-h-sm);
-		border: 0;
-		border-radius: var(--radius-pill);
-		background: transparent;
-		color: var(--text-muted);
-		cursor: pointer;
-		transition:
-			background var(--motion-effect-fast),
-			color var(--motion-effect-fast),
-			border-radius var(--motion-shape),
-			transform var(--motion-spatial-fast);
-	}
-
-	.row-action:hover {
-		background: var(--state-hover);
-		color: var(--text-primary);
-	}
-
-	.row-action.danger-hover:hover {
-		background: var(--md-sys-color-error-container);
-		color: var(--md-sys-color-on-error-container);
-	}
-
-	.row-action:active {
-		border-radius: var(--radius-btn-pressed-xs);
-		transform: scale(0.95);
-	}
-
-	.row-delete-confirm {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-	}
-
-	.row-confirm-btn {
-		height: var(--btn-h-xs);
-		padding: 0 12px;
-		border: 0;
-		border-radius: var(--radius-pill);
-		background: var(--bg-surface);
-		color: var(--text-secondary);
-		font: inherit;
-		font-size: 0.8125rem;
-		font-weight: 580;
-		cursor: pointer;
-		transition:
-			background var(--motion-effect-fast),
-			color var(--motion-effect-fast),
-			border-radius var(--motion-shape);
-	}
-
-	.row-confirm-btn:active:not(:disabled) {
-		border-radius: var(--radius-btn-pressed-xs);
-	}
-
-	.row-confirm-btn:hover:not(:disabled) {
-		background: var(--bg-hover);
-		color: var(--text-primary);
-	}
-
-	.row-confirm-btn.danger {
-		background: var(--md-sys-color-error-container);
-		color: var(--md-sys-color-on-error-container);
-	}
-
-	.row-confirm-btn.danger:hover:not(:disabled) {
-		background: var(--tone-danger-bg-hover);
-	}
-
 	.row-arrow {
 		display: inline-flex;
-		margin-inline-start: 4px;
+		flex-shrink: 0;
 		color: var(--osl-primary, var(--tone-accent));
 		pointer-events: none;
 	}

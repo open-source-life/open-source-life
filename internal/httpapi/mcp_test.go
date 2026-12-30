@@ -678,6 +678,7 @@ func TestMCPOperationCoverage(t *testing.T) {
 	}
 	domain := map[string]string{
 		"getMeshStatusHttp": "get_mesh_status", "getTimer": "get_timer", "startTimer": "start_timer", "stopTimer": "stop_timer",
+		"listDevicePings": "get_device_pings", "createDevicePing": "ping_devices", "getDevicePing": "get_device_pings", "respondDevicePing": "cancel_device_ping",
 		"getPreferences": "get_preferences",
 		"getBootstrap": "get_self", "getStreams": "list_streams", "getSchema": "get_schema", "getTimeline": "get_timeline",
 		"getRecord": "get_record", "getRecordRevision": "get_record", "getRecordHistory": "get_record",

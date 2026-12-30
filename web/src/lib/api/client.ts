@@ -17,6 +17,8 @@ import type {
 	WikiEntry,
 	WikiSnapshotsResponse,
 	WikiTreeResponse,
+	XMindWorkbook,
+	ConceptsDrawing,
 	MediaAttachment,
 	MeshPeer,
 	MeshStatus,
@@ -235,6 +237,28 @@ export class OslApiClient {
 		const params = new URLSearchParams({ path });
 		if (at) params.set('at', at);
 		return `${this.basePrefix}/wiki/file?${params.toString()}`;
+	}
+
+	wikiFileResourceUrl(path: string, resource: string, at?: string): string {
+		const params = new URLSearchParams({ path, resource });
+		if (at) params.set('at', at);
+		return `${this.basePrefix}/wiki/file?${params.toString()}`;
+	}
+
+	wikiXMindResourceUrl(path: string, resource: string, at?: string): string {
+		return this.wikiFileResourceUrl(path, resource, at);
+	}
+
+	async getWikiXMind(path: string, at?: string, signal?: AbortSignal): Promise<XMindWorkbook> {
+		const query: Record<string, string | undefined> = { path, format: 'json' };
+		if (at) query.at = at;
+		return this.request<XMindWorkbook>('/wiki/file', { query, signal });
+	}
+
+	async getWikiConcepts(path: string, at?: string, signal?: AbortSignal): Promise<ConceptsDrawing> {
+		const query: Record<string, string | undefined> = { path, format: 'json' };
+		if (at) query.at = at;
+		return this.request<ConceptsDrawing>('/wiki/file', { query, signal });
 	}
 
 	wikiZipUrl(at?: string): string {

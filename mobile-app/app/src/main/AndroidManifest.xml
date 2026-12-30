@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
@@ -25,6 +28,10 @@
     </queries>
 
     <application android:theme="@style/AppTheme" android:label="@string/app_name" android:icon="@drawable/ic_app" android:roundIcon="@drawable/ic_app" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:networkSecurityConfig="@xml/network_security_config" android:requestLegacyExternalStorage="true" android:supportsRtl="true">
+        <!-- Advertise Samsung One UI Ongoing Activity / Now Bar support alongside Android 16+ Live Updates. -->
+        <meta-data
+            android:name="com.samsung.android.support.ongoing_activity"
+            android:value="true" />
         <!-- Standalone Open Source Life app (same universal node + UI as macOS and web) -->
         <activity
             android:name=".MainActivity"
@@ -69,6 +76,16 @@
             android:taskAffinity="${applicationId}.launcher"
             android:excludeFromRecents="true" />
 
+        <activity
+            android:name=".AgentPingActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity="${applicationId}.alert"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout" />
+
         <service
             android:name=".TimerNotificationService"
             android:exported="false"
@@ -90,6 +107,10 @@
 
         <receiver
             android:name=".TimerNotificationDismissReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".AgentPingActionReceiver"
             android:exported="false" />
 
         <receiver

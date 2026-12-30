@@ -330,26 +330,10 @@ describe('Open Source Life Journal Views', () => {
 		);
 	});
 
-	it('supports WYSIWYG hero editing and inline two-tap delete in JournalHomeView', async () => {
+	it('supports WYSIWYG hero editing and omits destructive actions in archive preview rows', () => {
 		appStore.bootstrap = { ...FIXTURE_BOOTSTRAP, owner: true };
 		const parsed = parseJournal(DATA, new Date('2026-12-14T17:00:00Z'));
 		const onNewWeek = vi.fn();
-
-		vi.spyOn(appStore.api, 'getCollectionItems').mockResolvedValue({
-			items: [
-				{
-					id: 'week-2026-w49',
-					stream_id: 'hypotheses',
-					revision: 'rev-49',
-					deleted: false,
-					fields: { week_id: '2026-w49', status: 'Inference' }
-				} as never
-			],
-			next_cursor: ''
-		});
-		const submitOp = vi.spyOn(appStore, 'submitOperation').mockResolvedValue({ status: 'applied' } as never);
-		vi.spyOn(journalStore, 'load').mockResolvedValue(parsed);
-		vi.spyOn(appStore, 'notify').mockImplementation(() => {});
 
 		component = mount(JournalHomeView, {
 			target: document.body,
@@ -371,24 +355,9 @@ describe('Open Source Life Journal Views', () => {
 		expect(heroTitle.value).toBe('Deferred Optimization');
 		expect(document.querySelector('.save-bar-pill')).toBeNull();
 
-		// No duplicate hypothesis action in archive rows
+		// No duplicate or delete actions in archive preview rows
 		expect(document.querySelector('button[aria-label^="Duplicate hypothesis"]')).toBeNull();
-
-		// Two-tap inline delete submits item.delete
-		document.querySelector<HTMLButtonElement>('button[aria-label="Delete hypothesis 2026-w49"]')!.click();
-		flushSync();
-		const confirmBtn = document.querySelector<HTMLButtonElement>('.row-confirm-btn.danger')!;
-		expect(confirmBtn.textContent?.trim()).toBe('Delete?');
-		confirmBtn.click();
-		await vi.waitFor(() =>
-			expect(submitOp).toHaveBeenCalledWith(
-				expect.objectContaining({
-					kind: 'item.delete',
-					item_id: 'week-2026-w49',
-					base_revision: 'rev-49'
-				})
-			)
-		);
+		expect(document.querySelector('button[aria-label^="Delete hypothesis"]')).toBeNull();
 	});
 
 	it('renders baseline-only week page cleanly with owner CTA to create hypothesis', () => {

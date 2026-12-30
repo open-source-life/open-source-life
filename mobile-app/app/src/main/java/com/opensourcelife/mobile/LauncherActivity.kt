@@ -1192,6 +1192,7 @@ class LauncherActivity : AppCompatActivity() {
                             when (kind) {
                                 WatchEventKind.TIME_ENTRIES -> refreshRemoteStates()
                                 WatchEventKind.HYPOTHESES -> refreshRemoteStates()
+                                WatchEventKind.DEVICE_PINGS -> AgentPingController.refreshFromServer(this)
                             }
                         }
                     } catch (_: Exception) {

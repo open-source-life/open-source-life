@@ -252,7 +252,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 			},
 			Tool{
 				Name:        "get_wiki_file_content",
-				Description: "Read the raw content of any Wiki file or attachment up to 5 MiB, returning a native MCP text block (UTF-8/SVG/code), MCP image block (PNG/JPEG/WebP/GIF), or base64 resource blob (PDF/other binaries).",
+				Description: "Read any Wiki file or attachment up to 5 MiB, returning a native MCP text block (Markdown, .base YAML, .xmind mind map outline, SVG, code), MCP image block (PNG/JPEG/WebP/GIF, or embedded preview thumbnail for .concepts/.concept drawings), or base64 resource blob (PDF/other binaries).",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -319,7 +319,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 		tools = append(tools,
 			Tool{
 				Name:        "create_wiki_pages",
-				Description: "Create one or more Markdown pages in the Wiki folder (never in the metrics DB). Pass parent='memory' for Memories/, parent='documents' for Documents/, parent='skills' (or is_skill=true) for Skills/<slug>/SKILL.md, or any folder/explicit path.",
+				Description: "Create one or more Wiki files (Markdown, .base Obsidian Bases YAML, or .xmind mind maps from Markdown outlines/JSON — never in the metrics DB). Pass parent='memory' for Memories/, parent='documents' for Documents/, parent='skills' (or is_skill=true) for Skills/<slug>/SKILL.md, or any folder/explicit path.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -338,7 +338,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 			},
 			Tool{
 				Name:        "update_wiki_page",
-				Description: "Edit an existing Wiki page's Markdown content or YAML frontmatter. Supports atomic search-and-replace ('update_content'), anchored insertion ('insert_content' with start/end/before_content/after_content/under_heading), full body replacement ('replace_content' with link-loss protection), and 'update_properties'. Always reread before editing; pass expected_sha256 for optimistic concurrency.",
+				Description: "Edit an existing Wiki file (.md Markdown/frontmatter, .base YAML, .canvas JSON, or .xmind mind maps edited as Markdown outlines and saved back as native .xmind archives while preserving embedded resources). Supports atomic search-and-replace ('update_content'), anchored insertion ('insert_content' with start/end/before_content/after_content/under_heading), full replacement ('replace_content'), and 'update_properties' (Markdown). Always reread before editing; pass expected_sha256 for optimistic concurrency.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -776,6 +776,7 @@ func (s *Server) listToolsFor(principal Principal) []Tool {
 	}
 
 	tools = append(tools, timeTools(principal)...)
+	tools = append(tools, pingTools(principal)...)
 	if profile == "full" && principal.IsOwner() && principal.Node != nil {
 		tools = append(tools, principal.Node.Tools...)
 	}
@@ -816,6 +817,8 @@ func (p Principal) hasToolGrant(name string) bool {
 		return slices.Contains(actions, "sources:configure")
 	case "push_source_batch":
 		return slices.Contains(actions, "sources:write")
+	case "ping_devices", "get_device_pings", "cancel_device_ping":
+		return p.AllowsDevicePing()
 	default:
 		return true
 	}

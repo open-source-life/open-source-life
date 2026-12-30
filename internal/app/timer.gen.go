@@ -26,5 +26,18 @@ type TimerEntry struct {
 	Title        string  `json:"title"`
 }
 
+// XMindTopic defines model for XMindTopic.
+type XMindTopic struct {
+	Children []XMindTopic `json:"children,omitempty"`
+	Href     string       `json:"href,omitempty"`
+	ID       string       `json:"id"`
+	Image    string       `json:"image,omitempty"`
+	Kind     string       `json:"kind,omitempty"`
+	Labels   []string     `json:"labels,omitempty"`
+	Markers  []string     `json:"markers,omitempty"`
+	Notes    string       `json:"notes,omitempty"`
+	Title    string       `json:"title"`
+}
+
 // StartTimerJSONRequestBody defines body for StartTimer for application/json ContentType.
 type StartTimerJSONRequestBody = TimerCommand

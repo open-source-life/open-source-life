@@ -49,6 +49,9 @@ describe('wiki tree helpers', () => {
 		expect(classifyWikiFile({ name: 'a.png', mime: 'image/png' })).toBe('image');
 		expect(classifyWikiFile({ name: 'a.pdf', mime: 'application/pdf' })).toBe('pdf');
 		expect(classifyWikiFile({ name: 'a.base', mime: 'text/plain' })).toBe('base');
+		expect(classifyWikiFile({ name: 'roadmap.xmind', mime: 'application/vnd.xmind.workbook' })).toBe('xmind');
+		expect(classifyWikiFile({ name: 'sketch.concepts', mime: 'application/vnd.tophatch.concepts' })).toBe('concepts');
+		expect(classifyWikiFile({ name: 'ipad.concept', mime: 'application/octet-stream' })).toBe('concepts');
 		expect(classifyWikiFile({ name: 'a.ts', mime: 'text/plain' })).toBe('text');
 		expect(classifyWikiFile({ name: 'a.bin', mime: 'application/octet-stream' })).toBe('binary');
 	});
@@ -56,9 +59,14 @@ describe('wiki tree helpers', () => {
 	it('formats Obsidian display names and non-markdown extension badges', () => {
 		expect(displayWikiName({ name: 'Daily Note.md' })).toBe('Daily Note');
 		expect(displayWikiName({ name: 'Architecture.canvas' })).toBe('Architecture');
+		expect(displayWikiName({ name: 'Roadmap.xmind' })).toBe('Roadmap');
+		expect(displayWikiName({ name: 'Sketch.concepts' })).toBe('Sketch');
+		expect(displayWikiName({ name: 'Pad.concept' })).toBe('Pad');
 		expect(displayWikiName({ name: 'memo.m4a' })).toBe('memo.m4a');
 		expect(fileExtensionBadge({ name: 'Daily Note.md' })).toBe('');
 		expect(fileExtensionBadge({ name: 'Architecture.canvas' })).toBe('CANVAS');
+		expect(fileExtensionBadge({ name: 'Roadmap.xmind' })).toBe('XMIND');
+		expect(fileExtensionBadge({ name: 'Sketch.concepts' })).toBe('CONCEPTS');
 		expect(fileExtensionBadge({ name: 'spec.pdf' })).toBe('PDF');
 	});
 

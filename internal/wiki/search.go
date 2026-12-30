@@ -64,6 +64,48 @@ func (s *Store) indexBlobExec(ctx context.Context, exec dbExecer, relPath, shaHe
 				tagJSON = string(encoded)
 			}
 		}
+	} else if shaHex != "" && IsXMindFile(mimeType, relPath) {
+		if f, err := os.Open(s.blobPath(shaHex)); err == nil {
+			if info, serr := f.Stat(); serr == nil {
+				if wb, perr := ParseXMind(f, info.Size()); perr == nil {
+					title = wb.Title(title)
+					body = wb.PlainText()
+					if len(body) > maxFTSIndexBytes {
+						body = body[:maxFTSIndexBytes]
+						for len(body) > 0 && !utf8.ValidString(body) {
+							body = body[:len(body)-1]
+						}
+					}
+					docType = "xmind"
+					var normalized []string
+					for _, tag := range wb.Labels() {
+						if tag = strings.ToLower(strings.TrimSpace(tag)); tag != "" {
+							normalized = append(normalized, tag)
+						}
+					}
+					tags = strings.Join(normalized, " ")
+					encoded, _ := json.Marshal(normalized)
+					tagJSON = string(encoded)
+				}
+			}
+			_ = f.Close()
+		}
+	} else if shaHex != "" && IsConceptsFile(mimeType, relPath) {
+		docType = "concepts"
+		if f, err := os.Open(s.blobPath(shaHex)); err == nil {
+			if info, serr := f.Stat(); serr == nil {
+				if drawing, perr := ParseConcepts(f, info.Size()); perr == nil {
+					body = drawing.PlainText()
+					if len(body) > maxFTSIndexBytes {
+						body = body[:maxFTSIndexBytes]
+						for len(body) > 0 && !utf8.ValidString(body) {
+							body = body[:len(body)-1]
+						}
+					}
+				}
+			}
+			_ = f.Close()
+		}
 	}
 	// Append folder/path words into aliases column so path-based FTS queries hit cleanly.
 	pathWords := strings.NewReplacer("/", " ", "_", " ", "-", " ", ".", " ").Replace(strings.TrimSuffix(relPath, path.Ext(relPath)))

@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -102,6 +105,66 @@ func (a *API) wikiGetFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	if wiki.IsXMindFile(entry.MIME, entry.Path) || wiki.IsConceptsFile(entry.MIME, entry.Path) {
+		format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+		resource := strings.TrimSpace(r.URL.Query().Get("resource"))
+		if format == "json" || resource != "" {
+			isConcepts := wiki.IsConceptsFile(entry.MIME, entry.Path)
+			maxBytes := int64(wiki.MaxXMindFileBytes)
+			if isConcepts {
+				maxBytes = int64(wiki.MaxConceptsFileBytes)
+			}
+			raw, rerr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+			if rerr != nil {
+				write(w, nil, wikiErr(rerr))
+				return
+			}
+			if int64(len(raw)) > maxBytes {
+				write(w, nil, &model.Error{Code: "payload_too_large", Message: "Archive exceeds maximum parse size"})
+				return
+			}
+			if resource != "" {
+				var (
+					resData []byte
+					resMIME string
+					oerr    error
+				)
+				if isConcepts {
+					resData, resMIME, oerr = wiki.OpenConceptsResource(raw, resource)
+				} else {
+					resData, resMIME, oerr = wiki.OpenXMindResource(raw, resource)
+				}
+				if oerr != nil {
+					write(w, nil, &model.Error{Code: "not_found", Message: oerr.Error()})
+					return
+				}
+				mod, _ := time.Parse(time.RFC3339Nano, entry.ModifiedAt)
+				media.ServeContent(w, r, bytes.NewReader(resData), media.Metadata{
+					Name:     path.Base(resource),
+					MIME:     resMIME,
+					Size:     int64(len(resData)),
+					Modified: mod,
+				})
+				return
+			}
+			if isConcepts {
+				drawing, perr := wiki.ParseConceptsBytes(raw)
+				if perr != nil {
+					write(w, nil, &model.Error{Code: "invalid_request", Message: perr.Error()})
+					return
+				}
+				write(w, drawing, nil)
+				return
+			}
+			wb, perr := wiki.ParseXMindBytes(raw)
+			if perr != nil {
+				write(w, nil, &model.Error{Code: "invalid_request", Message: perr.Error()})
+				return
+			}
+			write(w, wb, nil)
+			return
+		}
+	}
 	mod, _ := time.Parse(time.RFC3339Nano, entry.ModifiedAt)
 	media.ServeContent(w, r, f, media.Metadata{
 		Name:     entry.Name,

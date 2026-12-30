@@ -129,6 +129,41 @@ func (a *App) ApplyMeshOp(ctx context.Context, op mesh.Op) error {
 				Snapshot:  op.Payload,
 			})
 		}
+
+	case mesh.KindAlertPut:
+		var ping DevicePing
+		if err := json.Unmarshal(op.Payload, &ping); err != nil {
+			a.mu.Unlock()
+			return err
+		}
+		if ping.ID == "" {
+			ping.ID = op.EntityID
+		}
+		ping.Active = false
+		var currentHLC string
+		_ = tx.QueryRowContext(ctx, "SELECT hlc FROM device_pings WHERE id=?", ping.ID).Scan(&currentHLC)
+		if currentHLC == "" || op.HLC >= currentHLC {
+			raw := JSON(ping)
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO device_pings(id, hlc, status, created_at, updated_at, expires_at, json)
+				 VALUES(?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET
+				   hlc=excluded.hlc, status=excluded.status, updated_at=excluded.updated_at,
+				   expires_at=excluded.expires_at, json=excluded.json`,
+				ping.ID, op.HLC, ping.Status, ping.CreatedAt, ping.UpdatedAt, ping.ExpiresAt, raw,
+			); err != nil {
+				a.mu.Unlock()
+				return err
+			}
+			_ = saveEvent(ctx, tx, model.Event{
+				ID:        op.ID,
+				ItemID:    ping.ID,
+				Revision:  op.HLC,
+				Kind:      "device.ping",
+				EventTime: ping.UpdatedAt,
+				Snapshot:  json.RawMessage(raw),
+			})
+		}
 	}
 
 	// A crash after commit must not replay side effects for a completed projection.

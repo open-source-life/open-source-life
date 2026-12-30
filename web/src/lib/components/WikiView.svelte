@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import type { WikiEntry, WikiSnapshot } from '../api/types';
+	import type { ConceptsDrawing, WikiEntry, WikiSnapshot, XMindWorkbook } from '../api/types';
 	import {
 		buildWikiTree,
 		classifyWikiFile,
@@ -29,6 +29,8 @@
 	import Skeleton from './Skeleton.svelte';
 	import VersionsBar, { type VersionBarItem } from './VersionsBar.svelte';
 	import WikiBaseView from './WikiBaseView.svelte';
+	import WikiConceptsView from './WikiConceptsView.svelte';
+	import WikiXMindView from './WikiXMindView.svelte';
 
 	let { active = true }: { active?: boolean } = $props();
 
@@ -52,6 +54,10 @@
 	let pendingHeading = $state('');
 	let embeddedNotes = $state<Record<string, string>>({});
 	let embeddedBases = $state<Record<string, string>>({});
+	let embeddedXMinds = $state<Record<string, XMindWorkbook>>({});
+	let embeddedConcepts = $state<Record<string, ConceptsDrawing>>({});
+	let xmindData = $state.raw<XMindWorkbook | null>(null);
+	let conceptsData = $state.raw<ConceptsDrawing | null>(null);
 	let metaEntries = $state.raw<WikiEntry[] | null>(null);
 	let metaCacheKey = $state('');
 	let readerContentEl: HTMLDivElement | undefined = $state();
@@ -98,7 +104,7 @@
 	);
 	let selectedKind = $derived(selectedEntry ? classifyWikiFile(selectedEntry) : null);
 	let canEditSelected = $derived(
-		Boolean(canEditFiles && selectedEntry && (selectedKind === 'markdown' || selectedKind === 'text'))
+		Boolean(canEditFiles && selectedEntry && (selectedKind === 'markdown' || selectedKind === 'text' || selectedKind === 'base'))
 	);
 	let selectedTitle = $derived(selectedEntry ? displayWikiName(selectedEntry) : '');
 	let selectedFolders = $derived.by(() => {
@@ -152,7 +158,11 @@
 		return splitMarkdownBaseSegments(body, entries, selectedEntry.path);
 	});
 
-	let hasEmbeddedBase = $derived(noteSegments.some((s) => s.kind !== 'markdown'));
+	let hasEmbeddedBase = $derived(
+		noteSegments.some((s) => s.kind === 'base-inline' || s.kind === 'base-embed')
+	);
+	let hasEmbeddedXMind = $derived(noteSegments.some((s) => s.kind === 'xmind-embed'));
+	let hasEmbeddedConcepts = $derived(noteSegments.some((s) => s.kind === 'concepts-embed'));
 
 	function renderMarkdownChunk(chunk: string): string {
 		if (!selectedEntry || !chunk.trim()) return '';
@@ -222,8 +232,13 @@
 	$effect(() => {
 		if (!active || !selectedEntry) {
 			fileText = '';
+			xmindData = null;
+			conceptsData = null;
 			fileError = '';
 			embeddedNotes = {};
+			embeddedBases = {};
+			embeddedXMinds = {};
+			embeddedConcepts = {};
 			return;
 		}
 		const entry = selectedEntry;
@@ -231,12 +246,34 @@
 		const at = snapshotAt;
 		untrack(() => {
 			if (kind === 'markdown' || kind === 'text' || kind === 'canvas' || kind === 'base') {
+				xmindData = null;
+				conceptsData = null;
 				void loadFileText(entry.path, at);
+			} else if (kind === 'xmind') {
+				fileText = '';
+				conceptsData = null;
+				embeddedNotes = {};
+				embeddedBases = {};
+				embeddedXMinds = {};
+				embeddedConcepts = {};
+				void loadXMind(entry.path, at);
+			} else if (kind === 'concepts') {
+				fileText = '';
+				xmindData = null;
+				embeddedNotes = {};
+				embeddedBases = {};
+				embeddedXMinds = {};
+				embeddedConcepts = {};
+				void loadConcepts(entry.path, at);
 			} else {
 				fileText = '';
+				xmindData = null;
+				conceptsData = null;
 				fileError = '';
 				embeddedNotes = {};
 				embeddedBases = {};
+				embeddedXMinds = {};
+				embeddedConcepts = {};
 			}
 			if (kind === 'base') {
 				void ensureMetaEntries(at);
@@ -267,14 +304,22 @@
 	});
 
 	$effect(() => {
-		if (!active || !hasEmbeddedBase) return;
+		if (!active || (!hasEmbeddedBase && !hasEmbeddedXMind && !hasEmbeddedConcepts)) return;
 		const at = snapshotAt;
-		const embedPaths = noteSegments
+		const basePaths = noteSegments
 			.filter((s): s is { kind: 'base-embed'; path: string; viewName?: string } => s.kind === 'base-embed')
 			.map((s) => s.path);
+		const xmindPaths = noteSegments
+			.filter((s): s is { kind: 'xmind-embed'; path: string; sheetName?: string } => s.kind === 'xmind-embed')
+			.map((s) => s.path);
+		const conceptsPaths = noteSegments
+			.filter((s): s is { kind: 'concepts-embed'; path: string } => s.kind === 'concepts-embed')
+			.map((s) => s.path);
 		untrack(() => {
-			void ensureMetaEntries(at);
-			if (embedPaths.length > 0) void loadEmbeddedBases(embedPaths, at);
+			if (hasEmbeddedBase) void ensureMetaEntries(at);
+			if (basePaths.length > 0) void loadEmbeddedBases(basePaths, at);
+			if (xmindPaths.length > 0) void loadEmbeddedXMinds(xmindPaths, at);
+			if (conceptsPaths.length > 0) void loadEmbeddedConcepts(conceptsPaths, at);
 		});
 	});
 
@@ -308,6 +353,38 @@
 			})
 		);
 		embeddedBases = next;
+	}
+
+	async function loadEmbeddedXMinds(paths: string[], at: string) {
+		const unique = Array.from(new Set(paths)).filter((p) => !(p in embeddedXMinds));
+		if (unique.length === 0) return;
+		const next = { ...embeddedXMinds };
+		await Promise.all(
+			unique.map(async (p) => {
+				try {
+					next[p] = await appStore.api.getWikiXMind(p, at || undefined);
+				} catch {
+					// Ignore unreadable embedded xmind file.
+				}
+			})
+		);
+		embeddedXMinds = next;
+	}
+
+	async function loadEmbeddedConcepts(paths: string[], at: string) {
+		const unique = Array.from(new Set(paths)).filter((p) => !(p in embeddedConcepts));
+		if (unique.length === 0) return;
+		const next = { ...embeddedConcepts };
+		await Promise.all(
+			unique.map(async (p) => {
+				try {
+					next[p] = await appStore.api.getWikiConcepts(p, at || undefined);
+				} catch {
+					// Ignore unreadable embedded concepts drawing.
+				}
+			})
+		);
+		embeddedConcepts = next;
 	}
 
 	async function loadTree(at = snapshotAt) {
@@ -351,6 +428,8 @@
 		fileError = '';
 		embeddedNotes = {};
 		embeddedBases = {};
+		embeddedXMinds = {};
+		embeddedConcepts = {};
 		try {
 			const text = await appStore.api.getWikiFileText(path, at || undefined, ctrl.signal);
 			if (ctrl.signal.aborted) return;
@@ -362,6 +441,44 @@
 				await tick();
 				scrollToHeading(heading);
 			}
+		} catch (err) {
+			if (ctrl.signal.aborted) return;
+			fileError = appStore.describeError(err);
+		} finally {
+			if (!ctrl.signal.aborted) loadingFile = false;
+		}
+	}
+
+	async function loadXMind(path: string, at = snapshotAt) {
+		fileAbort?.abort();
+		const ctrl = new AbortController();
+		fileAbort = ctrl;
+		loadingFile = true;
+		fileError = '';
+		xmindData = null;
+		try {
+			const wb = await appStore.api.getWikiXMind(path, at || undefined, ctrl.signal);
+			if (ctrl.signal.aborted) return;
+			xmindData = wb;
+		} catch (err) {
+			if (ctrl.signal.aborted) return;
+			fileError = appStore.describeError(err);
+		} finally {
+			if (!ctrl.signal.aborted) loadingFile = false;
+		}
+	}
+
+	async function loadConcepts(path: string, at = snapshotAt) {
+		fileAbort?.abort();
+		const ctrl = new AbortController();
+		fileAbort = ctrl;
+		loadingFile = true;
+		fileError = '';
+		conceptsData = null;
+		try {
+			const drawing = await appStore.api.getWikiConcepts(path, at || undefined, ctrl.signal);
+			if (ctrl.signal.aborted) return;
+			conceptsData = drawing;
 		} catch (err) {
 			if (ctrl.signal.aborted) return;
 			fileError = appStore.describeError(err);
@@ -634,7 +751,13 @@
 			snapshotAt = '';
 			appStore.bumpRecordRefresh();
 			await loadTree('');
-			await loadFileText(selectedEntry.path, '');
+			if (selectedKind === 'xmind') {
+				await loadXMind(selectedEntry.path, '');
+			} else if (selectedKind === 'concepts') {
+				await loadConcepts(selectedEntry.path, '');
+			} else {
+				await loadFileText(selectedEntry.path, '');
+			}
 			appStore.notify('Restored', 'success');
 		} catch (err) {
 			appStore.notify(appStore.describeError(err), 'error');
@@ -722,7 +845,7 @@
 		if (hit) selectFile(hit.path, subpath?.replace(/^#/, '') || '');
 	}
 
-	function iconForFile(entry?: WikiEntry): 'file-text' | 'image' | 'mic' | 'video' | 'columns' | 'table' | 'paperclip' {
+	function iconForFile(entry?: WikiEntry): 'file-text' | 'image' | 'mic' | 'video' | 'columns' | 'table' | 'network' | 'pen-tool' | 'paperclip' {
 		if (!entry) return 'file-text';
 		const kind = classifyWikiFile(entry);
 		if (kind === 'image') return 'image';
@@ -730,6 +853,8 @@
 		if (kind === 'video') return 'video';
 		if (kind === 'base') return 'table';
 		if (kind === 'canvas') return 'columns';
+		if (kind === 'xmind') return 'network';
+		if (kind === 'concepts') return 'pen-tool';
 		if (kind === 'markdown' || kind === 'text') return 'file-text';
 		return 'paperclip';
 	}
@@ -1126,12 +1251,26 @@
 										onopen={(p) => selectFile(p)}
 										embedded
 									/>
-								{:else if embeddedBases[seg.path]}
+								{:else if seg.kind === 'base-embed' && embeddedBases[seg.path]}
 									<WikiBaseView
 										source={embeddedBases[seg.path]}
 										entries={baseEntries}
 										onopen={(p) => selectFile(p)}
 										initialView={seg.viewName}
+										embedded
+									/>
+								{:else if seg.kind === 'xmind-embed' && embeddedXMinds[seg.path]}
+									<WikiXMindView
+										workbook={embeddedXMinds[seg.path]}
+										initialSheet={seg.sheetName}
+										resourceUrl={(res) => appStore.api.wikiFileResourceUrl(seg.path, res, snapshotAt || undefined)}
+										onopen={(target) => openCanvasFile(target)}
+										embedded
+									/>
+								{:else if seg.kind === 'concepts-embed' && embeddedConcepts[seg.path]}
+									<WikiConceptsView
+										drawing={embeddedConcepts[seg.path]}
+										resourceUrl={(res) => appStore.api.wikiFileResourceUrl(seg.path, res, snapshotAt || undefined)}
 										embedded
 									/>
 								{/if}
@@ -1144,6 +1283,21 @@
 								source={fileText}
 								entries={baseEntries}
 								onopen={(p) => selectFile(p)}
+							/>
+						</div>
+					{:else if selectedKind === 'xmind' && xmindData}
+						<div class="wiki-base-stage">
+							<WikiXMindView
+								workbook={xmindData}
+								resourceUrl={(res) => appStore.api.wikiFileResourceUrl(selectedEntry.path, res, snapshotAt || undefined)}
+								onopen={(target) => openCanvasFile(target)}
+							/>
+						</div>
+					{:else if selectedKind === 'concepts' && conceptsData}
+						<div class="wiki-base-stage">
+							<WikiConceptsView
+								drawing={conceptsData}
+								resourceUrl={(res) => appStore.api.wikiFileResourceUrl(selectedEntry.path, res, snapshotAt || undefined)}
 							/>
 						</div>
 					{:else if selectedKind === 'canvas' && parsedCanvas}

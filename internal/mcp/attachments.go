@@ -88,6 +88,50 @@ func (s *Server) toolGetWikiFileContent(ctx context.Context, principal Principal
 			StructuredContent: meta,
 		}
 	}
+	if wiki.IsXMindFile(mimeType, entry.Path) {
+		if wb, perr := wiki.ParseXMindBytes(data); perr == nil {
+			meta["format"] = "markdown_outline"
+			return CallToolResult{
+				Content: []Content{{
+					Type:     "text",
+					Text:     wb.Markdown(),
+					MimeType: "text/markdown",
+				}},
+				StructuredContent: meta,
+			}
+		}
+	}
+	if wiki.IsConceptsFile(mimeType, entry.Path) {
+		if thumbData, thumbMIME, thumbName, terr := wiki.ExtractConceptsThumbnail(data); terr == nil && isMCPImageMIME(thumbMIME) {
+			meta["thumbnail"] = thumbName
+			if drawing, perr := wiki.ParseConceptsBytes(data); perr == nil {
+				meta["format"] = drawing.Format
+				meta["strokes"] = len(drawing.Strokes)
+				meta["layers"] = drawing.LayerCount
+				if drawing.Background != "" {
+					meta["background"] = drawing.Background
+				}
+			}
+			return CallToolResult{
+				Content: []Content{{
+					Type:     "image",
+					Data:     base64.StdEncoding.EncodeToString(thumbData),
+					MimeType: thumbMIME,
+				}},
+				StructuredContent: meta,
+			}
+		}
+		if drawing, perr := wiki.ParseConceptsBytes(data); perr == nil {
+			return CallToolResult{
+				Content: []Content{{
+					Type:     "text",
+					Text:     drawing.Markdown(entry.Name),
+					MimeType: "text/markdown",
+				}},
+				StructuredContent: meta,
+			}
+		}
+	}
 	if wiki.IsTextMIME(mimeType, entry.Path) || utf8.Valid(data) {
 		return CallToolResult{
 			Content: []Content{{
