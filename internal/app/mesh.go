@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/open-source-life/open-source-life/contracts"
 	"github.com/open-source-life/open-source-life/internal/mesh"
 	"github.com/open-source-life/open-source-life/internal/model"
 )
@@ -101,12 +102,20 @@ func (a *App) ApplyMeshOp(ctx context.Context, op mesh.Op) error {
 			a.mu.Unlock()
 			return err
 		}
-		var currentHLC string
-		_ = tx.QueryRowContext(ctx, "SELECT hlc FROM definition_heads WHERE stream_id=?", d.ID).Scan(&currentHLC)
-		promote := currentHLC == "" || op.HLC >= currentHLC
-		if _, err := storeDefinitionTx(ctx, tx, d, promote, op.HLC); err != nil {
+		if d.Revision == "" {
+			d.Revision = contracts.DefinitionRevision(d)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO definitions(stream_id,revision,json) VALUES(?,?,?)", d.ID, d.Revision, JSON(d)); err != nil {
 			a.mu.Unlock()
 			return err
+		}
+		var currentHLC string
+		_ = tx.QueryRowContext(ctx, "SELECT hlc FROM definition_heads WHERE stream_id=?", d.ID).Scan(&currentHLC)
+		if currentHLC == "" || op.HLC >= currentHLC {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO definition_heads(stream_id,revision,hlc) VALUES(?,?,?) ON CONFLICT(stream_id) DO UPDATE SET revision=excluded.revision,hlc=CASE WHEN excluded.hlc!='' THEN excluded.hlc ELSE definition_heads.hlc END", d.ID, d.Revision, op.HLC); err != nil {
+				a.mu.Unlock()
+				return err
+			}
 		}
 
 	case mesh.KindPrefPut:
