@@ -13,6 +13,14 @@
 		PROTECTED_METADATA_KEYS
 	} from '../registry/stream';
 	import { statusTone } from '../registry/structured';
+	import { parseISODate, shiftISODate } from '../registry/formatting';
+	import {
+		formatCompactDuration,
+		formatTimeOfDay,
+		localDateKey,
+		parseTimeOnDate,
+		TIME_STREAM_ID
+	} from '../time-tracking';
 	import { appStore } from '../state/store.svelte';
 	import type { DropPayload, DropProgress } from '../drop/ingest';
 	import CodeMirrorEditor from './CodeMirrorEditor.svelte';
@@ -21,9 +29,11 @@
 	import DropZone from './DropZone.svelte';
 	import Icon from './Icon.svelte';
 	import PanelActions from './PanelActions.svelte';
+	import ProjectPicker from './ProjectPicker.svelte';
 	import Chip from './Chip.svelte';
 	import Select from './Select.svelte';
 	import Switch from './Switch.svelte';
+	import TimePicker from './TimePicker.svelte';
 
 	interface Props {
 		item: AuthoredItem;
@@ -41,7 +51,12 @@
 	let actionsEl: HTMLDivElement | undefined = $state();
 	let titleInputEl: HTMLInputElement | undefined = $state();
 
+	const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
 	onMount(() => {
+		if (projectField && appStore.bootstrap && !appStore.timeTracker.loaded && !appStore.timeTracker.loading) {
+			void appStore.timeTracker.init();
+		}
 		if (!definitionAvailable || !titleInputEl) return;
 		const val = titleInputEl.value.trim();
 		if (!val || /^untitled\b/i.test(val)) {
@@ -58,10 +73,25 @@
 		fieldsList.find((field) => field.path === (def?.display?.title_field || 'title') && field.type === 'string')
 	);
 	let otherFields = $derived(fieldsList.filter((field) => field !== titleField));
+	let startDatetimeField = $derived(
+		otherFields.find((f) => f.type === 'datetime' && (f.time_role === 'start' || f.path === 'start_time'))
+	);
+	let endDatetimeField = $derived(
+		startDatetimeField
+			? otherFields.find((f) => f !== startDatetimeField && f.type === 'datetime' && (f.time_role === 'end' || f.path === 'end_time'))
+			: undefined
+	);
+	let projectField = $derived(
+		item.stream_id === TIME_STREAM_ID ? otherFields.find((f) => f.path === 'project' && f.type === 'string') : undefined
+	);
+	let projectColorField = $derived(
+		projectField ? otherFields.find((f) => f.path === 'project_color' && f.type === 'string') : undefined
+	);
 	let hasDoc = $derived(hasBehavior(def, 'document'));
 	let statusBehavior = $derived(getBehavior(def, 'status'));
 	let canDelete = $derived(definitionAvailable && hasCapability(def, 'delete'));
 	let hasDirtyDraft = $derived(Boolean(appStore.drafts[item.id]?.dirty));
+	let showSeparateEndDate = $state(false);
 
 	// Restore any existing unsaved draft for this item, otherwise initialize from canonical fields + body
 	const initialSnap = untrack(() => {
@@ -119,6 +149,120 @@
 		if (!isEditableKey(path)) return;
 		fields = { ...fields, [path]: val };
 		markDirty();
+	}
+
+	function setFields(patch: Record<string, unknown>) {
+		const next = { ...fields };
+		let changed = false;
+		for (const [k, v] of Object.entries(patch)) {
+			if (!isEditableKey(k)) continue;
+			next[k] = v;
+			changed = true;
+		}
+		if (!changed) return;
+		fields = next;
+		markDirty();
+	}
+
+	function parseDatetimeMs(raw: unknown): number | null {
+		if (typeof raw !== 'string' || !raw.trim()) return null;
+		const ms = Date.parse(raw);
+		return Number.isFinite(ms) ? ms : null;
+	}
+
+	function dayDiffBetween(startDay: string, endDay: string): number {
+		const a = parseISODate(startDay);
+		const b = parseISODate(endDay);
+		if (!a || !b) return 0;
+		const aMs = Date.UTC(a.year, a.month - 1, a.day);
+		const bMs = Date.UTC(b.year, b.month - 1, b.day);
+		return Math.round((bMs - aMs) / 86_400_000);
+	}
+
+	function updateStandaloneDate(field: FieldDefinition, nextDate: string) {
+		if (!nextDate) {
+			setField(field.path, null);
+			return;
+		}
+		const existingMs = parseDatetimeMs(fields[field.path]);
+		const timeText = existingMs !== null ? formatTimeOfDay(existingMs) : formatTimeOfDay(Date.now());
+		const parsed = parseTimeOnDate(nextDate, timeText);
+		if (parsed) setField(field.path, parsed.toISOString());
+	}
+
+	function updateStandaloneTime(field: FieldDefinition, nextTime: string) {
+		if (!nextTime) {
+			setField(field.path, null);
+			return;
+		}
+		const existingMs = parseDatetimeMs(fields[field.path]);
+		const dateText = existingMs !== null ? localDateKey(existingMs) : localDateKey(Date.now());
+		const parsed = parseTimeOnDate(dateText, nextTime);
+		if (parsed) setField(field.path, parsed.toISOString());
+	}
+
+	function updateScheduleDay(startField: FieldDefinition, endField: FieldDefinition, nextDay: string) {
+		const startMs = parseDatetimeMs(fields[startField.path]);
+		const endMs = parseDatetimeMs(fields[endField.path]);
+		if (!nextDay) {
+			const patch: Record<string, unknown> = { [startField.path]: null };
+			if (!endField.required) patch[endField.path] = null;
+			setFields(patch);
+			return;
+		}
+		const startTime = startMs !== null ? formatTimeOfDay(startMs) : formatTimeOfDay(Date.now());
+		const nextStart = parseTimeOnDate(nextDay, startTime);
+		if (!nextStart) return;
+		const patch: Record<string, unknown> = { [startField.path]: nextStart.toISOString() };
+		if (endMs !== null) {
+			const oldStartDay = startMs !== null ? localDateKey(startMs) : nextDay;
+			const oldEndDay = localDateKey(endMs);
+			const spanDays = dayDiffBetween(oldStartDay, oldEndDay);
+			const targetEndDay = spanDays > 0 ? shiftISODate(nextDay, spanDays) : nextDay;
+			const nextEnd = parseTimeOnDate(targetEndDay, formatTimeOfDay(endMs));
+			if (nextEnd) patch[endField.path] = nextEnd.toISOString();
+		}
+		setFields(patch);
+	}
+
+	function updateScheduleStartTime(startField: FieldDefinition, fallbackDay: string, nextTime: string) {
+		if (!nextTime) {
+			setField(startField.path, null);
+			return;
+		}
+		const parsed = parseTimeOnDate(fallbackDay, nextTime);
+		if (parsed) setField(startField.path, parsed.toISOString());
+	}
+
+	function updateScheduleEndTime(endField: FieldDefinition, targetDay: string, nextTime: string) {
+		if (!nextTime) {
+			showSeparateEndDate = false;
+			setField(endField.path, null);
+			return;
+		}
+		const parsed = parseTimeOnDate(targetDay, nextTime);
+		if (parsed) setField(endField.path, parsed.toISOString());
+	}
+
+	function updateScheduleEndDay(endField: FieldDefinition, fallbackTime: string, nextDay: string) {
+		if (!nextDay) {
+			showSeparateEndDate = false;
+			setField(endField.path, null);
+			return;
+		}
+		const existingMs = parseDatetimeMs(fields[endField.path]);
+		const timeText = existingMs !== null ? formatTimeOfDay(existingMs) : fallbackTime;
+		const parsed = parseTimeOnDate(nextDay, timeText);
+		if (parsed) setField(endField.path, parsed.toISOString());
+	}
+
+	function moveScheduleEndToNextDay(endField: FieldDefinition, startDay: string, endTime: string) {
+		const nextDay = shiftISODate(startDay, 1);
+		const parsed = parseTimeOnDate(nextDay, endTime);
+		if (parsed) {
+			showSeparateEndDate = true;
+			setField(endField.path, parsed.toISOString());
+		}
 	}
 
 	async function handleEditorDrop(payload: DropPayload) {
@@ -210,6 +354,7 @@
 		fields = { ...item.fields };
 		body = item.body || '';
 		arrayInputs = {};
+		showSeparateEndDate = false;
 		pendingOpId = null;
 		saveError = null;
 		appStore.clearDraft(item.id);
@@ -316,7 +461,127 @@
 			<div class="ed-fields-card">
 		{#each otherFields as field (field.path)}
 			{@const fieldId = `field-${field.path}`}
-			{#if statusBehavior && field.path === statusBehavior.field}
+			{#if endDatetimeField && field === endDatetimeField}
+				<!-- Rendered inside paired schedule block -->
+			{:else if projectColorField && field === projectColorField}
+				<!-- Rendered inside ProjectPicker -->
+			{:else if startDatetimeField && endDatetimeField && field === startDatetimeField}
+				{@const startMs = parseDatetimeMs(fields[startDatetimeField.path])}
+				{@const endMs = parseDatetimeMs(fields[endDatetimeField.path])}
+				{@const startDay = startMs !== null ? localDateKey(startMs) : localDateKey(Date.now())}
+				{@const endDay = endMs !== null ? localDateKey(endMs) : startDay}
+				{@const startTime = startMs !== null ? formatTimeOfDay(startMs) : ''}
+				{@const endTime = endMs !== null ? formatTimeOfDay(endMs) : ''}
+				{@const isInvalidRange = startMs !== null && endMs !== null && endMs < startMs}
+				{@const daySpan = startMs !== null && endMs !== null ? dayDiffBetween(startDay, endDay) : 0}
+				{@const hasSeparateEndDay = showSeparateEndDate || (endMs !== null && endDay !== startDay)}
+				<div class="ed-schedule">
+					<div class="ed-schedule-head">
+						<span class="field-label">Time</span>
+						{#if isInvalidRange}
+							<span class="pill pill-danger tabular">End before start</span>
+						{:else if startMs !== null && endMs !== null}
+							<span class="ed-dur-pill tabular">
+								{formatCompactDuration(endMs - startMs)}
+								{#if daySpan > 0}
+									<span class="ed-day-span">+{daySpan}d</span>
+								{/if}
+							</span>
+						{:else if startMs !== null}
+							<span class="ed-dur-pill is-running">
+								{item.stream_id === TIME_STREAM_ID ? 'Running' : 'Open'}
+							</span>
+						{/if}
+					</div>
+
+					<div class="form-field">
+						<label class="field-label" for={`${fieldId}-day`}>Day</label>
+						<DatePicker
+							id={`${fieldId}-day`}
+							value={startMs !== null ? startDay : ''}
+							ariaLabel="Day"
+							timezone={localTimezone}
+							clearable={!startDatetimeField.required}
+							disabled={!definitionAvailable}
+							onchange={(nextDay) => updateScheduleDay(startDatetimeField, endDatetimeField, nextDay)}
+						/>
+					</div>
+
+					<div class="ed-time-pair">
+						<div class="form-field">
+							<label class="field-label" for={fieldId}>{fieldLabel(startDatetimeField)}</label>
+							<TimePicker
+								id={fieldId}
+								value={startTime}
+								ariaLabel={startDatetimeField.label}
+								placeholder="Start time"
+								clearable={!startDatetimeField.required}
+								disabled={!definitionAvailable}
+								onchange={(nextTime) => updateScheduleStartTime(startDatetimeField, startDay, nextTime)}
+							/>
+						</div>
+						<div class="form-field">
+							<label class="field-label" for={`field-${endDatetimeField.path}`}>{fieldLabel(endDatetimeField)}</label>
+							<TimePicker
+								id={`field-${endDatetimeField.path}`}
+								value={endTime}
+								align="right"
+								ariaLabel={endDatetimeField.label}
+								placeholder={item.stream_id === TIME_STREAM_ID ? 'Running' : 'End time'}
+								clearable={!endDatetimeField.required}
+								disabled={!definitionAvailable}
+								onchange={(nextTime) => updateScheduleEndTime(endDatetimeField, endMs !== null ? endDay : startDay, nextTime)}
+							/>
+						</div>
+					</div>
+
+					{#if hasSeparateEndDay}
+						<div class="form-field">
+							<label class="field-label" for={`field-${endDatetimeField.path}-day`}>End day</label>
+							<DatePicker
+								id={`field-${endDatetimeField.path}-day`}
+								value={endMs !== null ? endDay : ''}
+								ariaLabel="End day"
+								timezone={localTimezone}
+								clearable={!endDatetimeField.required}
+								disabled={!definitionAvailable}
+								onchange={(nextDay) =>
+									updateScheduleEndDay(endDatetimeField, endTime || startTime || formatTimeOfDay(Date.now()), nextDay)}
+							/>
+						</div>
+					{/if}
+
+					{#if isInvalidRange}
+						<div class="ed-range-fix">
+							<Chip
+								label="Move end to next day (+1d)"
+								size="small"
+								onclick={() => moveScheduleEndToNextDay(endDatetimeField, startDay, endTime)}
+							/>
+						</div>
+					{/if}
+				</div>
+			{:else if projectField && field === projectField}
+				<div class="form-field">
+					<span class="field-label">{fieldLabel(field)}</span>
+					<div class="ed-project-wrap">
+						<ProjectPicker
+							project={String(fields[projectField.path] ?? '')}
+							projectColor={String(fields[projectColorField?.path ?? 'project_color'] ?? '')}
+							projects={appStore.timeTracker.projects}
+							disabled={!definitionAvailable}
+							onProjectChange={(name, color) =>
+								setFields({
+									[projectField.path]: name,
+									...(projectColorField ? { [projectColorField.path]: color } : {})
+								})}
+							onCreateProject={async (proj) => {
+								await appStore.timeTracker.saveProject(proj);
+							}}
+						/>
+					</div>
+				</div>
+			{:else if statusBehavior && field.path === statusBehavior.field}
 				{@const currentSt = String(fields[field.path] ?? '')}
 				{@const stTone = statusTone(currentSt)}
 				{@const nextAllowed = allowedStatusTransitions(def, currentSt)}
@@ -385,10 +650,32 @@
 							id={fieldId}
 							value={String(fields[field.path] ?? '')}
 							ariaLabel={field.label}
+							timezone={localTimezone}
 							clearable={!field.required}
 							disabled={!definitionAvailable}
 							onchange={(v) => setField(field.path, v)}
 						/>
+					{:else if field.type === 'datetime'}
+						{@const dtMs = parseDatetimeMs(fields[field.path])}
+						<div class="ed-datetime-row">
+							<DatePicker
+								id={fieldId}
+								value={dtMs !== null ? localDateKey(dtMs) : ''}
+								ariaLabel={`${field.label} date`}
+								timezone={localTimezone}
+								clearable={!field.required}
+								disabled={!definitionAvailable}
+								onchange={(v) => updateStandaloneDate(field, v)}
+							/>
+							<TimePicker
+								value={dtMs !== null ? formatTimeOfDay(dtMs) : ''}
+								align="right"
+								ariaLabel={`${field.label} time`}
+								clearable={!field.required}
+								disabled={!definitionAvailable}
+								onchange={(v) => updateStandaloneTime(field, v)}
+							/>
+						</div>
 					{:else}
 						<input
 							id={fieldId}
@@ -518,9 +805,9 @@
 	}
 	.ed-title {
 		height: auto;
-		min-height: var(--control-h);
-		padding: 12px 16px;
-		border-radius: var(--radius-lg);
+		min-height: var(--btn-h-md);
+		padding: 14px 18px;
+		border-radius: var(--radius-xl);
 		background: var(--bg-card);
 		font-size: 20px;
 		font-weight: 600;
@@ -537,17 +824,74 @@
 	.ed-fields-card {
 		display: flex;
 		flex-direction: column;
+		gap: 14px;
+		padding: 16px;
 		min-width: 0;
 		background: var(--bg-card);
+		border-radius: var(--radius-xl);
+	}
+	.ed-fields-card > :global(.check-row) {
+		min-height: 44px;
+	}
+	.ed-schedule {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		padding: 14px;
 		border-radius: var(--radius-lg);
-		overflow: hidden;
+		background: var(--bg-subtle);
 	}
-	.ed-fields-card > .form-field,
-	.ed-fields-card > :global(.check-row) {
-		padding: 10px 16px;
+	.ed-schedule-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
 	}
-	.ed-fields-card > :global(.check-row) {
-		min-height: 56px;
+	.ed-dur-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 26px;
+		padding: 0 10px;
+		border-radius: var(--radius-pill);
+		background: var(--tonal-bg);
+		color: var(--tonal-fg);
+		font-size: 12px;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+	.ed-dur-pill.is-running {
+		background: var(--md-sys-color-primary-container);
+		color: var(--md-sys-color-on-primary-container);
+	}
+	.ed-day-span {
+		opacity: 0.78;
+		font-weight: 500;
+	}
+	.ed-time-pair {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 10px;
+	}
+	.ed-datetime-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+		gap: 8px;
+	}
+	.ed-range-fix {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.ed-project-wrap {
+		display: flex;
+		align-items: center;
+	}
+	@media (max-width: 340px) {
+		.ed-time-pair,
+		.ed-datetime-row {
+			grid-template-columns: 1fr;
+		}
 	}
 	.ed-row {
 		display: flex;

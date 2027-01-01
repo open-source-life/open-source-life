@@ -120,7 +120,7 @@ func (a *App) SetPublic(ctx context.Context, public bool) error {
 
 func (a *App) Meta(ctx context.Context, key string) string {
 	var s string
-	a.Store.DB.QueryRowContext(ctx, "SELECT value FROM meta WHERE key=?", key).Scan(&s)
+	a.Store.Read().QueryRowContext(ctx, "SELECT value FROM meta WHERE key=?", key).Scan(&s)
 	return s
 }
 
@@ -131,19 +131,19 @@ func (a *App) SetMeta(ctx context.Context, key, value string) error {
 
 func (a *App) Generation(ctx context.Context) string {
 	var seq int64
-	a.Store.DB.QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM events").Scan(&seq)
+	a.Store.Read().QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM events").Scan(&seq)
 	return strconv.FormatInt(seq, 10)
 }
 
 // Archive invalidations do not change authored pages; their cursor is bound separately.
 func (a *App) ReadGeneration(ctx context.Context) string {
 	var seq int64
-	a.Store.DB.QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM events WHERE kind!='source.changed'").Scan(&seq)
+	a.Store.Read().QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM events WHERE kind!='source.changed'").Scan(&seq)
 	return strconv.FormatInt(seq, 10)
 }
 
 func (a *App) Registry(ctx context.Context) (model.Registry, error) {
-	rows, err := a.Store.DB.QueryContext(ctx, "SELECT d.json FROM definition_heads h JOIN definitions d ON d.stream_id=h.stream_id AND d.revision=h.revision ORDER BY h.stream_id")
+	rows, err := a.Store.Read().QueryContext(ctx, "SELECT d.json FROM definition_heads h JOIN definitions d ON d.stream_id=h.stream_id AND d.revision=h.revision ORDER BY h.stream_id")
 	if err != nil {
 		return model.Registry{}, err
 	}
@@ -187,7 +187,7 @@ func getItem(ctx context.Context, q interface {
 }
 
 func (a *App) Item(ctx context.Context, id, rev string) (model.Item, error) {
-	return getItem(ctx, a.Store.DB, id, rev)
+	return getItem(ctx, a.Store.Read(), id, rev)
 }
 
 func (a *App) Apply(ctx context.Context, op model.Operation) (model.OperationResult, error) {
@@ -472,11 +472,11 @@ func (a *App) SyncStatus(ctx context.Context) model.SyncStatus {
 	if a.Mesh != nil {
 		_, s.OpCount, _ = a.Mesh.OpCount(ctx)
 	} else {
-		_ = a.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM mesh_ops").Scan(&s.OpCount)
+		_ = a.Store.Read().QueryRowContext(ctx, "SELECT count(*) FROM mesh_ops").Scan(&s.OpCount)
 	}
 	var activePeers, errorPeers int
 	var lastSeen sql.NullString
-	_ = a.Store.DB.QueryRowContext(ctx, `
+	_ = a.Store.Read().QueryRowContext(ctx, `
 		SELECT count(*),
 		       coalesce(sum(CASE WHEN status='connected' THEN 1 ELSE 0 END), 0),
 		       coalesce(sum(CASE WHEN status IN ('syncing','connecting') THEN 1 ELSE 0 END), 0),

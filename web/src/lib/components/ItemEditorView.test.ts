@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { FIXTURE_ITEMS, FIXTURE_STREAMS } from '../api/fixtures';
 import type { AuthoredItem, StreamDefinition } from '../api/types';
 import { appStore } from '../state/store.svelte';
+import { formatTimeOfDay, localDateKey, parseTimeOnDate } from '../time-tracking';
 import ItemEditorView from './ItemEditorView.svelte';
 
 let component: ReturnType<typeof mount> | undefined;
@@ -299,5 +300,140 @@ describe('ItemEditorView', () => {
 		expect(closeSidebar).toHaveBeenCalledTimes(1);
 		expect(submitSpy).not.toHaveBeenCalled();
 		expect(onSaved).not.toHaveBeenCalled();
+	});
+
+	it('renders time_entries with M3 Expressive Day + Start/End TimePickers and ProjectPicker instead of raw UTC strings', async () => {
+		const timeDef: StreamDefinition = {
+			id: 'time_entries',
+			definition_version: 1,
+			revision: 'time-rev-1',
+			label: 'Time',
+			schema_ref: 'time_entry.v1',
+			origin: 'authored',
+			filters: ['text', 'deleted'],
+			capabilities: ['list', 'detail', 'update', 'delete'],
+			behaviors: [{ kind: 'document', version: 1 }],
+			display: { renderer: 'markdown', title_field: 'title', color: '#655688' },
+			fields: [
+				{ path: 'title', label: 'Description', type: 'string', editable: true },
+				{ path: 'start_time', label: 'Start', type: 'datetime', time_role: 'start', editable: true, required: true },
+				{ path: 'end_time', label: 'End', type: 'datetime', time_role: 'end', editable: true },
+				{ path: 'project', label: 'Project', type: 'string', editable: true },
+				{ path: 'project_color', label: 'Project color', type: 'string', editable: true }
+			]
+		};
+		const startDate = new Date(2027, 0, 1, 13, 18, 0, 0);
+		const endDate = new Date(2027, 0, 1, 13, 30, 0, 0);
+		const item: AuthoredItem = {
+			...FIXTURE_ITEMS[0],
+			id: 'time_entries:entry-1',
+			stream_id: 'time_entries',
+			definition_revision: 'time-rev-1',
+			revision: 'rev-t1',
+			fields: {
+				title: 'Preparing to Strategy Session',
+				start_time: startDate.toISOString(),
+				end_time: endDate.toISOString(),
+				project: 'Strategy',
+				project_color: '#0056d2'
+			},
+			body: ''
+		};
+
+		const submitSpy = vi.spyOn(appStore, 'submitOperation').mockResolvedValue({
+			operation_id: 'op-time-save',
+			status: 'accepted',
+			item: { ...item, revision: 'rev-t2' }
+		});
+
+		mountEditor(item, timeDef);
+
+		// Raw UTC ISO strings must NOT be rendered in text inputs
+		const textValues = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="text"]')).map((i) => i.value);
+		expect(textValues.some((v) => v.includes('T') && v.endsWith('Z'))).toBe(false);
+		expect(document.querySelector('#field-project_color')).toBeNull();
+
+		// Schedule card shows local Day, local Start/End times, and live duration
+		expect(document.querySelector('.ed-dur-pill')?.textContent?.trim()).toBe('12m');
+		const startTrigger = document.querySelector<HTMLButtonElement>('#field-start_time')!;
+		const endTrigger = document.querySelector<HTMLButtonElement>('#field-end_time')!;
+		expect(startTrigger.textContent?.trim()).toBe('13:18');
+		expect(endTrigger.textContent?.trim()).toBe('13:30');
+
+		// Pick a new End time (14:00) using the M3 TimePicker dial
+		endTrigger.click();
+		flushSync();
+		await tick();
+		document.querySelector<HTMLButtonElement>('[data-hour="14"]')!.click();
+		flushSync();
+		document.querySelector<HTMLButtonElement>('[data-minute="0"]')!.click();
+		flushSync();
+
+		expect(endTrigger.textContent?.trim()).toBe('14:00');
+		expect(document.querySelector('.ed-dur-pill')?.textContent?.trim()).toBe('42m');
+
+		// Save submits valid UTC ISO timestamps matching local 2027-01-01 14:00
+		const saveBtn = document.querySelector<HTMLButtonElement>('.ed-actions .btn-primary')!;
+		saveBtn.click();
+		await vi.waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1));
+
+		const expectedEnd = parseTimeOnDate(localDateKey(startDate.getTime()), '14:00')!.toISOString();
+		expect(submitSpy).toHaveBeenCalledWith(
+			expect.objectContaining({
+				payload: expect.objectContaining({
+					fields: expect.objectContaining({
+						start_time: startDate.toISOString(),
+						end_time: expectedEnd,
+						project: 'Strategy',
+						project_color: '#0056d2'
+					})
+				})
+			})
+		);
+	});
+
+	it('renders standalone datetime fields with DatePicker and TimePicker and clears optional end_time to null', async () => {
+		const moodDef: StreamDefinition = {
+			id: 'mood',
+			definition_version: 1,
+			revision: 'mood-rev-1',
+			label: 'Mood',
+			schema_ref: 'mood.v1',
+			origin: 'authored',
+			filters: [],
+			capabilities: ['detail', 'update'],
+			behaviors: [],
+			display: { renderer: 'metric', title_field: 'title' },
+			fields: [
+				{ path: 'title', label: 'Label', type: 'string', editable: true },
+				{ path: 'recorded_at', label: 'Recorded', type: 'datetime', time_role: 'start', editable: true }
+			]
+		};
+		const recorded = new Date(2027, 0, 1, 10, 45, 0, 0);
+		const item: AuthoredItem = {
+			...FIXTURE_ITEMS[0],
+			id: 'mood:1',
+			stream_id: 'mood',
+			definition_revision: 'mood-rev-1',
+			revision: 'rev-m1',
+			fields: { title: 'Calm', recorded_at: recorded.toISOString() },
+			body: ''
+		};
+
+		mountEditor(item, moodDef);
+
+		const dateTrigger = document.querySelector<HTMLButtonElement>('#field-recorded_at')!;
+		const timeTrigger = document.querySelector<HTMLButtonElement>('[aria-label="Recorded time"]')!;
+		expect(dateTrigger).toBeTruthy();
+		expect(timeTrigger.textContent?.trim()).toBe(formatTimeOfDay(recorded.getTime()));
+
+		timeTrigger.click();
+		flushSync();
+		await tick();
+		document.querySelector<HTMLButtonElement>('[data-hour="11"]')!.click();
+		flushSync();
+		document.querySelector<HTMLButtonElement>('[data-minute="20"]')!.click();
+		flushSync();
+		expect(timeTrigger.textContent?.trim()).toBe('11:20');
 	});
 });

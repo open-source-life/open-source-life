@@ -29,10 +29,10 @@ func (a *Archive) HistoryPage(ctx context.Context, id string, limit int, token s
 		return page, errors.New("history limit must be between 1 and 500")
 	}
 	prefix, key, ok := strings.Cut(id, ":")
-	if !ok || prefix != "record" || a.records == nil {
+	db := a.pointRecords()
+	if !ok || prefix != "record" || db == nil {
 		return page, ErrNotFound
 	}
-	db := a.records
 	generation, e := a.Generation(ctx)
 	if e != nil {
 		return page, e

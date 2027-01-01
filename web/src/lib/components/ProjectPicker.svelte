@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { popoverKeyboard } from '../keyboard';
+	import { popoverLifecycle } from '../popover-lifecycle';
+	import { anchoredPopoverStyle } from '../popover-position';
 	import { PROJECT_COLORS, type TimeProject } from '../time-tracking';
 	import Icon from './Icon.svelte';
 
@@ -25,6 +27,9 @@
 	}: Props = $props();
 
 	let rootEl: HTMLDivElement | undefined = $state();
+	let triggerEl: HTMLButtonElement | undefined = $state();
+	let popoverEl: HTMLDivElement | undefined = $state();
+	let popoverStyle = $state('');
 	let open = $state(false);
 	let projectSearch = $state('');
 	let newProjectColor = $state<string>(PROJECT_COLORS[0]);
@@ -42,15 +47,25 @@
 		return projects.some((p) => p.name.toLocaleLowerCase() === q);
 	});
 
-	onMount(() => {
-		const onPointerDown = (event: PointerEvent) => {
-			if (open && event.target instanceof Node && !rootEl?.contains(event.target)) {
-				open = false;
-			}
-		};
-		document.addEventListener('pointerdown', onPointerDown, true);
-		return () => document.removeEventListener('pointerdown', onPointerDown, true);
-	});
+	function updatePosition() {
+		if (!open) return;
+		popoverStyle = anchoredPopoverStyle(triggerEl, popoverEl, {
+			align: 'left',
+			gap: 8,
+			fallbackWidth: 272,
+			fallbackHeight: 280
+		});
+	}
+
+	onMount(() =>
+		popoverLifecycle({
+			isOpen: () => open,
+			anchor: () => rootEl,
+			popover: () => popoverEl,
+			dismiss: () => (open = false),
+			reposition: updatePosition
+		})
+	);
 
 	async function toggle() {
 		if (disabled) return;
@@ -59,6 +74,7 @@
 			projectSearch = '';
 			newProjectColor = PROJECT_COLORS[projects.length % PROJECT_COLORS.length];
 			await tick();
+			updatePosition();
 			searchInputEl?.focus();
 		}
 	}
@@ -81,6 +97,7 @@
 
 <div bind:this={rootEl} class="project-picker">
 	<button
+		bind:this={triggerEl}
 		type="button"
 		class="project-pill"
 		class:is-set={Boolean(project)}
@@ -102,10 +119,12 @@
 
 	{#if open}
 		<div
+			bind:this={popoverEl}
 			class="project-popover"
+			style={popoverStyle}
 			role="dialog"
 			aria-label="Choose project"
-			use:popoverKeyboard={{ dismiss: () => (open = false) }}
+			use:popoverKeyboard={{ dismiss: () => (open = false), trigger: () => triggerEl }}
 		>
 			<input
 				bind:this={searchInputEl}
@@ -273,14 +292,14 @@
 	}
 
 	.project-popover {
-		position: absolute;
-		top: calc(100% + 8px);
-		left: 0;
-		z-index: 90;
-		width: min(272px, calc(100vw - 48px));
+		position: fixed;
+		z-index: 130;
+		width: min(272px, calc(100vw - 24px));
+		max-height: calc(100dvh - 16px);
+		overflow: auto;
 		padding: 12px;
 		border: 0;
-		border-radius: var(--radius-lg);
+		border-radius: var(--radius-xl);
 		background: var(--surface-container-high);
 		display: flex;
 		flex-direction: column;

@@ -592,9 +592,24 @@ func (b *ArchiveBridge) ApplyOps(ctx context.Context, ops []mesh.Op) error {
 	defer tx.Rollback()
 
 	changed := false
+	hasNewSource := false
 	type pubTrack struct{ key, fp, idxFP string }
 	tracked := make([]pubTrack, 0, len(payloads))
 	for _, p := range payloads {
+		if b.archive != nil && !hasNewSource {
+			effectiveSource := p.Source
+			if p.Index != nil && p.Index.Data != nil && *p.Index.Data != "" {
+				var projected struct {
+					Source string `json:"source"`
+				}
+				if json.Unmarshal([]byte(*p.Index.Data), &projected) == nil && projected.Source != "" {
+					effectiveSource = projected.Source
+				}
+			}
+			if effectiveSource != "" && !b.archive.HasSource(effectiveSource) {
+				hasNewSource = true
+			}
+		}
 		var oldRec, oldFP string
 		err = tx.QueryRowContext(ctx, "SELECT record, fingerprint FROM records WHERE key=?", p.Key).Scan(&oldRec, &oldFP)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -680,9 +695,11 @@ func (b *ArchiveBridge) ApplyOps(ctx context.Context, ops []mesh.Op) error {
 	}
 
 	if changed && b.archive != nil {
-		_ = b.archive.RefreshSources(ctx)
-		for _, d := range b.archive.Streams() {
-			_ = b.app.StoreDefinition(ctx, d)
+		if hasNewSource {
+			_ = b.archive.RefreshSources(ctx)
+			for _, d := range b.archive.Streams() {
+				_ = b.app.StoreDefinition(ctx, d)
+			}
 		}
 		if rev != "" {
 			_ = b.app.ObserveSource(ctx, "records:"+rev)

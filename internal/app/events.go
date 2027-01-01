@@ -14,10 +14,10 @@ func (a *App) Events(ctx context.Context, after int64, limit int) (model.List[mo
 		limit = 500
 	}
 	var through int64
-	if err := a.Store.DB.QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM events").Scan(&through); err != nil {
+	if err := a.Store.Read().QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM events").Scan(&through); err != nil {
 		return out, err
 	}
-	rows, err := a.Store.DB.QueryContext(ctx, "SELECT seq, json FROM events WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?", after, through, limit)
+	rows, err := a.Store.Read().QueryContext(ctx, "SELECT seq, json FROM events WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT ?", after, through, limit)
 	if err != nil {
 		return out, err
 	}

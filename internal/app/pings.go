@@ -440,7 +440,7 @@ func (a *App) GetDevicePing(ctx context.Context, id string, now time.Time) (Devi
 		now = time.Now()
 	}
 	var raw string
-	err := a.Store.DB.QueryRowContext(ctx, "SELECT json FROM device_pings WHERE id=?", strings.TrimSpace(id)).Scan(&raw)
+	err := a.Store.Read().QueryRowContext(ctx, "SELECT json FROM device_pings WHERE id=?", strings.TrimSpace(id)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DevicePing{}, fault("not_found", "Device ping not found")
 	}
@@ -472,7 +472,7 @@ func (a *App) ListDevicePings(ctx context.Context, activeOnly bool, limit int, n
 		query = "SELECT json FROM device_pings WHERE status=? ORDER BY updated_at DESC, id DESC LIMIT ?"
 		args = []any{DevicePingStatusRinging, limit}
 	}
-	rows, err := a.Store.DB.QueryContext(ctx, query, args...)
+	rows, err := a.Store.Read().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

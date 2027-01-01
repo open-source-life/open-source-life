@@ -58,7 +58,7 @@ func LoadRevisionCounts(ctx context.Context, a *app.App) map[string]int {
 	if a == nil || a.Store == nil || a.Store.DB == nil {
 		return out
 	}
-	rows, err := a.Store.DB.QueryContext(ctx, `
+	rows, err := a.Store.Read().QueryContext(ctx, `
 		SELECT coalesce(json_extract(i.json, '$.fields.week_id'), ''), COUNT(DISTINCT r.revision)
 		FROM items i
 		LEFT JOIN revisions r ON r.item_id = i.id
@@ -256,7 +256,7 @@ func LoadWeekHistory(
 func loadChronologicalRevisions(ctx context.Context, a *app.App, item model.Item) ([]*rawRevisionRecord, error) {
 	byRev := map[string]*rawRevisionRecord{}
 
-	revRows, err := a.Store.DB.QueryContext(ctx, "SELECT rowid, revision, json FROM revisions WHERE item_id=? ORDER BY rowid ASC", item.ID)
+	revRows, err := a.Store.Read().QueryContext(ctx, "SELECT rowid, revision, json FROM revisions WHERE item_id=? ORDER BY rowid ASC", item.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +290,7 @@ func loadChronologicalRevisions(ctx context.Context, a *app.App, item model.Item
 	}
 	revRows.Close()
 
-	evRows, err := a.Store.DB.QueryContext(ctx,
+	evRows, err := a.Store.Read().QueryContext(ctx,
 		"SELECT seq, json FROM events WHERE item_id=? AND kind NOT IN ('preferences.update','source.changed') ORDER BY seq ASC",
 		item.ID,
 	)
@@ -396,7 +396,7 @@ func loadChronologicalRevisions(ctx context.Context, a *app.App, item model.Item
 }
 
 func findWeekItem(ctx context.Context, a *app.App, weekID string) (model.Item, bool, error) {
-	rows, err := a.Store.DB.QueryContext(ctx, "SELECT json FROM items WHERE stream_id='hypotheses' AND deleted=0 ORDER BY updated_at DESC, id ASC")
+	rows, err := a.Store.Read().QueryContext(ctx, "SELECT json FROM items WHERE stream_id='hypotheses' AND deleted=0 ORDER BY updated_at DESC, id ASC")
 	if err != nil {
 		return model.Item{}, false, err
 	}

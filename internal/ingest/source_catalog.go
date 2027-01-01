@@ -23,6 +23,15 @@ func (a *Archive) sourceCatalog() *sourceCatalog {
 }
 func (a *Archive) RefreshSources(ctx context.Context) error { return a.loadDefinitions(ctx) }
 
+// HasSource reports whether source is already present in the cached source catalog.
+func (a *Archive) HasSource(source string) bool {
+	if source == "" {
+		return true
+	}
+	_, ok := a.sourceCatalog().sources[StreamID(source)]
+	return ok
+}
+
 // RawSourceNames discovers input sources independently of derived Timeline lanes.
 func (a *Archive) RawSourceNames(ctx context.Context) ([]string, error) {
 	names := []string{}

@@ -252,7 +252,7 @@ func (a *App) ReadIntervalTimer(ctx context.Context) IntervalTimer {
 		return IntervalTimer{}
 	}
 	var raw string
-	if err := a.Store.DB.QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", IntervalTimerPrefKey).Scan(&raw); err != nil {
+	if err := a.Store.Read().QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", IntervalTimerPrefKey).Scan(&raw); err != nil {
 		return IntervalTimer{}
 	}
 	var wrapper struct {
@@ -329,7 +329,7 @@ func (a *App) StopIntervalTimer(ctx context.Context, expectedID string, now time
 
 func (a *App) hasDevicePing(ctx context.Context, id string) (bool, error) {
 	var found string
-	err := a.Store.DB.QueryRowContext(ctx, "SELECT id FROM device_pings WHERE id=?", id).Scan(&found)
+	err := a.Store.Read().QueryRowContext(ctx, "SELECT id FROM device_pings WHERE id=?", id).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

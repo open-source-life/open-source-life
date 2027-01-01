@@ -53,7 +53,7 @@ func timelineWindow(start, end string) (string, []any) {
 
 func (a *App) TimelinePoints(ctx context.Context, start, end string) ([]TimelinePoint, error) {
 	window, bounds := timelineWindow(start, end)
-	rows, err := a.Store.DB.QueryContext(ctx, "SELECT id,stream,at FROM ("+authoredTimelineSQL+") WHERE 1=1"+window, bounds...)
+	rows, err := a.Store.Read().QueryContext(ctx, "SELECT id,stream,at FROM ("+authoredTimelineSQL+") WHERE 1=1"+window, bounds...)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (a *App) TimelineBounds(ctx context.Context) (time.Time, time.Time, bool) {
 				SELECT at FROM edge CROSS JOIN stamps
 				WHERE at>=stamp AND at<=stamp||'Z'
 				ORDER BY rtrim(at,'Z') ` + order + ` LIMIT 1`
-			if a.Store.DB.QueryRowContext(ctx, query, minISO, maxISO).Scan(&raw) == nil && raw.Valid {
+			if a.Store.Read().QueryRowContext(ctx, query, minISO, maxISO).Scan(&raw) == nil && raw.Valid {
 				consider(raw.String)
 			}
 		}

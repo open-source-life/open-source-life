@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"mime"
@@ -161,14 +162,50 @@ func (a *Archive) MediaLocation(ctx context.Context, id string) (MediaFile, erro
 	return MediaFile{}, ErrNotFound
 }
 
-// CachedTranscript reads already-created content. It never starts conversion,
-// transcription, model calls, or other work while serving a public request.
-func (a *Archive) CachedTranscript(ctx context.Context, mediaPath string) (model.Object, error) {
-	db, err := openSource(filepath.Join(a.Vault, "Data", "Transcriptions.sqlite"))
+// ResolveRecordMediaPath resolves an already-loaded record's media attachment
+// without re-querying Records.sqlite.
+func (a *Archive) ResolveRecordMediaPath(r model.Record, mediaIDValue string) (string, error) {
+	values, _ := r.Payload["media"].([]any)
+	for index, raw := range values {
+		v, _ := raw.(map[string]any)
+		target := str(v, "target")
+		if target == "" {
+			continue
+		}
+		if mediaIDValue != mediaID(r.ID, index, target) {
+			continue
+		}
+		path, _, err := a.resolveMediaPath(target, r.Payload)
+		return path, err
+	}
+	return "", ErrNotFound
+}
+
+func (a *Archive) transcriptionsDB() (*sql.DB, error) {
+	a.transcriptionsMu.Lock()
+	defer a.transcriptionsMu.Unlock()
+	if a.transcriptions != nil {
+		return a.transcriptions, nil
+	}
+	path := filepath.Join(a.Vault, "Data", "Transcriptions.sqlite")
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	db, err := openPointPool(path)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	a.transcriptions = db
+	return db, nil
+}
+
+// CachedTranscript reads already-created content. It never starts conversion,
+// transcription, model calls, or other work while serving a public request.
+func (a *Archive) CachedTranscript(ctx context.Context, mediaPath string) (model.Object, error) {
+	db, err := a.transcriptionsDB()
+	if err != nil {
+		return nil, err
+	}
 	var text, segments, language, modelName string
 	var summary *string
 	err = db.QueryRowContext(ctx, `SELECT t.text,t.segments,t.language,t.model,s.text FROM media m JOIN transcripts t ON t.digest=m.digest LEFT JOIN summaries s ON s.digest=t.digest AND s.status IN ('complete','done') WHERE m.path IN (?,?) AND t.status IN ('complete','done')`, mediaPath, strings.TrimPrefix(mediaPath, a.Vault+string(filepath.Separator))).Scan(&text, &segments, &language, &modelName, &summary)

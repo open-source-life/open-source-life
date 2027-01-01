@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,9 +33,16 @@ type Archive struct {
 	Vault      string
 	MediaRoots []string
 	archiveReaders
+	// Dedicated point-lookup pool so single-record detail reads never queue behind
+	// range scans or background index maintenance.
+	point *sql.DB
 	// Indexed metadata seeks must not queue behind a long search or index build.
 	metadata archiveReaders
-	registry atomic.Pointer[sourceCatalog]
+	// Persistent lazy handle for Transcriptions.sqlite so detail views do not
+	// open/ping/close a new SQLite pool on every media attachment.
+	transcriptionsMu sync.Mutex
+	transcriptions   *sql.DB
+	registry         atomic.Pointer[sourceCatalog]
 }
 
 type Query struct {
@@ -80,6 +88,9 @@ func Open(vault string) (*Archive, error) {
 	if _, e := os.Stat(path); e == nil {
 		var err error
 		a.records, err = openSource(path)
+		if err == nil {
+			a.point, err = openPointPool(path)
+		}
 		if err == nil {
 			a.metadata.records, err = metadataReader(path)
 		}
@@ -128,8 +139,8 @@ func openSource(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(6)
-	db.SetMaxIdleConns(6)
+	db.SetMaxOpenConns(12)
+	db.SetMaxIdleConns(12)
 	db.SetConnMaxLifetime(0)
 	db.SetConnMaxIdleTime(0)
 	if err = db.Ping(); err != nil {
@@ -138,7 +149,34 @@ func openSource(path string) (*sql.DB, error) {
 	}
 	return db, nil
 }
+func openPointPool(path string) (*sql.DB, error) {
+	db, err := sourcePool(path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
+	return db, nil
+}
+func (a *Archive) pointRecords() *sql.DB {
+	if a.point != nil {
+		return a.point
+	}
+	return a.records
+}
 func (a *Archive) Close() {
+	a.transcriptionsMu.Lock()
+	tdb := a.transcriptions
+	a.transcriptions = nil
+	a.transcriptionsMu.Unlock()
+	if tdb != nil {
+		tdb.Close()
+	}
+	if a.point != nil {
+		a.point.Close()
+	}
 	for _, pools := range []archiveReaders{a.archiveReaders, a.metadata} {
 		for _, db := range []*sql.DB{pools.index, pools.records} {
 			if db != nil {
@@ -348,6 +386,27 @@ func (a *Archive) sourceFilter(q Query, column string) (string, []any) {
 	return " AND " + column + " IN (" + strings.Join(marks, ",") + ")", args
 }
 
+// sourceIndexFilter pushes the source predicate onto timeline_index alone so SQLite
+// skips joining the multi-GB records table for non-matching rows, while keeping NULL
+// projection sources eligible for the authoritative coalesce(..., r.source) check.
+func (a *Archive) sourceIndexFilter(q Query, expr string) (string, []any) {
+	if len(q.Streams) == 0 {
+		return "", nil
+	}
+	args := []any{}
+	marks := []string{}
+	for _, id := range q.Streams {
+		if source, ok := a.sourceCatalog().sources[id]; ok {
+			args = append(args, source)
+			marks = append(marks, "?")
+		}
+	}
+	if len(args) == 0 {
+		return " AND 0", nil
+	}
+	return " AND (" + expr + " IN (" + strings.Join(marks, ",") + ") OR " + expr + " IS NULL)", args
+}
+
 // For a long window on one sparse source, intersect two covering indexes
 // before reading JSON or joining records. Include legacy projections with no
 // source so the authoritative coalesce(..., r.source) filter still applies.
@@ -406,6 +465,10 @@ func (a *Archive) queryRecords(ctx context.Context, q Query, c cursor) ([]model.
 	if useEnd {
 		where += " AND i.start<?"
 		args = append(args, float64(recordBound(q.End)))
+	}
+	if idxSF, idxSA := a.sourceIndexFilter(q, "json_extract(i.data,'$.source')"); idxSF != "" {
+		where += idxSF
+		args = append(args, idxSA...)
 	}
 	sf, sa := a.sourceFilter(q, "coalesce(json_extract(i.data,'$.source'),r.source)")
 	where += sf
@@ -545,15 +608,16 @@ func (a *Archive) record(key, raw, rev, projection string, start, end sql.NullFl
 
 func (a *Archive) Record(ctx context.Context, id, revision string) (model.Record, error) {
 	prefix, key, ok := strings.Cut(id, ":")
-	if !ok || prefix != "record" || a.records == nil {
+	db := a.pointRecords()
+	if !ok || prefix != "record" || db == nil {
 		return model.Record{}, ErrNotFound
 	}
 	var raw, rev string
 	var data sql.NullString
 	var start, end sql.NullFloat64
-	err := a.records.QueryRowContext(ctx, "SELECT r.record,r.fingerprint,i.data,i.start,i.end FROM records r LEFT JOIN timeline_index i ON i.key=r.key WHERE r.key=?", key).Scan(&raw, &rev, &data, &start, &end)
+	err := db.QueryRowContext(ctx, "SELECT r.record,r.fingerprint,i.data,i.start,i.end FROM records r LEFT JOIN timeline_index i ON i.key=r.key WHERE r.key=?", key).Scan(&raw, &rev, &data, &start, &end)
 	if revision != "" && (errors.Is(err, sql.ErrNoRows) || err == nil && revision != rev) {
-		err = a.records.QueryRowContext(ctx, "SELECT record,fingerprint FROM versions WHERE key=? AND fingerprint=?", key, revision).Scan(&raw, &rev)
+		err = db.QueryRowContext(ctx, "SELECT record,fingerprint FROM versions WHERE key=? AND fingerprint=?", key, revision).Scan(&raw, &rev)
 		data = sql.NullString{}
 		start = sql.NullFloat64{}
 		end = sql.NullFloat64{}

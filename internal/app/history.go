@@ -26,7 +26,7 @@ func readHistoryPage[T any](ctx context.Context, a *App, q Query, statement stri
 	}
 	out.Generation = generation
 	args = append(args, limit+1, offset)
-	rows, err := a.Store.DB.QueryContext(ctx, statement+" LIMIT ? OFFSET ?", args...)
+	rows, err := a.Store.Read().QueryContext(ctx, statement+" LIMIT ? OFFSET ?", args...)
 	if err != nil {
 		return out, err
 	}
@@ -69,7 +69,7 @@ func (a *App) recordHistory(ctx context.Context, id string, options ...Query) (m
 	}
 	if strings.HasPrefix(id, "event:") {
 		var itemID string
-		if err := a.Store.DB.QueryRowContext(ctx, "SELECT item_id FROM events WHERE id=? AND kind NOT IN ('preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&itemID); err != nil {
+		if err := a.Store.Read().QueryRowContext(ctx, "SELECT item_id FROM events WHERE id=? AND kind NOT IN ('preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&itemID); err != nil {
 			return model.List[model.Record]{Items: []model.Record{}}, fault("not_found", "Event unavailable")
 		}
 		page, err := readHistoryPage[model.Event](ctx, a, q, "SELECT json FROM events WHERE item_id=? AND kind NOT IN ('preferences.update','source.changed') ORDER BY seq DESC", itemID)

@@ -115,7 +115,6 @@
 		return attachBottomSheetDismiss(sidebarEl, {
 			isEnabled: () =>
 				isOpen &&
-				!appStore.recorder.blocksNavigation &&
 				typeof window !== 'undefined' &&
 				window.innerWidth < 768,
 			handleSelector: '.sb-header',
@@ -145,7 +144,6 @@
 			isEnabled: () =>
 				isOpen &&
 				appStore.canGoBack &&
-				!appStore.recorder.blocksNavigation &&
 				!appStore.hasExitGuard('item-editor') &&
 				!backExiting,
 			onState: (next) => {
@@ -282,7 +280,6 @@
 	// Reset on navigation and when switching between details and editing.
 	$effect(() => {
 		void JSON.stringify(route);
-		void appStore.recorder.blocksNavigation;
 		void actions.render;
 		if (bodyEl) bodyEl.scrollTop = 0;
 	});
@@ -316,20 +313,19 @@
 	});
 
 	let showRecordNav = $derived(
-		!appStore.recorder.blocksNavigation &&
-			(activeRoute.kind === 'search' || activeRoute.kind === 'collection')
+		activeRoute.kind === 'search' || activeRoute.kind === 'collection'
 	);
 </script>
 
 <button
 	type="button"
 	class="sb-scrim"
-	class:is-open={isOpen && !appStore.recorder.blocksNavigation}
+	class:is-open={isOpen}
 	class:is-dragging-sheet={sheetState.dragging}
 	style:opacity={sheetState.dragging ? Math.max(0, 1 - sheetState.progress) : undefined}
 	aria-label="Close panel"
 	tabindex="-1"
-	inert={!isOpen || appStore.recorder.blocksNavigation || undefined}
+	inert={!isOpen || undefined}
 	onclick={close}
 ></button>
 
@@ -382,7 +378,7 @@
 				}}
 			>
 				<div class="sb-left">
-					{#if appStore.canGoBack && !appStore.recorder.blocksNavigation}
+					{#if appStore.canGoBack}
 						<button
 							type="button"
 							class="btn btn-icon"
@@ -398,17 +394,15 @@
 					{/if}
 				</div>
 				{@render actions.render?.()}
-				{#if !appStore.recorder.blocksNavigation}
-					<button
-						type="button"
-						class="btn btn-icon sb-close"
-						aria-label="Close sidebar"
-						title="Close (Esc)"
-						onclick={close}
-					>
-						<Icon name="x" size={15} />
-					</button>
-				{/if}
+				<button
+					type="button"
+					class="btn btn-icon sb-close"
+					aria-label="Close sidebar"
+					title="Close (Esc)"
+					onclick={close}
+				>
+					<Icon name="x" size={15} />
+				</button>
 			</header>
 
 			{#if showRecordNav}
@@ -422,7 +416,6 @@
 				style:transform={backState.active ? backTransform(backState.progress) : undefined}
 				style:border-radius={backState.active ? `${Math.round(backState.progress * 24)}px` : undefined}
 			>
-				{#if !appStore.recorder.blocksNavigation}
 				{#if content.component && appStore.ready}
 					<content.component route={activeRoute} />
 				{:else if content.failed}
@@ -441,7 +434,6 @@
 							label="Loading panel"
 						/>
 					</div>
-				{/if}
 				{/if}
 			</div>
 

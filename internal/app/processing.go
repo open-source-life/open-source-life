@@ -16,7 +16,7 @@ func (a *App) ProcessingSettings(ctx context.Context, id string) processing.Sett
 	value := struct {
 		Value processing.Settings `json:"value"`
 	}{Value: processing.Settings{DailyLimit: 12}}
-	if a.Store.DB.QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", "processing:"+id).Scan(&raw) == nil {
+	if a.Store.Read().QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", "processing:"+id).Scan(&raw) == nil {
 		json.Unmarshal([]byte(raw), &value)
 	}
 	return value.Value
@@ -43,7 +43,7 @@ func (a *App) ConfigureProcessing(ctx context.Context, id string, settings proce
 
 func (a *App) PublishProcessingResult(ctx context.Context, artifact processing.Artifact) error {
 	var n int
-	if err := a.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM processing_results WHERE id=?", artifact.ID).Scan(&n); err != nil {
+	if err := a.Store.Read().QueryRowContext(ctx, "SELECT count(*) FROM processing_results WHERE id=?", artifact.ID).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -89,10 +89,10 @@ func (a *App) processingResult(ctx context.Context, tx *sql.Tx, op model.Operati
 // Reusable results are addressed by the verified bytes, independent of host paths.
 func (a *App) CachedProcessingTranscript(ctx context.Context, mediaID, digest string) (model.Object, error) {
 	if digest == "" {
-		a.Store.DB.QueryRowContext(ctx, "SELECT json_extract(json,'$.sha256') FROM media WHERE id=?", mediaID).Scan(&digest)
+		return nil, sql.ErrNoRows
 	}
 	var raw string
-	if err := a.Store.DB.QueryRowContext(ctx, "SELECT json_extract(json,'$.value') FROM processing_results WHERE id=?", "transcript:"+digest).Scan(&raw); err != nil {
+	if err := a.Store.Read().QueryRowContext(ctx, "SELECT json_extract(json,'$.value') FROM processing_results WHERE id=?", "transcript:"+digest).Scan(&raw); err != nil {
 		return nil, err
 	}
 	var value model.Object
@@ -101,7 +101,7 @@ func (a *App) CachedProcessingTranscript(ctx context.Context, mediaID, digest st
 		return nil, err
 	}
 	var summary string
-	if a.Store.DB.QueryRowContext(ctx, "SELECT json_extract(json,'$.value.text') FROM processing_results WHERE id=?", "transcript-summary:"+digest).Scan(&summary) == nil {
+	if a.Store.Read().QueryRowContext(ctx, "SELECT json_extract(json,'$.value.text') FROM processing_results WHERE id=?", "transcript-summary:"+digest).Scan(&summary) == nil {
 		value["summary"] = summary
 	}
 	return value, nil

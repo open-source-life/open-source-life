@@ -63,7 +63,7 @@ func (a *App) Exports(ctx context.Context, owner bool) (model.List[Export], erro
 	if !owner {
 		q = "SELECT json FROM exports WHERE state='ready' ORDER BY rowid DESC LIMIT 50"
 	}
-	rows, err := a.Store.DB.QueryContext(ctx, q)
+	rows, err := a.Store.Read().QueryContext(ctx, q)
 	if err != nil {
 		return out, err
 	}
@@ -88,7 +88,7 @@ func (a *App) Exports(ctx context.Context, owner bool) (model.List[Export], erro
 func (a *App) Export(ctx context.Context, id string) (Export, string, error) {
 	var raw, path string
 	var e Export
-	err := a.Store.DB.QueryRowContext(ctx, "SELECT json,coalesce(private_path,'') FROM exports WHERE id=?", id).Scan(&raw, &path)
+	err := a.Store.Read().QueryRowContext(ctx, "SELECT json,coalesce(private_path,'') FROM exports WHERE id=?", id).Scan(&raw, &path)
 	if err != nil {
 		return e, "", fault("not_found", "Export unavailable")
 	}

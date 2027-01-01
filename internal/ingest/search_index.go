@@ -353,19 +353,7 @@ func (a *Archive) SyncSearchIndex(ctx context.Context) (int, error) {
 	var epoch string
 	var after int64
 	if err := a.index.QueryRowContext(ctx, "SELECT value FROM search_state WHERE key='journal_epoch'").Scan(&epoch); err != nil || epoch == "" {
-		var indexedRev, currentRev string
-		_ = a.index.QueryRowContext(ctx, "SELECT value FROM search_state WHERE key='checkpoint'").Scan(&indexedRev)
-		_ = a.records.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='revision'").Scan(&currentRev)
-		if currentRev != "" && currentRev == indexedRev {
-			return 0, nil
-		}
-		if err := a.BuildSearchIndex(ctx, nil); err != nil {
-			return 0, err
-		}
-		if err := a.BuildOverviewCache(ctx, nil); err != nil {
-			return 0, err
-		}
-		return 1, nil
+		return a.syncWithoutJournal(ctx)
 	}
 	if err := a.index.QueryRowContext(ctx, "SELECT value FROM search_state WHERE key='journal_sequence'").Scan(&after); err != nil {
 		return 0, err
@@ -501,6 +489,210 @@ func (a *Archive) SyncSearchIndex(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return count, tx.Commit()
+}
+
+// syncWithoutJournal incrementally reconciles search_documents, search_metadata,
+// overview_projection, and dirty overview_daily days when Records.sqlite has no
+// osl_change_journal (e.g. synced mesh nodes), avoiding full 700k-row rebuilds on
+// every revision bump.
+func (a *Archive) syncWithoutJournal(ctx context.Context) (int, error) {
+	var indexedRev, overviewRev, currentRev string
+	_ = a.index.QueryRowContext(ctx, "SELECT value FROM search_state WHERE key='checkpoint'").Scan(&indexedRev)
+	_ = a.index.QueryRowContext(ctx, "SELECT value FROM search_state WHERE key='overview_checkpoint'").Scan(&overviewRev)
+	_ = a.records.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='revision'").Scan(&currentRev)
+	overview, err := a.indexState(ctx, "overview_complete")
+	if err != nil {
+		return 0, err
+	}
+	if overview != "true" {
+		if err := a.BuildSearchIndex(ctx, nil); err != nil {
+			return 0, err
+		}
+		if err := a.BuildOverviewCache(ctx, nil); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
+	if currentRev != "" && currentRev == indexedRev && overviewRev == currentRev {
+		return 0, nil
+	}
+	if err := a.ensureOverviewStatistics(ctx); err != nil {
+		return 0, err
+	}
+	statsCurrent := a.overviewStatisticsCurrent(ctx)
+
+	type indexedState struct {
+		rev         string
+		startValid  bool
+		start       float64
+		hasOverview bool
+	}
+	existing := map[string]indexedState{}
+	existingRows, err := a.index.QueryContext(ctx, `
+		SELECT d.key, d.revision, m.start, (p.key IS NOT NULL)
+		FROM search_documents d
+		LEFT JOIN search_metadata m ON m.key = d.key
+		LEFT JOIN overview_projection p ON p.key = d.key`)
+	if err != nil {
+		return 0, err
+	}
+	for existingRows.Next() {
+		var key, rev string
+		var start sql.NullFloat64
+		var hasOv bool
+		if err = existingRows.Scan(&key, &rev, &start, &hasOv); err != nil {
+			existingRows.Close()
+			return 0, err
+		}
+		existing[key] = indexedState{rev: rev, startValid: start.Valid, start: start.Float64, hasOverview: hasOv}
+	}
+	err = existingRows.Err()
+	existingRows.Close()
+	if err != nil {
+		return 0, err
+	}
+
+	tx, err := a.records.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err = tx.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='revision'").Scan(&currentRev); err != nil {
+		return 0, err
+	}
+
+	var last int64
+	var totalCount int64
+	var changedKeys []string
+	for {
+		rows, e := tx.QueryContext(ctx, `
+			SELECT r.rowid, r.key, r.fingerprint, (i.key IS NOT NULL), i.start
+			FROM records r
+			LEFT JOIN timeline_index i ON i.key = r.key
+			WHERE r.rowid > ?
+			ORDER BY r.rowid
+			LIMIT 5000`, last)
+		if e != nil {
+			return 0, e
+		}
+		nRows := 0
+		for rows.Next() {
+			var rowID int64
+			var key, fp string
+			var hasIdx bool
+			var idxStart sql.NullFloat64
+			if e = rows.Scan(&rowID, &key, &fp, &hasIdx, &idxStart); e != nil {
+				rows.Close()
+				return 0, e
+			}
+			last = rowID
+			totalCount++
+			nRows++
+			old, found := existing[key]
+			if found {
+				delete(existing, key)
+			}
+			if !found || old.rev != fp || old.hasOverview != hasIdx || old.startValid != idxStart.Valid || (idxStart.Valid && old.start != idxStart.Float64) {
+				changedKeys = append(changedKeys, key)
+			}
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return 0, e
+		}
+		if nRows == 0 {
+			break
+		}
+	}
+
+	deletedKeys := make([]string, 0, len(existing))
+	for k := range existing {
+		deletedKeys = append(deletedKeys, k)
+	}
+
+	const batchSize = 500
+	for i := 0; i < len(changedKeys); i += batchSize {
+		endIdx := i + batchSize
+		if endIdx > len(changedKeys) {
+			endIdx = len(changedKeys)
+		}
+		target, e := a.index.BeginTx(ctx, nil)
+		if e != nil {
+			return 0, e
+		}
+		for _, key := range changedKeys[i:endIdx] {
+			if e = updateOverviewRecord(ctx, tx, target, key); e != nil {
+				target.Rollback()
+				return 0, e
+			}
+			var rev, title, text, label string
+			var from, to sql.NullFloat64
+			e = tx.QueryRowContext(ctx, "SELECT r.fingerprint,coalesce(json_extract(i.data,'$.title'),json_extract(r.record,'$.group_title'),''),coalesce(json_extract(r.record,'$.text'),''),coalesce(json_extract(i.data,'$.source'),r.source),i.start,i.end FROM records r LEFT JOIN timeline_index i ON i.key=r.key WHERE r.key=?", key).Scan(&rev, &title, &text, &label, &from, &to)
+			if errors.Is(e, sql.ErrNoRows) {
+				_, e = target.ExecContext(ctx, "DELETE FROM search_documents WHERE key=?", key)
+			} else if e == nil {
+				if _, e = target.ExecContext(ctx, "INSERT INTO search_documents(key,revision,title,text) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET revision=excluded.revision,title=excluded.title,text=excluded.text", key, rev, title, text); e == nil {
+					_, e = target.ExecContext(ctx, "INSERT OR REPLACE INTO search_metadata SELECT key,rowid,?,?,? FROM search_documents WHERE key=?", label, from, to, key)
+				}
+			}
+			if e != nil {
+				target.Rollback()
+				return 0, e
+			}
+		}
+		if e = target.Commit(); e != nil {
+			return 0, e
+		}
+	}
+
+	for i := 0; i < len(deletedKeys); i += batchSize {
+		endIdx := i + batchSize
+		if endIdx > len(deletedKeys) {
+			endIdx = len(deletedKeys)
+		}
+		target, e := a.index.BeginTx(ctx, nil)
+		if e != nil {
+			return 0, e
+		}
+		for _, key := range deletedKeys[i:endIdx] {
+			if _, e = target.ExecContext(ctx, "DELETE FROM overview_projection WHERE key=?", key); e != nil {
+				target.Rollback()
+				return 0, e
+			}
+			if _, e = target.ExecContext(ctx, "DELETE FROM search_documents WHERE key=?", key); e != nil {
+				target.Rollback()
+				return 0, e
+			}
+		}
+		if e = target.Commit(); e != nil {
+			return 0, e
+		}
+	}
+
+	target, err := a.index.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer target.Rollback()
+	if statsCurrent && (len(changedKeys) > 0 || len(deletedKeys) > 0) {
+		if err = a.refreshOverviewStatisticsTx(ctx, target); err != nil {
+			return 0, err
+		}
+	}
+	if _, err = target.ExecContext(ctx,
+		"INSERT OR REPLACE INTO search_state VALUES('checkpoint',?),('overview_checkpoint',?),('count',?),('search_metadata_complete','true')",
+		currentRev, currentRev, fmt.Sprint(totalCount),
+	); err != nil {
+		return 0, err
+	}
+	if err = target.Commit(); err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(changedKeys) + len(deletedKeys), nil
 }
 
 func (a *Archive) indexedPageKeys(ctx context.Context, q Query, c cursor) ([]string, bool, error) {

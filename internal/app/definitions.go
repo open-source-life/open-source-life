@@ -37,7 +37,7 @@ func lookupDefinition(ctx context.Context, q definitionReader, id string, versio
 }
 
 func (a *App) Definition(ctx context.Context, id string, version int, revision string) (model.Definition, error) {
-	return lookupDefinition(ctx, a.Store.DB, id, version, revision)
+	return lookupDefinition(ctx, a.Store.Read(), id, version, revision)
 }
 
 func storeDefinitionTx(ctx context.Context, tx *sql.Tx, d model.Definition, current bool, hlc ...string) (model.Definition, error) {
@@ -73,7 +73,7 @@ func (a *App) StoreDefinition(ctx context.Context, d model.Definition) error {
 	}
 	// Fast read-only check avoids opening unnecessary write transactions at boot
 	// when the imported/bundled definition revision is already registered.
-	if old, err := lookupDefinition(ctx, a.Store.DB, d.ID, 0, ""); err == nil && old.Revision == calculated {
+	if old, err := lookupDefinition(ctx, a.Store.Read(), d.ID, 0, ""); err == nil && old.Revision == calculated {
 		return nil
 	}
 	a.mu.Lock()

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import type {
 		AuthoredItem,
 		HistoricalUnavailableInfo,
@@ -90,6 +90,17 @@
 
 	let abortCtrl: AbortController | null = null;
 	let loadedKey: string | null = null;
+	let activeKey: string | null = null;
+	let inFlight = false;
+	let pendingRefresh = false;
+
+	onDestroy(() => {
+		abortCtrl?.abort();
+		abortCtrl = null;
+		activeKey = null;
+		inFlight = false;
+		pendingRefresh = false;
+	});
 
 	let isLatestRevision = $derived(
 		Boolean(
@@ -309,6 +320,9 @@
 		const requestRevision = revision;
 		const requestKey = JSON.stringify([requestMode, requestId, requestRevision ?? null]);
 		const refreshing = loadedKey === requestKey;
+		activeKey = requestKey;
+		inFlight = true;
+		pendingRefresh = false;
 
 		loading = true;
 		errorMsg = null;
@@ -319,13 +333,26 @@
 		// the sidebar's scroll height and destroys disclosure/media state.
 		if (!refreshing) {
 			loadedKey = null;
-			item = null;
-			record = null;
 			exactDef = undefined;
 			history = [];
 			historyNextCursor = null;
 			recordHistory = [];
 			recordHistoryNextCursor = null;
+			if (requestMode === 'item') {
+				const cached = appStore.findCachedItem(requestId, requestRevision);
+				const cachedDef = cached
+					? definitionForReference(appStore.streamsById.get(cached.stream_id), cached.definition_revision, undefined)
+					: undefined;
+				item = cached && (!cached.definition_revision || cachedDef) ? cached : null;
+				record = null;
+			} else {
+				const cached = appStore.findCachedRecord(requestId, requestRevision);
+				const cachedDef = cached
+					? definitionForReference(appStore.streamsById.get(cached.stream_id), cached.definition_revision, undefined)
+					: undefined;
+				record = cached && (!cached.definition_revision || cachedDef) ? cached : null;
+				item = null;
+			}
 		}
 		const historyCount = history.length;
 		const recordHistoryCount = recordHistory.length;
@@ -335,7 +362,7 @@
 				const fetched = await appStore.api.getItem(requestId, requestRevision, ctrl.signal);
 				if (ctrl.signal.aborted) return;
 				const defRev = fetched.definition_revision;
-				definitionLoading = !refreshing && Boolean(defRev);
+				definitionLoading = !refreshing && !item && Boolean(defRev);
 				const resolved = defRev ? await appStore.resolveStreamDefinition(fetched.stream_id, defRev) : undefined;
 				if (ctrl.signal.aborted) return;
 				// Publish the content and its renderer together, without a temporary fallback.
@@ -343,6 +370,7 @@
 				item = fetched;
 				loadedKey = requestKey;
 				definitionLoading = false;
+				loading = false;
 				const itemDef = definitionForReference(appStore.streamsById.get(fetched.stream_id), defRev, exactDef);
 				if (initialEditPending && !requestRevision && appStore.canEdit && hasCapability(itemDef, 'update')) {
 					initialEditPending = false;
@@ -365,13 +393,14 @@
 				const fetched = await appStore.api.getRecord(requestId, requestRevision, ctrl.signal);
 				if (ctrl.signal.aborted) return;
 				const defRev = fetched.definition_revision;
-				definitionLoading = !refreshing && Boolean(defRev);
+				definitionLoading = !refreshing && !record && Boolean(defRev);
 				const resolved = defRev ? await appStore.resolveStreamDefinition(fetched.stream_id, defRev) : undefined;
 				if (ctrl.signal.aborted) return;
 				exactDef = resolved;
 				record = fetched;
 				loadedKey = requestKey;
 				definitionLoading = false;
+				loading = false;
 				try {
 					const hist = await loadVisiblePages((cursor) => appStore.api.getRecordHistory(requestId, cursor, 40, ctrl.signal), recordHistoryCount, ctrl.signal);
 					if (!ctrl.signal.aborted) {
@@ -394,9 +423,16 @@
 				errorMsg = appStore.describeError(err);
 			}
 		} finally {
-			if (!ctrl.signal.aborted) {
-				loading = false;
-				definitionLoading = false;
+			if (abortCtrl === ctrl) {
+				inFlight = false;
+				if (!ctrl.signal.aborted) {
+					loading = false;
+					definitionLoading = false;
+					if (pendingRefresh && !editing && activeKey === requestKey) {
+						pendingRefresh = false;
+						void load();
+					}
+				}
 			}
 		}
 	}
@@ -413,13 +449,29 @@
 	});
 
 	$effect(() => {
-		const _deps = [mode, id, revision, mode === 'record' ? appStore.recordRefreshSignal : appStore.refreshSignal];
-		void _deps;
-		if (!editing) {
-			// The loaded content is not a dependency of the request that updates it.
-			untrack(() => { void load(); });
+		const requestMode = mode;
+		const requestId = id;
+		const requestRevision = revision;
+		const _signal = requestMode === 'record' ? appStore.recordRefreshSignal : appStore.refreshSignal;
+		void _signal;
+		const requestKey = JSON.stringify([requestMode, requestId, requestRevision ?? null]);
+		if (editing) {
+			if (inFlight && abortCtrl) {
+				abortCtrl.abort();
+				inFlight = false;
+				pendingRefresh = false;
+			}
+			return;
 		}
-		return () => abortCtrl?.abort();
+		untrack(() => {
+			if (inFlight && abortCtrl && !abortCtrl.signal.aborted && activeKey === requestKey) {
+				// Never cancel an in-flight load for the same item/record on a background
+				// SSE invalidation burst; coalesce into one quiet refresh after it completes.
+				pendingRefresh = true;
+				return;
+			}
+			void load();
+		});
 	});
 
 	async function handleStatusTransition(nextStatus: string) {
@@ -473,7 +525,7 @@
 	}
 
 	async function loadMoreHistory() {
-		if (loading || loadingMoreHistory) return;
+		if (loading || inFlight || loadingMoreHistory) return;
 		const ctrl = abortCtrl;
 		if (!ctrl || ctrl.signal.aborted) return;
 		const requestId = id;

@@ -28,8 +28,21 @@ var migrations embed.FS
 const schemaChecksumMetaKey = "schema_sha256"
 
 type Store struct {
-	DB  *sql.DB
-	Dir string
+	DB     *sql.DB
+	ReadDB *sql.DB
+	Dir    string
+}
+
+// Read returns the concurrent read-only WAL pool so HTTP/UI reads never queue
+// behind background mesh or collector write transactions.
+func (s *Store) Read() *sql.DB {
+	if s != nil && s.ReadDB != nil {
+		return s.ReadDB
+	}
+	if s == nil {
+		return nil
+	}
+	return s.DB
 }
 
 func Open(ctx context.Context, dir string) (*Store, error) {
@@ -70,7 +83,21 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 	os.Chmod(path, 0600)
-	return &Store{DB: db, Dir: dir}, nil
+	ru := url.URL{Scheme: "file", Path: path}
+	rq := ru.Query()
+	rq.Add("_pragma", "query_only(ON)")
+	rq.Add("_pragma", "busy_timeout(15000)")
+	rq.Add("_pragma", "cache_size(-16384)")
+	rq.Add("_pragma", "temp_store(MEMORY)")
+	ru.RawQuery = rq.Encode()
+	readDB, err := sql.Open("sqlite", ru.String())
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(8)
+	readDB.SetMaxIdleConns(8)
+	return &Store{DB: db, ReadDB: readDB, Dir: dir}, nil
 }
 
 func schemaChecksum() (string, error) {
@@ -1271,7 +1298,18 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func (s *Store) Close() error { return s.DB.Close() }
+func (s *Store) Close() error {
+	var first error
+	if s.ReadDB != nil {
+		first = s.ReadDB.Close()
+	}
+	if s.DB != nil {
+		if err := s.DB.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
 
 // Backup uses SQLite's online-consistent VACUUM INTO snapshot, not a live file copy.
 func (s *Store) Backup(ctx context.Context, path string) error {

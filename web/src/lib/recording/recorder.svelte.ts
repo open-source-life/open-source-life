@@ -58,7 +58,6 @@ export class QuickRecorder {
 	progress = $state(0);
 	busy = $derived(['recovering', 'requesting', 'recording', 'stopping', 'saving'].includes(this.state));
 	needsAttention = $derived(this.state !== 'idle' && this.state !== 'recovering');
-	blocksNavigation = $derived(['requesting', 'recording', 'stopping', 'saving'].includes(this.state) || this.pending !== null);
 	private media: MediaRecorder | null = null;
 	private timer?: ReturnType<typeof setInterval>;
 	private checkpointTimer?: ReturnType<typeof setTimeout>;
@@ -324,6 +323,20 @@ export class QuickRecorder {
 		if (this.busy || this.pending) return;
 		this.error = '';
 		this.state = 'idle';
+	}
+
+	async discardPending(): Promise<void> {
+		if (this.busy || !this.pending) return;
+		const id = this.pending.id;
+		this.completed.add(id);
+		await this.backup.remove(id).catch(() => {});
+		this.pending = null;
+		this.error = '';
+		this.elapsedMs = 0;
+		this.progress = 0;
+		this.state = 'idle';
+		this.mode = 'video';
+		await this.restore();
 	}
 
 	private release() {

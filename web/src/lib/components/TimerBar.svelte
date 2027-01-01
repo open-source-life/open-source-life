@@ -33,7 +33,6 @@
 	});
 
 	function openTimeTracker() {
-		if (appStore.recorder.blocksNavigation) return;
 		const draft = !activeTimer ? description.trim() : '';
 		if (draft) description = '';
 		inputFocused = false;

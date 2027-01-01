@@ -405,7 +405,7 @@ describe('shared recording save', () => {
 		store.destroy();
 	});
 
-	it.each(['requesting', 'recording', 'stopping', 'saving', 'error'] as const)('blocks every sidebar exit while %s', (state) => {
+	it.each(['requesting', 'recording', 'stopping', 'saving', 'error'] as const)('keeps sidebar navigation responsive while %s', (state) => {
 		const store = new AppStore();
 		recorder = store.recorder;
 		store.openSidebar({ kind: 'search' });
@@ -413,16 +413,43 @@ describe('shared recording save', () => {
 		recorder.state = state;
 		if (state === 'error') recorder.pending = { id: 'pending', mode: 'audio', startedAt: new Date().toISOString(), durationMs: 1,
 			file: new File(['audio'], 'audio.webm', { type: 'audio/webm' }) };
-		const before = JSON.stringify(store.sidebarStack);
-		store.closeSidebar(); // Close, Escape, and the active toolbar tab all use this.
+		store.openSidebar({ kind: 'sync' });
+		expect(store.sidebar).toEqual({ kind: 'sync' });
+		store.openSidebar({ kind: 'item', itemId: 'item-1' });
+		expect(store.sidebar).toEqual({ kind: 'item', itemId: 'item-1' });
 		store.goBackSidebar();
-		store.openSidebar({ kind: 'search' });
-		expect(JSON.stringify(store.sidebarStack)).toBe(before);
-		recorder.pending = null;
-		recorder.state = 'idle';
+		expect(store.sidebar).toEqual({ kind: 'sync' });
 		store.closeSidebar();
 		expect(store.sidebar.kind).toBe('closed');
 		store.destroy();
+	});
+
+	it('discards a pending recovered recording, removes its backup, and surfaces any next backup', async () => {
+		const backup = recordingBackup('discard-pending');
+		await backup.put({
+			id: 'rec-1',
+			mode: 'audio',
+			startedAt: '2026-12-28T10:00:00.000Z',
+			durationMs: 3000,
+			file: new File(['first'], '2026-12-28-10-00-00.m4a', { type: 'audio/mp4' })
+		});
+		await backup.put({
+			id: 'rec-2',
+			mode: 'audio',
+			startedAt: '2026-12-28T10:05:00.000Z',
+			durationMs: 5000,
+			file: new File(['second'], '2026-12-28-10-05-00.m4a', { type: 'audio/mp4' })
+		});
+		recorder = new QuickRecorder(vi.fn(), backup);
+		await recorder.restore();
+		expect(recorder.pending?.id).toBe('rec-1');
+		await recorder.discardPending();
+		expect(recorder.pending?.id).toBe('rec-2');
+		expect((await backup.list()).map((r) => r.id)).toEqual(['rec-2']);
+		await recorder.discardPending();
+		expect(recorder.pending).toBeNull();
+		expect(recorder.state).toBe('idle');
+		expect(await backup.list()).toEqual([]);
 	});
 
 	it('does not request capture for a visitor or when uploads are disabled', () => {

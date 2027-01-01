@@ -10,13 +10,9 @@ import (
 	"github.com/open-source-life/open-source-life/internal/model"
 )
 
-// compactProjection retains sufficient input for the same count/metric functions
+// compactProjectionObject retains sufficient input for the same count/metric functions
 // used by live overview, omitting long text/media previews from the range index.
-func compactProjection(raw string) (string, error) {
-	p, e := decode(raw)
-	if e != nil {
-		return "", e
-	}
+func compactProjectionObject(p model.Object) (string, error) {
 	out := model.Object{}
 	for _, key := range []string{"group", "metrics", "skipMetrics", "dense", "unscheduled", "mirrorOf"} {
 		if v, ok := p[key]; ok {
@@ -25,6 +21,14 @@ func compactProjection(raw string) (string, error) {
 	}
 	b, e := json.Marshal(out)
 	return string(b), e
+}
+
+func compactProjection(raw string) (string, error) {
+	p, e := decode(raw)
+	if e != nil {
+		return "", e
+	}
+	return compactProjectionObject(p)
 }
 func (a *Archive) OverviewCacheReady(ctx context.Context) bool {
 	if a.index == nil {
@@ -44,7 +48,12 @@ func (a *Archive) BuildOverviewCache(ctx context.Context, progress func(int64)) 
 	if _, e := a.index.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS overview_projection(key TEXT PRIMARY KEY,source TEXT NOT NULL,start REAL,end REAL,entity TEXT,kind TEXT,observed TEXT,data TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS overview_dates ON overview_projection(start,source);
  CREATE INDEX IF NOT EXISTS overview_entities ON overview_projection(entity,observed);
- INSERT OR REPLACE INTO search_state VALUES('overview_complete','false');DELETE FROM search_state WHERE key='overview_daily_version';DELETE FROM overview_projection;`); e != nil {
+ DROP TRIGGER IF EXISTS overview_dirty_insert;
+ DROP TRIGGER IF EXISTS overview_dirty_delete;
+ DROP TRIGGER IF EXISTS overview_dirty_update;
+ DELETE FROM search_state WHERE key IN ('overview_daily_version','overview_statistics_schema');
+ INSERT OR REPLACE INTO search_state VALUES('overview_complete','false');
+ DELETE FROM overview_projection;`); e != nil {
 		return e
 	}
 	tx, e := a.records.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -112,7 +121,7 @@ func (a *Archive) BuildOverviewCache(ctx context.Context, progress func(int64)) 
 				}
 			}
 
-			compact, e := compactProjection(r.data)
+			compact, e := compactProjectionObject(p)
 			if e != nil {
 				target.Rollback()
 				return e
@@ -153,17 +162,32 @@ func (a *Archive) BuildOverviewCache(ctx context.Context, progress func(int64)) 
 	if e != nil {
 		return e
 	}
-	for _, key := range missingKeys {
-		var label string
-		var start, end sql.NullFloat64
-		e = tx.QueryRowContext(ctx, "SELECT coalesce(json_extract(i.data,'$.source'),r.source),i.start,i.end FROM records r LEFT JOIN timeline_index i ON i.key=r.key WHERE r.key=?", key).Scan(&label, &start, &end)
-		if errors.Is(e, sql.ErrNoRows) {
-			continue
+	for i := 0; i < len(missingKeys); i += 1000 {
+		endIdx := i + 1000
+		if endIdx > len(missingKeys) {
+			endIdx = len(missingKeys)
 		}
+		target, e := a.index.BeginTx(ctx, nil)
 		if e != nil {
 			return e
 		}
-		if _, e = a.index.ExecContext(ctx, "INSERT OR REPLACE INTO search_metadata SELECT key,rowid,?,?,? FROM search_documents WHERE key=?", label, start, end, key); e != nil {
+		for _, key := range missingKeys[i:endIdx] {
+			var label string
+			var start, end sql.NullFloat64
+			e = tx.QueryRowContext(ctx, "SELECT coalesce(json_extract(i.data,'$.source'),r.source),i.start,i.end FROM records r LEFT JOIN timeline_index i ON i.key=r.key WHERE r.key=?", key).Scan(&label, &start, &end)
+			if errors.Is(e, sql.ErrNoRows) {
+				continue
+			}
+			if e != nil {
+				target.Rollback()
+				return e
+			}
+			if _, e = target.ExecContext(ctx, "INSERT OR REPLACE INTO search_metadata SELECT key,rowid,?,?,? FROM search_documents WHERE key=?", label, start, end, key); e != nil {
+				target.Rollback()
+				return e
+			}
+		}
+		if e = target.Commit(); e != nil {
 			return e
 		}
 	}

@@ -65,10 +65,12 @@ func (a *Archive) Slots(ctx context.Context, q Query) ([]model.Object, error) {
 				"SELECT i.source,i.start,i.end FROM overview_projection i WHERE "+currentProjection+" AND i.start>=? AND i.start<? AND coalesce(json_extract(i.data,'$.unscheduled'),0)=0 AND NOT (coalesce(json_extract(i.data,'$.dense'),0)=1 AND coalesce(json_array_length(i.data,'$.metrics'),0)>0 AND coalesce(json_extract(i.data,'$.skipMetrics'),0)=0)"+sf+" ORDER BY i.start LIMIT 8000",
 				args...)
 		} else {
+			idxSF, idxSA := a.sourceIndexFilter(q, "json_extract(i.data,'$.source')")
 			sf, sa := a.sourceFilter(q, "coalesce(json_extract(i.data,'$.source'),r.source)")
-			args := append([]any{float64(recordBound(q.Start)), float64(recordBound(q.End))}, sa...)
+			args := append([]any{float64(recordBound(q.Start)), float64(recordBound(q.End))}, idxSA...)
+			args = append(args, sa...)
 			rows, err = a.records.QueryContext(ctx,
-				"SELECT coalesce(json_extract(i.data,'$.source'),r.source),i.start,i.end FROM timeline_index i INDEXED BY timeline_dates CROSS JOIN records r ON r.key=i.key WHERE "+currentRecordProjection+" AND i.start>=? AND i.start<? AND i.data IS NOT NULL AND coalesce(json_extract(i.data,'$.unscheduled'),0)=0 AND NOT (coalesce(json_extract(i.data,'$.dense'),0)=1 AND coalesce(json_array_length(i.data,'$.metrics'),0)>0 AND coalesce(json_extract(i.data,'$.skipMetrics'),0)=0)"+sf+" ORDER BY i.start LIMIT 8000",
+				"SELECT coalesce(json_extract(i.data,'$.source'),r.source),i.start,i.end FROM timeline_index i INDEXED BY timeline_dates CROSS JOIN records r ON r.key=i.key WHERE "+currentRecordProjection+" AND i.start>=? AND i.start<? AND i.data IS NOT NULL AND coalesce(json_extract(i.data,'$.unscheduled'),0)=0 AND NOT (coalesce(json_extract(i.data,'$.dense'),0)=1 AND coalesce(json_array_length(i.data,'$.metrics'),0)>0 AND coalesce(json_extract(i.data,'$.skipMetrics'),0)=0)"+idxSF+sf+" ORDER BY i.start LIMIT 8000",
 				args...)
 		}
 		if err != nil {

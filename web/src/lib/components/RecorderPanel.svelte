@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { appStore } from '../state/store.svelte';
+	import ConfirmSheet from './ConfirmSheet.svelte';
 	import Icon from './Icon.svelte';
 	import Progress from './Progress.svelte';
 
 	const recorder = appStore.recorder;
 	let preview = $state<HTMLVideoElement>();
+	let discardSheet = $state<ConfirmSheet>();
 	let downloadUrl = $state('');
 	let previewRatio = $state<number | null>(null);
 	let savedRatio = $state<number | null>(null);
@@ -114,6 +116,15 @@
 				</div>
 			{:else if recorder.pending}
 				<div class="rec-actions">
+					<button
+						type="button"
+						class="btn btn-subtle btn-icon"
+						aria-label="Discard recording"
+						title="Discard recording"
+						onclick={() => discardSheet?.requestExit(() => void recorder.discardPending())}
+					>
+						<Icon name="trash" size={16} />
+					</button>
 					<a
 						class="btn btn-subtle btn-icon rec-dl"
 						href={downloadUrl}
@@ -147,6 +158,16 @@
 		{/if}
 	</section>
 {/if}
+
+<ConfirmSheet
+	bind:this={discardSheet}
+	active={Boolean(recorder.pending)}
+	title="Discard recording?"
+	message="This unsaved recording will be permanently removed from this device."
+	dirty={true}
+	confirmLabel="Discard"
+	cancelLabel="Keep"
+/>
 
 <style>
 	.recorder {

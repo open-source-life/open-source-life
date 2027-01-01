@@ -387,3 +387,30 @@ func openRawTestDB(t *testing.T, ctx context.Context, ddl string) *sql.DB {
 	}
 	return db
 }
+
+func TestReadPoolDoesNotBlockBehindWriteTransaction(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.DB.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES('probe','ok')"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES('pending','uncommitted')"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read pool must complete immediately while the single writer connection holds an open write tx.
+	var got string
+	if err := store.Read().QueryRowContext(ctx, "SELECT value FROM meta WHERE key='probe'").Scan(&got); err != nil || got != "ok" {
+		t.Fatalf("read pool blocked or failed during open write tx: got=%q err=%v", got, err)
+	}
+}

@@ -28,6 +28,7 @@
 	import ProjectPicker from './ProjectPicker.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Skeleton from './Skeleton.svelte';
+	import TimePicker from './TimePicker.svelte';
 	import TimerRecentChips from './TimerRecentChips.svelte';
 	import TimerTimeAction from './TimerTimeAction.svelte';
 
@@ -1011,26 +1012,28 @@
 					<DatePicker bind:value={manualDate} ariaLabel="Entry date" timezone={localTimezone} />
 				</div>
 				<div class="time-fields-row">
-					<label class="tf-item">
+					<div class="tf-item">
 						<span class="tf-label">Start</span>
-						<input
-							type="text"
-							class="input tabular"
-							placeholder="09:00"
+						<TimePicker
 							bind:value={manualStart}
-							onblur={syncManualFromTimes}
+							ariaLabel="Start time"
+							placeholder="09:00"
+							onchange={() => {
+								manualExactStartMs = null;
+								syncManualFromTimes();
+							}}
 						/>
-					</label>
-					<label class="tf-item">
+					</div>
+					<div class="tf-item">
 						<span class="tf-label">End</span>
-						<input
-							type="text"
-							class="input tabular"
-							placeholder="09:30"
+						<TimePicker
 							bind:value={manualEnd}
-							onblur={syncManualFromTimes}
+							align="right"
+							ariaLabel="End time"
+							placeholder="09:30"
+							onchange={syncManualFromTimes}
 						/>
-					</label>
+					</div>
 					<label class="tf-item">
 						<span class="tf-label">Duration</span>
 						<input
@@ -1393,26 +1396,29 @@
 				<DatePicker bind:value={editDate} ariaLabel="Edit date" timezone={localTimezone} />
 			</div>
 			<div class="time-fields-row">
-				<label class="tf-item">
+				<div class="tf-item">
 					<span class="tf-label">Start</span>
-					<input
-						type="text"
-						class="input tabular"
+					<TimePicker
 						bind:value={editStart}
-						oninput={() => (editExactStartMs = null)}
-						onblur={syncEditFromTimes}
+						ariaLabel="Edit start time"
+						placeholder="09:00"
+						onchange={() => {
+							editExactStartMs = null;
+							syncEditFromTimes();
+						}}
 					/>
-				</label>
-				<label class="tf-item">
+				</div>
+				<div class="tf-item">
 					<span class="tf-label">End</span>
-					<input
-						type="text"
-						class="input tabular"
-						placeholder="Running"
+					<TimePicker
 						bind:value={editEnd}
-						onblur={syncEditFromTimes}
+						align="right"
+						ariaLabel="Edit end time"
+						placeholder="Running"
+						clearable={true}
+						onchange={syncEditFromTimes}
 					/>
-				</label>
+				</div>
 				<label class="tf-item">
 					<span class="tf-label">Duration</span>
 					<input
@@ -2008,12 +2014,16 @@
 	}
 
 	.time-fields :global(.input),
-	.time-fields :global(.dp-input-btn) {
+	.time-fields :global(.dp-input-btn),
+	.time-fields :global(.tp-input-btn) {
 		min-height: var(--btn-h-sm);
 		height: var(--btn-h-sm);
-		padding: 0 12px;
+		padding: 0 10px;
 		font-size: 14px;
-		border-radius: var(--radius-md);
+	}
+
+	.time-fields :global(.input) {
+		border-radius: var(--radius-pill);
 	}
 
 	.notes-area {

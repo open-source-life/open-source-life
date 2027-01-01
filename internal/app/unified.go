@@ -413,9 +413,9 @@ func (a *App) ReadUnifiedRecord(ctx context.Context, archive *ingest.Archive, id
 			cached := []model.Object{}
 			for _, attachment := range v.Media {
 				data, e := a.CachedProcessingTranscript(ctx, attachment.ID, attachment.SHA256)
-				if e != nil {
-					if location, locErr := archive.MediaLocation(ctx, attachment.ID); locErr == nil {
-						data, e = archive.CachedTranscript(ctx, location.Path)
+				if e != nil && attachment.Local {
+					if mediaPath, locErr := archive.ResolveRecordMediaPath(v, attachment.ID); locErr == nil {
+						data, e = archive.CachedTranscript(ctx, mediaPath)
 					}
 				}
 				if e != nil {

@@ -3,14 +3,23 @@ package mesh
 import (
 	"context"
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 )
 
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 func (n *Node) authorPublicKey(ctx context.Context, author string) (ed25519.PublicKey, error) {
-	rows, err := n.db.QueryContext(ctx,
+	return authorPublicKeyFrom(ctx, n.db, author)
+}
+
+func authorPublicKeyFrom(ctx context.Context, q queryer, author string) (ed25519.PublicKey, error) {
+	rows, err := q.QueryContext(ctx,
 		"SELECT payload FROM mesh_ops WHERE kind='identity' AND author=? ORDER BY seq ASC",
 		author,
 	)
@@ -70,69 +79,124 @@ func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, l
 	applied := 0
 	var insertedCount, maxInsertedSeq int64
 	projectedLive := false
+	resetLocalHead := false
+
+	// Cache verified author keys within the batch so 500-op backfill batches
+	// do not re-query and re-parse the author's identity op 500 times.
+	authorPubs := make(map[string]ed25519.PublicKey, 4)
+	var tx *sql.Tx
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	ensureTx := func() error {
+		if tx != nil {
+			return nil
+		}
+		var err error
+		tx, err = n.db.BeginTx(ctx, nil)
+		return err
+	}
+	flushTx := func() error {
+		if tx == nil {
+			return nil
+		}
+		err := tx.Commit()
+		tx = nil
+		if err == nil && resetLocalHead {
+			n.writeMu.Lock()
+			n.headPublicOpResolved = false
+			n.writeMu.Unlock()
+			resetLocalHead = false
+		}
+		return err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, op := range ops {
 		if op.ID == "" {
+			_ = flushTx()
 			return applied, errors.New("missing operation id")
 		}
+		if err := ensureTx(); err != nil {
+			return applied, err
+		}
 		var exists int
-		if n.db.QueryRowContext(ctx, "SELECT count(*) FROM mesh_ops WHERE id=?", op.ID).Scan(&exists) == nil && exists > 0 {
+		if tx.QueryRowContext(ctx, "SELECT count(*) FROM mesh_ops WHERE id=?", op.ID).Scan(&exists) == nil && exists > 0 {
 			n.clearPendingLiveOp(op.ID)
 			continue
 		}
 		var pub ed25519.PublicKey
 		if op.IsGenesisIdentity() {
 			var existingGenesis string
-			err := n.db.QueryRowContext(ctx,
+			err := tx.QueryRowContext(ctx,
 				"SELECT id FROM mesh_ops WHERE kind='identity' AND author=? AND prev='' LIMIT 1",
 				op.Author,
 			).Scan(&existingGenesis)
 			if err == nil && existingGenesis != op.ID {
+				_ = flushTx()
 				return applied, fmt.Errorf("duplicate genesis identity for author %s", op.Author)
 			}
 		} else {
-			var err error
-			pub, err = n.authorPublicKey(ctx, op.Author)
-			if err != nil {
-				if liveMode {
-					// Author's genesis identity hasn't arrived yet; skip on the
-					// opportunistic live lane and let backfill deliver it.
-					continue
+			if cached, ok := authorPubs[op.Author]; ok {
+				pub = cached
+			} else {
+				var err error
+				pub, err = authorPublicKeyFrom(ctx, tx, op.Author)
+				if err != nil {
+					if liveMode {
+						// Author's genesis identity hasn't arrived yet; skip on the
+						// opportunistic live lane and let backfill deliver it.
+						continue
+					}
+					_ = flushTx()
+					return applied, err
 				}
-				return applied, err
+				authorPubs[op.Author] = pub
 			}
 		}
 		if err := VerifyOp(op, pub); err != nil {
+			_ = flushTx()
 			return applied, err
 		}
 		if op.Kind == KindIdentity && !op.IsGenesisIdentity() {
 			var idp IdentityPayload
 			if err := json.Unmarshal(op.Payload, &idp); err != nil {
+				_ = flushTx()
 				return applied, fmt.Errorf("invalid identity rebind payload: %w", err)
 			}
 			if _, err := ParsePublicKey(idp.PublicKey); err != nil {
+				_ = flushTx()
 				return applied, fmt.Errorf("invalid identity rebind public key: %w", err)
 			}
 		}
 		// Enforce unbroken per-author hash chain and reject equivocation forks for public ops.
 		if IsPublicKind(op.Kind) && !op.IsGenesisIdentity() {
 			if op.Prev == "" {
+				_ = flushTx()
 				return applied, fmt.Errorf("non-genesis public op %s missing prev link", op.ID)
 			}
 			var parentExists int
-			if err := n.db.QueryRowContext(ctx,
+			if err := tx.QueryRowContext(ctx,
 				"SELECT count(*) FROM mesh_ops WHERE id=? AND author=? AND kind IN "+publicKindsSQL,
 				op.Prev, op.Author,
 			).Scan(&parentExists); err != nil {
+				_ = flushTx()
 				return applied, err
 			}
 			if parentExists == 0 {
 				if !liveMode {
+					_ = flushTx()
 					return applied, fmt.Errorf("chain discontinuity for author %s: missing prev %s", op.Author, op.Prev)
 				}
 				// On the priority live lane, project validly Ed25519-signed item.put ops
 				// (including running/stopped timers) immediately even if the author's
 				// archive backfill hasn't delivered op.Prev into mesh_ops yet.
 				if op.Kind == KindItemPut && !n.hasPendingLiveOp(op.ID) {
+					if err := flushTx(); err != nil {
+						return applied, err
+					}
 					if n.AllowsOp(op.Kind, op.EntityID, op.Payload) && n.applyOp != nil {
 						if err := n.applyOp(ctx, op); err != nil {
 							return applied, err
@@ -146,11 +210,12 @@ func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, l
 				continue
 			}
 			var existingID string
-			err := n.db.QueryRowContext(ctx,
+			err := tx.QueryRowContext(ctx,
 				"SELECT id FROM mesh_ops WHERE prev=? AND prev != '' AND author=? AND kind IN "+publicKindsSQL+" LIMIT 1",
 				op.Prev, op.Author,
 			).Scan(&existingID)
 			if err == nil && existingID != op.ID {
+				_ = flushTx()
 				return applied, fmt.Errorf("equivocation detected for author %s at prev %s", op.Author, op.Prev)
 			}
 		}
@@ -161,9 +226,21 @@ func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, l
 			continue
 		}
 		// A failed transfer must leave the operation eligible for re-delivery.
+		// Flush the SQLite transaction before any remote HTTP blob fetch.
 		if allowed && op.Kind == KindWikiFile {
-			if err := n.maybePullBlob(ctx, op, fromPeerURL); err != nil {
+			if wantSHA, ok, err := extractWikiBlobSHA(op); err != nil {
+				_ = flushTx()
 				return applied, err
+			} else if ok && (n.hasBlob == nil || !n.hasBlob(wantSHA)) {
+				if err := flushTx(); err != nil {
+					return applied, err
+				}
+				if err := n.maybePullBlob(ctx, op, fromPeerURL); err != nil {
+					return applied, err
+				}
+				if err := ensureTx(); err != nil {
+					return applied, err
+				}
 			}
 		}
 		pendingVal := 1
@@ -172,11 +249,12 @@ func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, l
 			// stay valid, while holding projection (pending=2) until re-enabled.
 			pendingVal = 2
 		}
-		res, err := n.db.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			"INSERT OR IGNORE INTO mesh_ops(id, author, prev, hlc, node_id, kind, entity_id, payload, sig, received_at,pending) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-			op.ID, op.Author, op.Prev, op.HLC, op.NodeID, op.Kind, op.EntityID, encodeStoredPayload(op.Payload), op.Sig, time.Now().UTC().Format(time.RFC3339Nano), pendingVal,
+			op.ID, op.Author, op.Prev, op.HLC, op.NodeID, op.Kind, op.EntityID, encodeStoredPayload(op.Payload), op.Sig, now, pendingVal,
 		)
 		if err != nil {
+			_ = flushTx()
 			return applied, err
 		}
 		affected, _ := res.RowsAffected()
@@ -188,15 +266,19 @@ func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, l
 			maxInsertedSeq = seq
 		}
 		insertedCount++
+		if op.Kind == KindIdentity {
+			delete(authorPubs, op.Author)
+		}
 		if op.Author == n.authorID && IsPublicKind(op.Kind) {
-			n.writeMu.Lock()
-			n.headPublicOpResolved = false
-			_, _ = n.db.ExecContext(ctx, "DELETE FROM meta WHERE key=?", headPublicOpMetaKey(n.authorID))
-			n.writeMu.Unlock()
+			_, _ = tx.ExecContext(ctx, "DELETE FROM meta WHERE key=?", headPublicOpMetaKey(n.authorID))
+			resetLocalHead = true
 		}
 		n.clearPendingLiveOp(op.ID)
 		n.clock.Observe(op.HLC)
 		applied++
+	}
+	if err := flushTx(); err != nil {
+		return applied, err
 	}
 	if insertedCount > 0 && maxInsertedSeq > 0 {
 		n.bumpOpCount(maxInsertedSeq, insertedCount)

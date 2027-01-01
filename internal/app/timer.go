@@ -100,7 +100,7 @@ func savedTimeProjects(ctx context.Context, q interface {
 }
 
 func (a *App) SavedTimeProjects(ctx context.Context) ([]TimeProject, string) {
-	return savedTimeProjects(ctx, a.Store.DB)
+	return savedTimeProjects(ctx, a.Store.Read())
 }
 
 func resolveTimeProjectColor(ctx context.Context, q interface {
@@ -123,7 +123,7 @@ func resolveTimeProjectColor(ctx context.Context, q interface {
 }
 
 func (a *App) ResolveTimeProjectColor(ctx context.Context, project, explicitColor string) string {
-	return resolveTimeProjectColor(ctx, a.Store.DB, project, explicitColor)
+	return resolveTimeProjectColor(ctx, a.Store.Read(), project, explicitColor)
 }
 
 func (a *App) SaveTimeProjects(ctx context.Context, deviceID string, projects []TimeProject) ([]TimeProject, string, error) {
@@ -336,7 +336,7 @@ func timerItems(ctx context.Context, q interface {
 	return items, rows.Err()
 }
 func (a *App) TimerState(ctx context.Context, now time.Time) (WidgetStopwatch, error) {
-	items, err := timerItems(ctx, a.Store.DB, false, now)
+	items, err := timerItems(ctx, a.Store.Read(), false, now)
 	return SummarizeTimeEntries(items, now), err
 }
 
@@ -346,7 +346,7 @@ func (a *App) HasRunningTimer(ctx context.Context) bool {
 		return false
 	}
 	var exists int
-	err := a.Store.DB.QueryRowContext(
+	err := a.Store.Read().QueryRowContext(
 		ctx,
 		"SELECT EXISTS(SELECT 1 FROM items WHERE stream_id='time_entries' AND deleted=0 AND coalesce(json_extract(json,'$.fields.end_time'),'')='')",
 	).Scan(&exists)
@@ -361,7 +361,7 @@ func (a *App) CarryoverTimeEntries(ctx context.Context, start time.Time) ([]mode
 	}
 	// Compare at whole-second granularity first; callers clip with exact RFC3339 timestamps.
 	bound := start.UTC().Format("2006-01-02T15:04:05")
-	rows, err := a.Store.DB.QueryContext(
+	rows, err := a.Store.Read().QueryContext(
 		ctx,
 		`SELECT json FROM items
 		 WHERE stream_id='time_entries' AND deleted=0

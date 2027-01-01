@@ -109,7 +109,7 @@ func (a *App) Items(ctx context.Context, q Query) (model.List[model.Item], error
 	}
 	if len(vecIDs) > 0 {
 		ftsIDs := a.ftsItemIDs(ctx, q.Search)
-		rows, err := a.Store.DB.QueryContext(ctx, "SELECT i.json FROM items i"+where+orderBy, args...)
+		rows, err := a.Store.Read().QueryContext(ctx, "SELECT i.json FROM items i"+where+orderBy, args...)
 		if err != nil {
 			return out, err
 		}
@@ -160,7 +160,7 @@ func (a *App) Items(ctx context.Context, q Query) (model.List[model.Item], error
 		return out, nil
 	}
 	args = append(args, limit+1, offset)
-	rows, err := a.Store.DB.QueryContext(ctx, "SELECT i.json FROM items i"+where+orderBy+" LIMIT ? OFFSET ?", args...)
+	rows, err := a.Store.Read().QueryContext(ctx, "SELECT i.json FROM items i"+where+orderBy+" LIMIT ? OFFSET ?", args...)
 	if err != nil {
 		return out, err
 	}
@@ -208,7 +208,7 @@ func (a *App) ftsItemIDs(ctx context.Context, query string) []string {
 	if strings.TrimSpace(query) == "" {
 		return nil
 	}
-	rows, err := a.Store.DB.QueryContext(ctx, "SELECT id FROM search WHERE search MATCH ? ORDER BY bm25(search) LIMIT 200", quoteFTS(query))
+	rows, err := a.Store.Read().QueryContext(ctx, "SELECT id FROM search WHERE search MATCH ? ORDER BY bm25(search) LIMIT 200", quoteFTS(query))
 	if err != nil {
 		return nil
 	}
@@ -248,7 +248,7 @@ func (a *App) preferences(ctx context.Context, owner bool) model.Object {
 	if !owner {
 		query += " WHERE key='timeline'"
 	}
-	rows, err := a.Store.DB.QueryContext(ctx, query)
+	rows, err := a.Store.Read().QueryContext(ctx, query)
 	if err != nil {
 		return out
 	}
@@ -288,7 +288,7 @@ func (a *App) Timeline(ctx context.Context, q Query) (model.List[model.Record], 
 		where += " AND stream IN (" + strings.Join(marks, ",") + ")"
 	}
 	args = append(args, limit+1, offset)
-	rows, err := a.Store.DB.QueryContext(ctx, `SELECT kind,json FROM (`+authoredTimelineSQL+`)`+where+recordPageOrder, args...)
+	rows, err := a.Store.Read().QueryContext(ctx, `SELECT kind,json FROM (`+authoredTimelineSQL+`)`+where+recordPageOrder, args...)
 	if err != nil {
 		return out, err
 	}
@@ -408,7 +408,7 @@ func (a *App) SearchRecords(ctx context.Context, q Query) (model.List[model.Reco
 	where += window
 	args = append(args, bounds...)
 	args = append(args, limit+1, offset)
-	rows, err := a.Store.DB.QueryContext(ctx, `SELECT kind,json FROM (
+	rows, err := a.Store.Read().QueryContext(ctx, `SELECT kind,json FROM (
  SELECT 'item' kind,id,stream_id,json,CASE
   WHEN stream_id='time_entries' THEN json_extract(json,'$.fields.start_time')
   WHEN stream_id='mood' THEN coalesce(nullif(json_extract(json,'$.fields.recorded_at'),''), updated_at)
@@ -442,7 +442,7 @@ func (a *App) Record(ctx context.Context, id, rev string) (model.Record, error) 
 	}
 	if strings.HasPrefix(id, "event:") {
 		var raw string
-		err := a.Store.DB.QueryRowContext(ctx, "SELECT json FROM events WHERE id=? AND kind NOT IN ('preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&raw)
+		err := a.Store.Read().QueryRowContext(ctx, "SELECT json FROM events WHERE id=? AND kind NOT IN ('preferences.update','source.changed')", strings.TrimPrefix(id, "event:")).Scan(&raw)
 		if err != nil {
 			return model.Record{}, fault("not_found", "Event unavailable")
 		}

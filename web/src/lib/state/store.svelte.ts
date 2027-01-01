@@ -331,10 +331,6 @@ export class AppStore {
 					this.syncUrl(push);
 					return;
 				}
-				if (this.recorder.blocksNavigation) {
-					this.syncUrl(false);
-					return;
-				}
 				const parsed = parseUrlState(window.location.search, window.location.pathname);
 				urlWorkspace = parsed.workspace;
 				const workspace = parsed.workspace ?? this.savedPreferences.view ?? 'main';
@@ -396,11 +392,7 @@ export class AppStore {
 			this.ready = true;
 
 			if (boot.owner) {
-				void this.recorder.restore().then(() => {
-					if (this.recorder.pending && this.sidebar.kind === 'closed') {
-						this.openSidebar({ kind: 'collection', streamId: 'notes' });
-					}
-				});
+				void this.recorder.restore();
 				this.loadLocalDrafts();
 			}
 
@@ -1136,10 +1128,6 @@ export class AppStore {
 	}
 
 	openSidebar(route: SidebarRoute) {
-		if (this.recorder.blocksNavigation) {
-			if (this.sidebar.kind !== 'closed') return;
-			route = { kind: 'collection', streamId: 'notes' };
-		}
 		if (route.kind === 'closed') {
 			this.closeSidebar();
 			return;
@@ -1162,7 +1150,6 @@ export class AppStore {
 
 	navigatePath(path: string): boolean {
 		if (typeof window === 'undefined' || !path.startsWith('/') || path.startsWith('//')) return false;
-		if (this.recorder.blocksNavigation) return false;
 		let parsedUrl: URL;
 		try {
 			parsedUrl = new URL(path, window.location.origin);
@@ -1206,7 +1193,6 @@ export class AppStore {
 	}
 
 	goBackSidebar() {
-		if (this.recorder.blocksNavigation) return;
 		if (this.sidebarStack.length <= 1) {
 			this.closeSidebar();
 			return;
@@ -1216,9 +1202,47 @@ export class AppStore {
 	}
 
 	closeSidebar() {
-		if (this.recorder.blocksNavigation) return;
 		this.sidebarStack = [];
 		this.returnFromPanel(Infinity);
+	}
+
+	findCachedRecord(id: string, revision?: string): TimelineRecord | undefined {
+		if (!id) return undefined;
+		for (const rec of this.records) {
+			if (rec.id !== id) continue;
+			if (!revision || rec.revision === revision) return sourceRecord(rec);
+		}
+		return undefined;
+	}
+
+	findCachedItem(id: string, revision?: string): AuthoredItem | undefined {
+		if (!id) return undefined;
+		for (const entry of this.timeTracker.entries) {
+			if (entry.id !== id) continue;
+			if (!revision || entry.revision === revision) return entry.item;
+		}
+		for (const rec of this.records) {
+			if (rec.origin !== 'authored' || rec.item_id !== id) continue;
+			if (revision && rec.revision !== revision) continue;
+			const fields = rec.payload?.fields;
+			if (!fields || typeof fields !== 'object' || Array.isArray(fields)) continue;
+			return {
+				id,
+				stream_id: rec.stream_id,
+				definition_version: rec.definition_version,
+				definition_revision: rec.definition_revision,
+				revision: rec.revision,
+				fields: fields as Record<string, unknown>,
+				body: typeof rec.payload?.body === 'string' ? rec.payload.body : '',
+				created_at: rec.event_time || '',
+				updated_at: rec.event_time || '',
+				deleted: false,
+				sync_status: 'synced',
+				source_owned: false,
+				protected: Boolean((fields as Record<string, unknown>).protected)
+			};
+		}
+		return undefined;
 	}
 
 	openRecordFromTimeline(record: TimelineRecord) {

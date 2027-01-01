@@ -190,7 +190,7 @@ func ItemToWeek(item model.Item) (string, Week, *RecordsFile, bool) {
 func loadSiteContext(ctx context.Context, a *app.App, publicURL string) (Data, *time.Location, map[string]string, map[string]Measure) {
 	data := defaultSiteData()
 	var prefRaw string
-	if a.Store.DB.QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", prefKey).Scan(&prefRaw) == nil {
+	if a.Store.Read().QueryRowContext(ctx, "SELECT json FROM preferences WHERE key=?", prefKey).Scan(&prefRaw) == nil {
 		var envelope struct {
 			Value SiteConfig `json:"value"`
 		}
@@ -261,7 +261,7 @@ func Load(ctx context.Context, a *app.App, archive *ingest.Archive, publicURL st
 	}
 	data, loc, streamLabels, allMeasures := loadSiteContext(ctx, a, publicURL)
 
-	rows, err := a.Store.DB.QueryContext(ctx, "SELECT json FROM items WHERE stream_id='hypotheses' AND deleted=0 ORDER BY updated_at DESC, id ASC")
+	rows, err := a.Store.Read().QueryContext(ctx, "SELECT json FROM items WHERE stream_id='hypotheses' AND deleted=0 ORDER BY updated_at DESC, id ASC")
 	if err != nil {
 		return Data{}, nil, err
 	}

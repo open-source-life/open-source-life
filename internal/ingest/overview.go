@@ -162,6 +162,10 @@ func (a *Archive) Overview(ctx context.Context, q Query, resolution string) ([]m
 			}
 			where := "i.start>=? AND i.start<? AND i.data IS NOT NULL AND " + currentRecordProjection
 			args := []any{recordBound(q.Start), recordBound(q.End)}
+			if idxSF, idxSA := a.sourceIndexFilter(q, "json_extract(i.data,'$.source')"); idxSF != "" {
+				where += idxSF
+				args = append(args, idxSA...)
+			}
 			sf, sa := a.sourceFilter(q, "coalesce(json_extract(i.data,'$.source'),r.source)")
 			where += sf
 			args = append(args, sa...)

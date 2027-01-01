@@ -461,4 +461,64 @@ describe('ItemDetailView & smart structured details', () => {
 		expect(document.querySelector('.loc-chip')?.textContent).toContain('55.72980, 37.60120');
 		expect(document.querySelector('a.loc-link')?.getAttribute('href')).toContain('openstreetmap.org');
 	});
+
+	it('does not abort an in-flight load when SSE refresh signals burst and coalesces into one follow-up refresh', async () => {
+		setFixtureStreams();
+		const rec = FIXTURE_RECORDS[0];
+		const first = deferred<TimelineRecord>();
+		const second = deferred<TimelineRecord>();
+		const getRecord = vi.spyOn(appStore.api, 'getRecord')
+			.mockReturnValueOnce(first.promise)
+			.mockReturnValueOnce(second.promise);
+		vi.spyOn(appStore.api, 'getRecordHistory').mockResolvedValue({ items: [], next_cursor: null });
+
+		component = mount(ItemDetailView, {
+			target: document.body,
+			props: { mode: 'record', id: rec.id }
+		});
+		flushSync();
+		expect(getRecord).toHaveBeenCalledTimes(1);
+
+		// Burst of background archive SSE invalidations while initial fetch is pending.
+		appStore.bumpRecordRefresh();
+		flushSync();
+		appStore.bumpRecordRefresh();
+		flushSync();
+		appStore.bumpRecordRefresh();
+		flushSync();
+
+		expect(getRecord.mock.calls[0][2]?.aborted).toBe(false);
+		expect(getRecord).toHaveBeenCalledTimes(1);
+
+		first.resolve(rec);
+		await vi.waitFor(() => expect(document.querySelector('.metric-hero')).toBeTruthy());
+		await vi.waitFor(() => expect(getRecord).toHaveBeenCalledTimes(2));
+
+		second.resolve({ ...rec, payload: { ...rec.payload, value: 72 } });
+		await vi.waitFor(() => expect(document.querySelector('.metric-value')?.textContent).toBe('72'));
+		expect(getRecord).toHaveBeenCalledTimes(2);
+	});
+
+	it('hydrates immediately from cached timeline records without flashing a skeleton', async () => {
+		setFixtureStreams();
+		const rec = FIXTURE_RECORDS[0];
+		appStore.records = [rec];
+		const pending = deferred<TimelineRecord>();
+		vi.spyOn(appStore.api, 'getRecord').mockReturnValueOnce(pending.promise);
+		vi.spyOn(appStore.api, 'getRecordHistory').mockResolvedValue({ items: [], next_cursor: null });
+
+		component = mount(ItemDetailView, {
+			target: document.body,
+			props: { mode: 'record', id: rec.id }
+		});
+		flushSync();
+
+		// Visible immediately before the authoritative API response settles.
+		expect(document.querySelector('.detail-loading')).toBeNull();
+		expect(document.querySelector('.metric-value')?.textContent).toBe('64.5');
+
+		pending.resolve({ ...rec, payload: { ...rec.payload, value: 68 } });
+		await vi.waitFor(() => expect(document.querySelector('.metric-value')?.textContent).toBe('68'));
+		appStore.records = [];
+	});
 });
