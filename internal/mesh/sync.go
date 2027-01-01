@@ -615,6 +615,7 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 	// multi-hundred-thousand-op historical archive backfills.
 	identityVerified := verifyPinnedIdentity() == nil
 	initialPullDone := false
+	skipSelfOnPull := false
 	pullDone := false
 	pushDone := false
 	pushBatches := 0
@@ -626,9 +627,10 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 			return err
 		}
 
+		pullFastForward := false
 		if !pullDone || batchesSincePull >= pullEveryNPushBatches {
 			pullURL := fmt.Sprintf("%s/api/v1/mesh/ops?after=%d&limit=%d", peerURL, lastSeq, syncBatchSize)
-			skipSelf := initialPullDone && batchesSincePull >= pullEveryNPushBatches
+			skipSelf := skipSelfOnPull || (initialPullDone && batchesSincePull >= pullEveryNPushBatches)
 			if skipSelf {
 				pullURL += "&exclude_node=" + url.QueryEscape(n.nodeID)
 			}
@@ -642,14 +644,21 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 				return err
 			}
 			batchesSincePull = 0
+			applied := 0
+			allOwnOps := len(resp.Ops) > 0
 			if len(resp.Ops) > 0 {
-				if _, err := n.Receive(ctx, resp.Ops, peerURL); err != nil {
+				var err error
+				applied, err = n.Receive(ctx, resp.Ops, peerURL)
+				if err != nil {
 					n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "error", err.Error())
 					return err
 				}
 				recentPulled = make(map[string]struct{}, len(resp.Ops))
 				for _, op := range resp.Ops {
 					recentPulled[op.ID] = struct{}{}
+					if op.NodeID != n.nodeID {
+						allOwnOps = false
+					}
 					if op.Seq > lastSeq {
 						lastSeq = op.Seq
 					}
@@ -666,12 +675,27 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 			if len(resp.Ops) < syncBatchSize && !scannedCapHit {
 				pullDone = true
 				initialPullDone = true
+				skipSelfOnPull = false
 			} else {
 				pullDone = false
+				// If every pulled op was already present locally (e.g. catching up past
+				// ops this node itself pushed earlier), keep pulling immediately without
+				// pausing to push so lastSeq overtakes the server head instead of staying
+				// at a constant offset behind live ops from other peers.
+				if applied == 0 {
+					pullFastForward = true
+					if allOwnOps {
+						skipSelfOnPull = true
+					}
+				}
 			}
 			if !identityVerified && verifyPinnedIdentity() == nil {
 				identityVerified = true
 			}
+		}
+
+		if pullFastForward {
+			continue
 		}
 
 		if identityVerified {

@@ -1426,3 +1426,86 @@ func TestSyncPeerOnceInterleavesPushDuringLargePull(t *testing.T) {
 		t.Fatalf("tree head mismatch after interleaved sync: server=(%d,%s) client=(%d,%s)", hServer.TreeSize, hServer.Root, hClient.TreeSize, hClient.Root)
 	}
 }
+
+func TestSyncPeerOnceFastForwardsOwnOpsToReceiveRemoteTimer(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+
+	nodeServer, srvServer, _ := newTestNode(t, "node-server", key)
+	nodeLaptop, _, stateLaptop := newTestNode(t, "node-laptop", key)
+	nodePhone, _, _ := newTestNode(t, "node-phone", key)
+
+	// Laptop pushes 1,100 archive ops to server, then simulates a lagging last_seq
+	// (like after a restart mid-backfill) while still having 1,100 more ops to push.
+	firstHalf := make([]LocalOp, 1100)
+	for i := range firstHalf {
+		firstHalf[i] = LocalOp{Kind: KindArchivePut, EntityID: fmt.Sprintf("a-%04d", i), Payload: map[string]int{"i": i}}
+	}
+	if _, err := nodeLaptop.RecordLocalBatch(ctx, firstHalf); err != nil {
+		t.Fatal(err)
+	}
+	peerLaptop, err := nodeLaptop.AddPeer(ctx, srvServer.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeLaptop.SyncPeerOnce(ctx, peerLaptop.ID, srvServer.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	// Phone pushes a live running timer to server at the tail of server's log.
+	if _, err := nodePhone.RecordLocal(ctx, KindItemPut, "timer-phone-live", map[string]string{"body": "Improving OSL"}); err != nil {
+		t.Fatal(err)
+	}
+	peerPhone, err := nodePhone.AddPeer(ctx, srvServer.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodePhone.SyncPeerOnce(ctx, peerPhone.ID, srvServer.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	// Queue 1,100 more local archive ops on laptop and rewind laptop's last_seq behind
+	// its own 1,100 already-pushed ops on the server.
+	secondHalf := make([]LocalOp, 1100)
+	for i := range secondHalf {
+		secondHalf[i] = LocalOp{Kind: KindArchivePut, EntityID: fmt.Sprintf("b-%04d", i), Payload: map[string]int{"i": i}}
+	}
+	if _, err := nodeLaptop.RecordLocalBatch(ctx, secondHalf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeLaptop.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seq=1 WHERE id=?", peerLaptop.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrap server to verify laptop pulls phone's timer BEFORE sending any POST push batch.
+	mux := http.NewServeMux()
+	nodeServer.RegisterHTTP(mux, func(r *http.Request) bool { return true })
+	var mu sync.Mutex
+	var timerReceivedBeforeFirstPost bool
+	var sawPost bool
+	wrapped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/mesh/ops" && r.Method == http.MethodPost {
+			mu.Lock()
+			if !sawPost {
+				sawPost = true
+				stateLaptop.mu.Lock()
+				timerReceivedBeforeFirstPost = stateLaptop.items["timer-phone-live"].body == "Improving OSL"
+				stateLaptop.mu.Unlock()
+			}
+			mu.Unlock()
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(wrapped.Close)
+
+	if err := nodeLaptop.SyncPeerOnce(ctx, peerLaptop.ID, wrapped.URL); err != nil {
+		t.Fatalf("SyncPeerOnce: %v", err)
+	}
+
+	mu.Lock()
+	gotEarly := timerReceivedBeforeFirstPost
+	mu.Unlock()
+	if !gotEarly {
+		t.Fatalf("expected laptop to fast-forward past its own ops and receive phone's live timer before pushing more backfill batches")
+	}
+}
