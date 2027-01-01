@@ -91,6 +91,7 @@ type ArchivePayload struct {
 // nodes converge automatically in real time.
 type ArchiveBridge struct {
 	mu                    sync.Mutex
+	publishMu             sync.Mutex
 	app                   *app.App
 	archive               *ingest.Archive
 	dbPath                string
@@ -259,41 +260,48 @@ func (b *ArchiveBridge) ResetSignature() {
 }
 
 // PublishChanges scans Records.sqlite for rows not yet emitted to mesh_ops (or
-// whose fingerprint / timeline_index updated) and publishes them in bounded batches.
+// whose fingerprint / timeline_index updated) and publishes them in bounded batches
+// in sequential rowid order, yielding b.mu between batches so ApplyOps never starves.
 func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 	if b == nil || b.app == nil || b.app.Mesh == nil || b.dbPath == "" {
 		return 0, nil
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.publishMu.Lock()
+	defer b.publishMu.Unlock()
 
+	b.mu.Lock()
 	sig := sqliteFileSignature(b.dbPath)
 	if b.publishedLoaded && sig != "" && sig == b.lastSig && b.lastWaitForProjection == b.waitForProjection {
+		b.mu.Unlock()
 		return 0, nil
 	}
 	if err := b.ensurePublishedCache(ctx); err != nil {
+		b.mu.Unlock()
 		return 0, err
 	}
-
 	rdb, err := b.recordsDB()
 	if err != nil {
+		b.mu.Unlock()
 		return 0, err
 	}
 
-	// Lightweight key/fingerprint scan only (no JSON blobs, no full-table ORDER BY).
+	// Lightweight rowid/key/fingerprint scan only (no JSON blobs).
 	scanRows, err := rdb.QueryContext(ctx, `
-		SELECT r.key, r.fingerprint, i.fingerprint, coalesce(nullif(json_extract(i.data, '$.source'), ''), r.source)
+		SELECT r.rowid, r.key, r.fingerprint, i.fingerprint, coalesce(nullif(json_extract(i.data, '$.source'), ''), r.source)
 		FROM records r
 		LEFT JOIN timeline_index i ON i.key = r.key`)
 	if err != nil {
+		b.mu.Unlock()
 		return 0, err
 	}
-	var changedKeys []string
+	var changedRowIDs []int64
 	for scanRows.Next() {
+		var rowID int64
 		var key, fp, src string
 		var idxFP sql.NullString
-		if err := scanRows.Scan(&key, &fp, &idxFP, &src); err != nil {
+		if err := scanRows.Scan(&rowID, &key, &fp, &idxFP, &src); err != nil {
 			scanRows.Close()
+			b.mu.Unlock()
 			return 0, err
 		}
 		if src != "" && !b.app.Mesh.AllowsScope(ingest.StreamID(src)) {
@@ -310,75 +318,78 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 		if cur, ok := b.published[key]; ok && cur.fp == fp && cur.idxFP == wantIdxFP {
 			continue
 		}
-		changedKeys = append(changedKeys, key)
+		changedRowIDs = append(changedRowIDs, rowID)
 	}
 	scanRows.Close()
 	if err := scanRows.Err(); err != nil {
+		b.mu.Unlock()
 		return 0, err
 	}
-	if len(changedKeys) == 0 {
+	if len(changedRowIDs) == 0 {
 		b.lastSig = sig
 		b.lastWaitForProjection = b.waitForProjection
+		b.mu.Unlock()
 		return 0, nil
 	}
-	sort.Strings(changedKeys)
+	b.mu.Unlock()
 
+	// Sort by rowid so table reads stay sequential across large multi-GB SQLite files.
+	sort.Slice(changedRowIDs, func(i, j int) bool { return changedRowIDs[i] < changedRowIDs[j] })
+
+	total := 0
+	const batchSize = 500
+	for start := 0; start < len(changedRowIDs); start += batchSize {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		end := start + batchSize
+		if end > len(changedRowIDs) {
+			end = len(changedRowIDs)
+		}
+		n, err := b.publishRowIDBatch(ctx, changedRowIDs[start:end])
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+
+	b.mu.Lock()
+	b.lastSig = sqliteFileSignature(b.dbPath)
+	b.lastWaitForProjection = b.waitForProjection
+	b.mu.Unlock()
+	return total, nil
+}
+
+func (b *ArchiveBridge) publishRowIDBatch(ctx context.Context, rowIDs []int64) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	rdb, err := b.recordsDB()
+	if err != nil {
+		return 0, err
+	}
 	stmt, err := rdb.PrepareContext(ctx, `
 		SELECT r.key, r.record, r.source, r.group_path, r.rid, r.month, r.fingerprint,
 		       i.fingerprint, i.version, i.start, i.end, i.entity, i.revision, i.observed, i.kind, i.canonical_id, i.data
 		FROM records r
 		LEFT JOIN timeline_index i ON i.key = r.key
-		WHERE r.key = ?`)
+		WHERE r.rowid = ?`)
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
 
-	total := 0
-	var batch []mesh.LocalOp
-	var track []struct{ key, fp, idxFP string }
+	batch := make([]mesh.LocalOp, 0, len(rowIDs))
+	track := make([]struct{ key, fp, idxFP string }, 0, len(rowIDs))
 
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		n, err := b.app.Mesh.RecordLocalBatch(ctx, batch)
-		if err != nil {
-			return err
-		}
-		tx, err := b.app.Store.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		for _, item := range track {
-			if _, err := tx.ExecContext(ctx,
-				"INSERT INTO archive_published(key,fingerprint,index_fp) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET fingerprint=excluded.fingerprint,index_fp=excluded.index_fp",
-				item.key, item.fp, item.idxFP,
-			); err != nil {
-				return err
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		for _, item := range track {
-			b.published[item.key] = publishedPair{fp: item.fp, idxFP: item.idxFP}
-		}
-		total += n
-		batch = batch[:0]
-		track = track[:0]
-		return nil
-	}
-
-	for _, key := range changedKeys {
+	for _, rowID := range rowIDs {
 		var p ArchivePayload
 		var rawRec string
 		var idxFP sql.NullString
 		var idxVer sql.NullInt64
 		var idxStart, idxEnd sql.NullFloat64
 		var idxEntity, idxRev, idxObs, idxKind, idxCanon, idxData sql.NullString
-		err := stmt.QueryRowContext(ctx, key).Scan(
+		err := stmt.QueryRowContext(ctx, rowID).Scan(
 			&p.Key, &rawRec, &p.Source, &p.GroupPath, &p.RID, &p.Month, &p.Fingerprint,
 			&idxFP, &idxVer, &idxStart, &idxEnd, &idxEntity, &idxRev, &idxObs, &idxKind, &idxCanon, &idxData,
 		)
@@ -386,7 +397,7 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 			continue
 		}
 		if err != nil {
-			return total, err
+			return 0, err
 		}
 		effectiveSource := p.Source
 		if idxData.Valid && idxData.String != "" {
@@ -457,18 +468,34 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 			Payload:  p,
 		})
 		track = append(track, struct{ key, fp, idxFP string }{key: p.Key, fp: p.Fingerprint, idxFP: wantIdxFP})
-		if len(batch) >= 500 {
-			if err := flush(); err != nil {
-				return total, err
-			}
+	}
+	if len(batch) == 0 {
+		return 0, nil
+	}
+	n, err := b.app.Mesh.RecordLocalBatch(ctx, batch)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := b.app.Store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, item := range track {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO archive_published(key,fingerprint,index_fp) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET fingerprint=excluded.fingerprint,index_fp=excluded.index_fp",
+			item.key, item.fp, item.idxFP,
+		); err != nil {
+			return 0, err
 		}
 	}
-	if err := flush(); err != nil {
-		return total, err
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
-	b.lastSig = sqliteFileSignature(b.dbPath)
-	b.lastWaitForProjection = b.waitForProjection
-	return total, nil
+	for _, item := range track {
+		b.published[item.key] = publishedPair{fp: item.fp, idxFP: item.idxFP}
+	}
+	return n, nil
 }
 
 // ApplyOp merges an incoming signed archive.put op into local Records.sqlite,
