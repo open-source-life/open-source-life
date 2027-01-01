@@ -60,6 +60,7 @@ type Info struct {
 	OpCount   int64     `json:"op_count"`
 	Head      *TreeHead `json:"head,omitempty"`
 	PeerURLs  []string  `json:"peer_urls,omitempty"`
+	LiveSync  bool      `json:"live_sync,omitempty"`
 }
 
 type Status struct {
@@ -124,12 +125,18 @@ type Node struct {
 	mu               sync.RWMutex
 	clusterKey       string
 	syncExclude      map[string]bool
-	peerPublic       map[string]bool
-	subscribers      map[chan struct{}]struct{}
-	peerCancel       map[string]context.CancelFunc
-	peerSyncMu       map[string]*sync.Mutex
-	runCtx           context.Context
+	peerPublic        map[string]bool
+	peerLiveSync      map[string]bool
+	peerLiveLastSeq   map[string]int64
+	peerLivePushSeq   map[string]int64
+	pendingLiveOps    map[string]Op
+	subscribers       map[chan struct{}]struct{}
+	peerCancel        map[string]context.CancelFunc
+	peerSyncMu        map[string]*sync.Mutex
+	peerLivePushMu    map[string]*sync.Mutex
+	runCtx            context.Context
 	pushWake          chan struct{}
+	livePushWake      chan struct{}
 	treeMu            sync.Mutex
 	treeLeaves        []treeLeaf
 	treePeaks         []merklePeak
@@ -244,16 +251,24 @@ func New(cfg Config) (*Node, error) {
 		clusterKey:          key,
 		syncExclude:         map[string]bool{},
 		peerPublic:          map[string]bool{},
-		subscribers:   map[chan struct{}]struct{}{},
-		peerCancel:        map[string]context.CancelFunc{},
-		peerSyncMu:        map[string]*sync.Mutex{},
-		pushWake:          make(chan struct{}, 1),
+		peerLiveSync:        map[string]bool{},
+		peerLiveLastSeq:     map[string]int64{},
+		peerLivePushSeq:     map[string]int64{},
+		pendingLiveOps:      map[string]Op{},
+		subscribers:         map[chan struct{}]struct{}{},
+		peerCancel:          map[string]context.CancelFunc{},
+		peerSyncMu:          map[string]*sync.Mutex{},
+		peerLivePushMu:      map[string]*sync.Mutex{},
+		pushWake:            make(chan struct{}, 1),
+		livePushWake:        make(chan struct{}, 1),
 		ssePingInterval:   15 * time.Second,
 		streamIdleTimeout: 45 * time.Second,
 		pushRetryInitial:  1 * time.Second,
 		pushRetryMax:      15 * time.Second,
 		streamReconnect:   250 * time.Millisecond,
 	}
+	// Ensure partial index for priority live-op queries exists on pre-existing DBs.
+	_, _ = cfg.DB.Exec("CREATE INDEX IF NOT EXISTS mesh_ops_live ON mesh_ops(seq) WHERE kind != 'archive.put'")
 	// Advance local HLC past any persisted op so restarts stay strictly monotonic.
 	var maxHLC string
 	_ = cfg.DB.QueryRow("SELECT coalesce(max(hlc), '') FROM mesh_ops").Scan(&maxHLC)

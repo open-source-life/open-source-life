@@ -306,3 +306,110 @@ func (n *Node) SyncOpsAfterExcluding(ctx context.Context, afterSeq int64, limit 
 	}
 	return out, cursor, nil
 }
+
+const maxPendingLiveOps = 500
+
+func (n *Node) hasPendingLiveOp(id string) bool {
+	n.mu.RLock()
+	_, ok := n.pendingLiveOps[id]
+	n.mu.RUnlock()
+	return ok
+}
+
+func (n *Node) recordPendingLiveOp(op Op) {
+	op.Seq = 0
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.pendingLiveOps[op.ID] = op
+	if len(n.pendingLiveOps) > maxPendingLiveOps {
+		var oldestID, oldestHLC string
+		for id, cur := range n.pendingLiveOps {
+			if oldestID == "" || cur.HLC < oldestHLC {
+				oldestID = id
+				oldestHLC = cur.HLC
+			}
+		}
+		if oldestID != "" {
+			delete(n.pendingLiveOps, oldestID)
+		}
+	}
+}
+
+func (n *Node) clearPendingLiveOp(id string) {
+	n.mu.Lock()
+	delete(n.pendingLiveOps, id)
+	n.mu.Unlock()
+}
+
+func (n *Node) pendingLiveOpsSnapshot(excludeNodeID string) []Op {
+	n.mu.RLock()
+	if len(n.pendingLiveOps) == 0 {
+		n.mu.RUnlock()
+		return nil
+	}
+	out := make([]Op, 0, len(n.pendingLiveOps))
+	for _, op := range n.pendingLiveOps {
+		if excludeNodeID != "" && op.NodeID == excludeNodeID {
+			continue
+		}
+		out = append(out, op)
+	}
+	n.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].HLC != out[j].HLC {
+			return out[i].HLC < out[j].HLC
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// SyncLiveOpsAfter returns up to limit non-archive ops after afterSeq using the
+// partial mesh_ops_live index, plus any signature-verified pending live timer
+// ops awaiting their author's archive backfill, so timers sync immediately.
+func (n *Node) SyncLiveOpsAfter(ctx context.Context, afterSeq int64, limit int, excludeNodeID string) ([]Op, int64, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	out := make([]Op, 0, limit)
+	cursor := afterSeq
+	reachedEnd := false
+	for len(out) < limit {
+		batch, err := n.LiveOpsAfter(ctx, cursor, limit)
+		if err != nil {
+			return nil, cursor, err
+		}
+		if len(batch) == 0 {
+			reachedEnd = true
+			break
+		}
+		for _, op := range batch {
+			if op.Seq > cursor {
+				cursor = op.Seq
+			}
+			if excludeNodeID != "" && op.NodeID == excludeNodeID {
+				continue
+			}
+			if !IsPublicKind(op.Kind) && !n.AllowsOp(op.Kind, op.EntityID, op.Payload) {
+				continue
+			}
+			out = append(out, op)
+			if len(out) >= limit {
+				break
+			}
+		}
+		if len(batch) < limit {
+			reachedEnd = true
+			break
+		}
+	}
+	if reachedEnd && len(out) < limit {
+		for _, op := range n.pendingLiveOpsSnapshot(excludeNodeID) {
+			out = append(out, op)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, cursor, nil
+}

@@ -132,6 +132,7 @@ CREATE INDEX mesh_pending ON mesh_ops(seq) WHERE pending=1;
 CREATE INDEX mesh_ops_hlc ON mesh_ops(hlc, id, kind);
 CREATE INDEX mesh_ops_prev ON mesh_ops(prev) WHERE prev != '';
 CREATE INDEX mesh_ops_identity_seq ON mesh_ops(seq) WHERE kind = 'identity';
+CREATE INDEX mesh_ops_live ON mesh_ops(seq) WHERE kind != 'archive.put';
 
 CREATE TABLE mesh_witnesses(
 	root TEXT NOT NULL,

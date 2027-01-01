@@ -1509,3 +1509,115 @@ func TestSyncPeerOnceFastForwardsOwnOpsToReceiveRemoteTimer(t *testing.T) {
 		t.Fatalf("expected laptop to fast-forward past its own ops and receive phone's live timer before pushing more backfill batches")
 	}
 }
+
+func TestPriorityLiveTimerSyncsInstantlyAheadOfArchiveBackfill(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	key := GenerateKey()
+
+	nodeServer, srvServer, stateServer := newTestNode(t, "node-server", key)
+	nodeLaptop, _, _ := newTestNode(t, "node-laptop", key)
+	nodeTablet, _, stateTablet := newTestNode(t, "node-tablet", key)
+
+	// Verify SQLite uses partial index mesh_ops_live for live-lane queries.
+	rows, err := nodeServer.db.QueryContext(ctx,
+		"EXPLAIN QUERY PLAN SELECT seq, id FROM mesh_ops WHERE seq > 0 AND kind != 'archive.put' ORDER BY seq ASC LIMIT 500",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planParts []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err == nil {
+			planParts = append(planParts, detail)
+		}
+	}
+	rows.Close()
+	if plan := strings.Join(planParts, " | "); !strings.Contains(plan, "USING INDEX mesh_ops_live") {
+		t.Fatalf("expected LiveOpsAfter to use partial index mesh_ops_live, got plan: %s", plan)
+	}
+
+	// Sync initial genesis identities across Laptop <-> Server <-> Tablet.
+	peerLaptop, err := nodeLaptop.AddPeer(ctx, srvServer.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeLaptop.SyncPeerOnce(ctx, peerLaptop.ID, srvServer.URL); err != nil {
+		t.Fatal(err)
+	}
+	peerTablet, err := nodeTablet.AddPeer(ctx, srvServer.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeTablet.SyncPeerOnce(ctx, peerTablet.ID, srvServer.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	// Laptop records 1,200 archive.put ops locally (NOT yet pushed to Server!),
+	// then starts a running timer chained AFTER all 1,200 archive ops.
+	archBatch := make([]LocalOp, 1200)
+	for i := range archBatch {
+		archBatch[i] = LocalOp{Kind: KindArchivePut, EntityID: fmt.Sprintf("arch-bulk-%04d", i), Payload: map[string]int{"i": i}}
+	}
+	if _, err := nodeLaptop.RecordLocalBatch(ctx, archBatch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nodeLaptop.RecordLocal(ctx, KindItemPut, "time_entries:live-priority-1", map[string]string{"body": "Priority Timer"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Push ONLY the live lane from Laptop -> Server (simulating instant push while
+	// archive backfill hasn't caught up yet).
+	if err := nodeLaptop.pushLivePeerOnce(ctx, peerLaptop.ID, srvServer.URL); err != nil {
+		t.Fatalf("pushLivePeerOnce: %v", err)
+	}
+
+	// Server must project the Ed25519-verified running timer IMMEDIATELY without
+	// receiving any of the 1,200 archive.put ops, AND keep its public log 100% valid.
+	stateServer.mu.Lock()
+	serverBody := stateServer.items["time_entries:live-priority-1"].body
+	stateServer.mu.Unlock()
+	if serverBody != "Priority Timer" {
+		t.Fatalf("expected server to project priority timer immediately, got %q", serverBody)
+	}
+	if rep, err := nodeServer.Verify(ctx); err != nil || !rep.OK {
+		t.Fatalf("server public log verification failed while holding pending live op: err=%v rep=%+v", err, rep)
+	}
+
+	// Tablet pulls ONLY the live lane from Server and must receive the timer immediately
+	// without pulling any archive.put ops.
+	if err := nodeTablet.syncLivePeerOnce(ctx, peerTablet.ID, srvServer.URL); err != nil {
+		t.Fatalf("tablet syncLivePeerOnce: %v", err)
+	}
+	stateTablet.mu.Lock()
+	tabletBody := stateTablet.items["time_entries:live-priority-1"].body
+	stateTablet.mu.Unlock()
+	if tabletBody != "Priority Timer" {
+		t.Fatalf("expected tablet to receive priority timer immediately via live lane, got %q", tabletBody)
+	}
+	if rep, err := nodeTablet.Verify(ctx); err != nil || !rep.OK {
+		t.Fatalf("tablet public log verification failed while holding pending live op: err=%v rep=%+v", err, rep)
+	}
+
+	// Once Laptop finishes full archive backfill, Server clears pendingLiveOps and
+	// converges cleanly into unbroken mesh_ops + identical Merkle root.
+	if err := nodeLaptop.SyncPeerOnce(ctx, peerLaptop.ID, srvServer.URL); err != nil {
+		t.Fatalf("full SyncPeerOnce: %v", err)
+	}
+	if len(nodeServer.pendingLiveOpsSnapshot("")) != 0 {
+		t.Fatalf("expected server pendingLiveOps to clear once backfill landed, remaining=%d", len(nodeServer.pendingLiveOpsSnapshot("")))
+	}
+	if err := nodeTablet.SyncPeerOnce(ctx, peerTablet.ID, srvServer.URL); err != nil {
+		t.Fatalf("tablet full SyncPeerOnce: %v", err)
+	}
+	if len(nodeTablet.pendingLiveOpsSnapshot("")) != 0 {
+		t.Fatalf("expected tablet pendingLiveOps to clear once backfill landed, remaining=%d", len(nodeTablet.pendingLiveOpsSnapshot("")))
+	}
+	hL, _ := nodeLaptop.TreeHead(ctx)
+	hT, _ := nodeTablet.TreeHead(ctx)
+	if hL.TreeSize != hT.TreeSize || hL.Root != hT.Root {
+		t.Fatalf("merkle root mismatch after backfill convergence: laptop=(%d,%s) tablet=(%d,%s)", hL.TreeSize, hL.Root, hT.TreeSize, hT.Root)
+	}
+}

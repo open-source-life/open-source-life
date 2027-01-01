@@ -118,7 +118,17 @@ func (n *Node) CommitLocal(ctx context.Context, edit func(*sql.Tx) ([]LocalOp, e
 	n.headPublicOpID = curPrev
 
 	if len(emitted) > 0 {
+		hasLive := false
+		for _, op := range emitted {
+			if op.Kind != KindArchivePut {
+				hasLive = true
+				break
+			}
+		}
 		n.notifySubscribers()
+		if hasLive {
+			n.triggerLivePush()
+		}
 		n.triggerPush()
 	}
 	return emitted, nil

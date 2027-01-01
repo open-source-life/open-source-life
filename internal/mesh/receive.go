@@ -51,15 +51,31 @@ func (n *Node) authorPublicKey(ctx context.Context, author string) (ed25519.Publ
 // hash chain continuity (rejecting orphans, gaps, duplicate genesis, and
 // equivocation forks), and content-addressed blobs before applying ops.
 func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, error) {
+	return n.receiveBatch(ctx, ops, fromPeerURL, false)
+}
+
+// ReceiveLive verifies and applies priority live ops (timers, items, identities,
+// wiki, preferences) ahead of bulk archive backfill. Public ops whose prev is
+// already local are inserted into mesh_ops normally; validly Ed25519-signed
+// item.put ops whose prev is still behind an author's archive backfill are
+// projected immediately and cached in memory until sequential backfill lands
+// them into mesh_ops in unbroken chain order.
+func (n *Node) ReceiveLive(ctx context.Context, ops []Op, fromPeerURL string) (int, error) {
+	return n.receiveBatch(ctx, ops, fromPeerURL, true)
+}
+
+func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, liveMode bool) (int, error) {
 	n.receiveMu.Lock()
 	defer n.receiveMu.Unlock()
 	applied := 0
+	projectedLive := false
 	for _, op := range ops {
 		if op.ID == "" {
 			return applied, errors.New("missing operation id")
 		}
 		var exists int
 		if n.db.QueryRowContext(ctx, "SELECT count(*) FROM mesh_ops WHERE id=?", op.ID).Scan(&exists) == nil && exists > 0 {
+			n.clearPendingLiveOp(op.ID)
 			continue
 		}
 		var pub ed25519.PublicKey
@@ -76,6 +92,11 @@ func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, 
 			var err error
 			pub, err = n.authorPublicKey(ctx, op.Author)
 			if err != nil {
+				if liveMode {
+					// Author's genesis identity hasn't arrived yet; skip on the
+					// opportunistic live lane and let backfill deliver it.
+					continue
+				}
 				return applied, err
 			}
 		}
@@ -104,7 +125,24 @@ func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, 
 				return applied, err
 			}
 			if parentExists == 0 {
-				return applied, fmt.Errorf("chain discontinuity for author %s: missing prev %s", op.Author, op.Prev)
+				if !liveMode {
+					return applied, fmt.Errorf("chain discontinuity for author %s: missing prev %s", op.Author, op.Prev)
+				}
+				// On the priority live lane, project validly Ed25519-signed item.put ops
+				// (including running/stopped timers) immediately even if the author's
+				// archive backfill hasn't delivered op.Prev into mesh_ops yet.
+				if op.Kind == KindItemPut && !n.hasPendingLiveOp(op.ID) {
+					if n.AllowsOp(op.Kind, op.EntityID, op.Payload) && n.applyOp != nil {
+						if err := n.applyOp(ctx, op); err != nil {
+							return applied, err
+						}
+					}
+					n.recordPendingLiveOp(op)
+					n.clock.Observe(op.HLC)
+					applied++
+					projectedLive = true
+				}
+				continue
 			}
 			var existingID string
 			err := n.db.QueryRowContext(ctx,
@@ -142,10 +180,19 @@ func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, 
 		}
 		affected, _ := res.RowsAffected()
 		if affected == 0 {
+			n.clearPendingLiveOp(op.ID)
 			continue
 		}
+		n.clearPendingLiveOp(op.ID)
 		n.clock.Observe(op.HLC)
 		applied++
 	}
-	return applied, n.projectPending(ctx, fromPeerURL)
+	if err := n.projectPending(ctx, fromPeerURL); err != nil {
+		return applied, err
+	}
+	if projectedLive {
+		n.notifySubscribers()
+		n.triggerLivePush()
+	}
+	return applied, nil
 }

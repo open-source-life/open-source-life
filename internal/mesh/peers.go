@@ -15,6 +15,7 @@ func (n *Node) Info(ctx context.Context) (Info, error) {
 		Public:    n.nodeIsPublic(),
 		AuthorID:  n.authorID,
 		PublicKey: n.PublicKey(),
+		LiveSync:  true,
 	}
 	_ = n.db.QueryRowContext(ctx, "SELECT coalesce(max(seq), 0), count(*) FROM mesh_ops").Scan(&info.HeadSeq, &info.OpCount)
 	if head, err := n.TreeHead(ctx); err == nil {

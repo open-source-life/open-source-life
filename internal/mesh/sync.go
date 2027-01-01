@@ -77,6 +77,7 @@ func (n *Node) Start(ctx context.Context, seedPeers ...string) {
 			n.ensurePeerWorker(p)
 		}
 	}
+	go n.livePushLoop(ctx)
 	go n.pushLoop(ctx)
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
@@ -170,9 +171,356 @@ func (n *Node) hasOtherPeers(ctx context.Context, excludeURL string) bool {
 
 // ReconnectPeers drops potentially stale pooled sockets and restarts peer SSE
 // streams so wake-from-sleep and network transitions recover immediately.
+func (n *Node) peerLivePushMutex(peerID string) *sync.Mutex {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if mu, ok := n.peerLivePushMu[peerID]; ok {
+		return mu
+	}
+	mu := &sync.Mutex{}
+	n.peerLivePushMu[peerID] = mu
+	return mu
+}
+
+func (n *Node) setPeerLiveSync(peerID string, enabled bool) {
+	n.mu.Lock()
+	n.peerLiveSync[peerID] = enabled
+	n.mu.Unlock()
+}
+
+func (n *Node) peerSupportsLiveSync(peerID string) bool {
+	n.mu.RLock()
+	ok := n.peerLiveSync[peerID]
+	n.mu.RUnlock()
+	return ok
+}
+
+func (n *Node) triggerLivePush() {
+	select {
+	case n.livePushWake <- struct{}{}:
+	default:
+	}
+}
+
+func (n *Node) livePushLoop(ctx context.Context) {
+	backoff := n.pushRetryInitial
+	var retryTimer *time.Timer
+	var retryCh <-chan time.Time
+	stopRetry := func() {
+		if retryTimer != nil {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer = nil
+			retryCh = nil
+		}
+	}
+	defer stopRetry()
+
+	run := func() {
+		if err := n.pushLiveAll(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			stopRetry()
+			retryTimer = time.NewTimer(backoff)
+			retryCh = retryTimer.C
+			if backoff < n.pushRetryMax {
+				backoff *= 2
+				if backoff > n.pushRetryMax {
+					backoff = n.pushRetryMax
+				}
+			}
+			return
+		}
+		backoff = n.pushRetryInitial
+		stopRetry()
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-n.livePushWake:
+			backoff = n.pushRetryInitial
+			run()
+		case <-retryCh:
+			retryTimer = nil
+			retryCh = nil
+			run()
+		}
+	}
+}
+
+func (n *Node) pushLiveAll(ctx context.Context) error {
+	peers, err := n.Peers(ctx)
+	if err != nil {
+		return err
+	}
+	if len(peers) == 0 {
+		return nil
+	}
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for _, p := range peers {
+		if !n.peerSupportsLiveSync(p.ID) {
+			continue
+		}
+		wg.Add(1)
+		go func(peer Peer) {
+			defer wg.Done()
+			if err := n.pushLivePeerOnce(ctx, peer.ID, peer.URL); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+		}(p)
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// pushLivePeerOnce delivers non-archive live ops (timers, items, wiki, prefs)
+// to a peer immediately without acquiring peerSyncMu so live state never waits
+// behind an in-flight historical archive backfill.
+func (n *Node) pushLivePeerOnce(ctx context.Context, peerID, peerURL string) error {
+	mu := n.peerLivePushMutex(peerID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	n.mu.RLock()
+	livePushSeq, hasSeq := n.peerLivePushSeq[peerID]
+	n.mu.RUnlock()
+	if !hasSeq {
+		_ = n.db.QueryRowContext(ctx, "SELECT pushed_seq FROM mesh_peers WHERE id=?", peerID).Scan(&livePushSeq)
+	}
+
+	fromURL := n.selfURL
+	if isLoopbackURL(fromURL) && !isLoopbackURL(peerURL) {
+		fromURL = ""
+	}
+	const batchSize = 500
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ops, nextSeq, err := n.SyncLiveOpsAfter(ctx, livePushSeq, batchSize, "")
+		if err != nil {
+			return err
+		}
+		if len(ops) == 0 {
+			if nextSeq > livePushSeq {
+				livePushSeq = nextSeq
+			}
+			break
+		}
+		if err := n.pushMissingBlobs(ctx, peerURL, ops); err != nil {
+			return err
+		}
+		var ack struct {
+			Applied int `json:"applied"`
+		}
+		if err := n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/ops?live=1", map[string]any{"ops": ops, "from_url": fromURL}, &ack); err != nil {
+			return err
+		}
+		if nextSeq > livePushSeq {
+			livePushSeq = nextSeq
+		}
+		if len(ops) < batchSize {
+			break
+		}
+	}
+	n.mu.Lock()
+	if livePushSeq > n.peerLivePushSeq[peerID] {
+		n.peerLivePushSeq[peerID] = livePushSeq
+	}
+	n.mu.Unlock()
+	return nil
+}
+
+// syncLivePeerOnce pulls and pushes all non-archive live ops (timers, items,
+// identities, wiki, prefs) ahead of archive backfill.
+func (n *Node) syncLivePeerOnce(ctx context.Context, peerID, peerURL string) error {
+	n.mu.RLock()
+	liveLastSeq, hasLast := n.peerLiveLastSeq[peerID]
+	n.mu.RUnlock()
+	if !hasLast {
+		_ = n.db.QueryRowContext(ctx, "SELECT last_seq FROM mesh_peers WHERE id=?", peerID).Scan(&liveLastSeq)
+	}
+
+	const batchSize = 500
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pullURL := fmt.Sprintf("%s/api/v1/mesh/ops?after=%d&limit=%d&live=1&exclude_node=%s",
+			peerURL, liveLastSeq, batchSize, url.QueryEscape(n.nodeID))
+		var resp struct {
+			Ops     []Op  `json:"ops"`
+			NextSeq int64 `json:"next_seq"`
+			Live    bool  `json:"live"`
+		}
+		if err := n.doJSON(ctx, http.MethodGet, pullURL, nil, &resp); err != nil {
+			return err
+		}
+		if !resp.Live {
+			// Remote peer is an older version without live-lane filtering.
+			n.setPeerLiveSync(peerID, false)
+			return nil
+		}
+		if len(resp.Ops) > 0 {
+			if _, err := n.ReceiveLive(ctx, resp.Ops, peerURL); err != nil {
+				return err
+			}
+			for _, op := range resp.Ops {
+				if op.Seq > liveLastSeq {
+					liveLastSeq = op.Seq
+				}
+			}
+		}
+		if resp.NextSeq > liveLastSeq {
+			liveLastSeq = resp.NextSeq
+		}
+		if len(resp.Ops) < batchSize {
+			break
+		}
+	}
+	n.mu.Lock()
+	if liveLastSeq > n.peerLiveLastSeq[peerID] {
+		n.peerLiveLastSeq[peerID] = liveLastSeq
+	}
+	n.mu.Unlock()
+
+	return n.pushLivePeerOnce(ctx, peerID, peerURL)
+}
+
+func (n *Node) runPeerLive(ctx context.Context, peerID, peerURL string) {
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if !n.peerSupportsLiveSync(peerID) {
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				continue
+			}
+		}
+		err := n.syncLivePeerOnce(ctx, peerID, peerURL)
+		wait := backoff
+		if err == nil {
+			backoff = time.Second
+			if n.streamLivePeerOnce(ctx, peerID, peerURL) {
+				wait = n.streamReconnect
+			}
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if err != nil && backoff < 15*time.Second {
+			backoff *= 2
+			if backoff > 15*time.Second {
+				backoff = 15 * time.Second
+			}
+		}
+	}
+}
+
+func (n *Node) streamLivePeerOnce(ctx context.Context, peerID, peerURL string) bool {
+	if !n.peerSupportsLiveSync(peerID) {
+		return false
+	}
+	n.mu.RLock()
+	liveLastSeq, hasLast := n.peerLiveLastSeq[peerID]
+	n.mu.RUnlock()
+	if !hasLast {
+		_ = n.db.QueryRowContext(ctx, "SELECT last_seq FROM mesh_peers WHERE id=?", peerID).Scan(&liveLastSeq)
+	}
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	streamURL := fmt.Sprintf("%s/api/v1/mesh/stream?after=%d&live=1&exclude_node=%s",
+		peerURL, liveLastSeq, url.QueryEscape(n.nodeID))
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+n.ClusterKey())
+	req.Header.Set("Accept", "text/event-stream")
+	streamClient := *n.http
+	streamClient.Timeout = 0
+	streamClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := streamClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false
+	}
+
+	idleTimeout := n.streamIdleTimeout
+	var watchdog *time.Timer
+	if idleTimeout > 0 {
+		watchdog = time.AfterFunc(idleTimeout, func() {
+			cancelStream()
+			_ = res.Body.Close()
+		})
+		defer watchdog.Stop()
+	}
+
+	scanner := bufio.NewScanner(res.Body)
+	scanner.Buffer(make([]byte, 4096), 8<<20)
+	for scanner.Scan() {
+		if watchdog != nil {
+			watchdog.Reset(idleTimeout)
+		}
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if raw == "" {
+			continue
+		}
+		var op Op
+		if err := json.Unmarshal([]byte(raw), &op); err != nil || op.ID == "" {
+			return true
+		}
+		if _, err := n.ReceiveLive(ctx, []Op{op}, peerURL); err != nil {
+			return true
+		}
+		if op.Seq > liveLastSeq {
+			liveLastSeq = op.Seq
+			n.mu.Lock()
+			if liveLastSeq > n.peerLiveLastSeq[peerID] {
+				n.peerLiveLastSeq[peerID] = liveLastSeq
+			}
+			n.mu.Unlock()
+		}
+	}
+	return true
+}
+
 func (n *Node) ReconnectPeers(ctx context.Context) {
 	n.closeIdleHTTP()
 	n.restartAllPeerWorkers()
+	n.triggerLivePush()
 	n.triggerPush()
 }
 
@@ -377,6 +725,7 @@ func (n *Node) SyncAll(ctx context.Context) error {
 }
 
 func (n *Node) runPeer(ctx context.Context, peerID, peerURL string) {
+	go n.runPeerLive(ctx, peerID, peerURL)
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
@@ -566,6 +915,7 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 	}
 	n.mu.Lock()
 	n.peerPublic[peerID] = info.Public
+	n.peerLiveSync[peerID] = info.LiveSync
 	n.mu.Unlock()
 	// Auto-discover peers gossiped by this verified cluster member.
 	for _, gossipURL := range info.PeerURLs {
@@ -582,11 +932,24 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 	if info.HeadSeq < lastSeq || (prevRemoteNode != "" && prevRemoteNode != info.NodeID) {
 		lastSeq = 0
 		_, _ = n.db.ExecContext(ctx, "UPDATE mesh_peers SET last_seq=0 WHERE id=?", peerID)
+		n.mu.Lock()
+		n.peerLiveLastSeq[peerID] = 0
+		n.mu.Unlock()
 	}
 	// If the peer started fresh (only its own genesis identity), backfill from 0.
 	if info.OpCount <= 1 || (prevRemoteNode != "" && prevRemoteNode != info.NodeID) {
 		pushedSeq = 0
 		_, _ = n.db.ExecContext(ctx, "UPDATE mesh_peers SET pushed_seq=0 WHERE id=?", peerID)
+		n.mu.Lock()
+		n.peerLivePushSeq[peerID] = 0
+		n.mu.Unlock()
+	}
+
+	// Priority #1: deliver and fetch all live non-archive ops (timers, items,
+	// identities, wiki, prefs) BEFORE touching historical archive backfill so
+	// running/stopped timers are always actual within <1s on every device.
+	if info.LiveSync {
+		_ = n.syncLivePeerOnce(ctx, peerID, peerURL)
 	}
 
 	const syncBatchSize = 500

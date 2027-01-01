@@ -127,7 +127,7 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		}
 		writeJSON(w, r, http.StatusOK, report)
 	})
-	serveSSE := func(w http.ResponseWriter, r *http.Request, eventName string, publicOnly bool) {
+	serveSSE := func(w http.ResponseWriter, r *http.Request, eventName string, publicOnly, liveOnly bool) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
 			writeErr(w, http.StatusInternalServerError, "stream_unsupported", "Streaming unsupported")
@@ -137,6 +137,8 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Accel-Buffering", "no")
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		excludeNode := strings.TrimSpace(r.URL.Query().Get("exclude_node"))
+		sentPending := map[string]struct{}{}
 		ch, unsub := n.subscribe()
 		defer unsub()
 		// Emit an immediate SSE comment frame so reverse proxies (nginx, CDN, HTTP/2)
@@ -153,8 +155,10 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 				var err error
 				if publicOnly {
 					batch, err = n.PublicOpsAfter(r.Context(), after, 500)
+				} else if liveOnly {
+					batch, nextAfter, err = n.SyncLiveOpsAfter(r.Context(), after, 500, excludeNode)
 				} else {
-					batch, nextAfter, err = n.SyncOpsAfter(r.Context(), after, 500)
+					batch, nextAfter, err = n.SyncOpsAfterExcluding(r.Context(), after, 500, excludeNode)
 				}
 				if err != nil {
 					return err
@@ -165,16 +169,26 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 				if len(batch) == 0 {
 					return nil
 				}
+				emittedCount := 0
 				for _, op := range batch {
+					if op.Seq == 0 {
+						if _, dup := sentPending[op.ID]; dup {
+							continue
+						}
+						sentPending[op.ID] = struct{}{}
+					}
 					raw, _ := json.Marshal(op)
 					if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", op.Seq, eventName, raw); err != nil {
 						return err
 					}
+					emittedCount++
 					if op.Seq > after {
 						after = op.Seq
 					}
 				}
-				flusher.Flush()
+				if emittedCount > 0 {
+					flusher.Flush()
+				}
 				if len(batch) < 500 {
 					return nil
 				}
@@ -206,7 +220,7 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		if !requirePublicLogAccess(w, r) {
 			return
 		}
-		serveSSE(w, r, "entry", true)
+		serveSSE(w, r, "entry", true, false)
 	})
 
 	// Cluster peer-to-peer endpoints
@@ -228,12 +242,22 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		excludeNode := strings.TrimSpace(r.URL.Query().Get("exclude_node"))
-		ops, nextSeq, err := n.SyncOpsAfterExcluding(r.Context(), after, limit, excludeNode)
+		liveOnly := r.URL.Query().Get("live") == "1"
+		var (
+			ops     []Op
+			nextSeq int64
+			err     error
+		)
+		if liveOnly {
+			ops, nextSeq, err = n.SyncLiveOpsAfter(r.Context(), after, limit, excludeNode)
+		} else {
+			ops, nextSeq, err = n.SyncOpsAfterExcluding(r.Context(), after, limit, excludeNode)
+		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "mesh_error", err.Error())
 			return
 		}
-		writeJSON(w, r, http.StatusOK, map[string]any{"ops": ops, "next_seq": nextSeq})
+		writeJSON(w, r, http.StatusOK, map[string]any{"ops": ops, "next_seq": nextSeq, "live": liveOnly})
 	})
 	mux.HandleFunc("POST /api/v1/mesh/ops", func(w http.ResponseWriter, r *http.Request) {
 		if !requirePeer(w, r) {
@@ -258,10 +282,27 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 			writeErr(w, http.StatusBadRequest, "invalid_request", "Invalid mesh ops payload")
 			return
 		}
-		applied, err := n.Receive(r.Context(), req.Ops, normalizePeerURL(req.FromURL))
+		liveMode := r.URL.Query().Get("live") == "1"
+		var (
+			applied int
+			err     error
+		)
+		if liveMode {
+			applied, err = n.ReceiveLive(r.Context(), req.Ops, normalizePeerURL(req.FromURL))
+		} else {
+			applied, err = n.Receive(r.Context(), req.Ops, normalizePeerURL(req.FromURL))
+		}
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "mesh_verify_failed", err.Error())
 			return
+		}
+		if applied > 0 {
+			for _, op := range req.Ops {
+				if op.Kind != KindArchivePut {
+					n.triggerLivePush()
+					break
+				}
+			}
 		}
 		writeJSON(w, r, http.StatusOK, map[string]any{"applied": applied})
 	})
@@ -288,7 +329,7 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		if !requirePeer(w, r) {
 			return
 		}
-		serveSSE(w, r, "op", false)
+		serveSSE(w, r, "op", false, r.URL.Query().Get("live") == "1")
 	})
 	mux.HandleFunc("HEAD /api/v1/mesh/blobs/{sha256}", func(w http.ResponseWriter, r *http.Request) {
 		if !requirePeer(w, r) {
