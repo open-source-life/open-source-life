@@ -108,7 +108,7 @@ func (n *Node) Receive(ctx context.Context, ops []Op, fromPeerURL string) (int, 
 			}
 			var existingID string
 			err := n.db.QueryRowContext(ctx,
-				"SELECT id FROM mesh_ops WHERE prev=? AND author=? AND kind IN "+publicKindsSQL+" LIMIT 1",
+				"SELECT id FROM mesh_ops WHERE prev=? AND prev != '' AND author=? AND kind IN "+publicKindsSQL+" LIMIT 1",
 				op.Prev, op.Author,
 			).Scan(&existingID)
 			if err == nil && existingID != op.ID {
