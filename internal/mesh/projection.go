@@ -52,13 +52,33 @@ func (n *Node) projectPending(ctx context.Context, fromPeerURL string) error {
 				return err
 			}
 		}
-		for _, op := range applyOps {
-			if n.applyOpsBatch == nil && n.applyOp != nil && op.Kind != KindIdentity {
-				if err := n.applyOp(ctx, op); err != nil {
+		if n.applyOpsBatch == nil && n.applyOp != nil {
+			for _, op := range applyOps {
+				if op.Kind != KindIdentity {
+					if err := n.applyOp(ctx, op); err != nil {
+						return err
+					}
+				}
+				if _, err := n.db.ExecContext(ctx, "UPDATE mesh_ops SET pending=0 WHERE seq=?", op.Seq); err != nil {
+					return err
+				}
+				projected = true
+			}
+			if len(applyOps) > 0 {
+				n.notifySubscribers()
+			}
+		} else if len(applyOps) > 0 {
+			tx, err := n.db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			for _, op := range applyOps {
+				if _, err := tx.ExecContext(ctx, "UPDATE mesh_ops SET pending=0 WHERE seq=?", op.Seq); err != nil {
+					_ = tx.Rollback()
 					return err
 				}
 			}
-			if _, err := n.db.ExecContext(ctx, "UPDATE mesh_ops SET pending=0 WHERE seq=?", op.Seq); err != nil {
+			if err := tx.Commit(); err != nil {
 				return err
 			}
 			projected = true

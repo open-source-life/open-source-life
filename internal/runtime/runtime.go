@@ -80,6 +80,9 @@ func (n *nodeInstance) close() {
 	if n.processingDone != nil {
 		<-n.processingDone
 	}
+	if n.archiveBridge != nil {
+		n.archiveBridge.Close()
+	}
 	if n.archive != nil {
 		n.archive.Close()
 	}
@@ -397,6 +400,26 @@ func (s *Service) openNode() (*nodeInstance, error) {
 	n.embeddings = newEmbeddingsBridge(n.app, n.wiki, n.archive, n.collectorBridge)
 	n.app.Embeddings = n.embeddings.engine
 
+	applyOneOp := func(ctx context.Context, op mesh.Op) error {
+		switch op.Kind {
+		case mesh.KindArchivePut:
+			return n.archiveBridge.ApplyOp(ctx, op)
+		case mesh.KindCollectorFile:
+			return n.collectorBridge.ApplyFileOp(ctx, op)
+		case mesh.KindCollectorSecret:
+			err := n.collectorBridge.ApplySecretOp(ctx, op)
+			if err == nil && (op.EntityID == openaiSecretID || op.EntityID == proxySecretID) && n.embeddings != nil {
+				n.embeddings.engine.ClearQueryCache()
+				n.embeddings.Trigger()
+			}
+			return err
+		case mesh.KindWikiFile:
+			return n.wiki.ApplyMeshOp(ctx, op)
+		default:
+			return n.app.ApplyMeshOp(ctx, op)
+		}
+	}
+
 	meshNode, err := mesh.New(mesh.Config{
 		DB:         n.app.Store.DB,
 		KeyDir:     keyDir,
@@ -438,24 +461,30 @@ func (s *Service) openNode() (*nodeInstance, error) {
 				_, _ = n.collectorBridge.PublishSecrets(ctx)
 			}
 		},
-		ApplyOp: func(ctx context.Context, op mesh.Op) error {
-			switch op.Kind {
-			case mesh.KindArchivePut:
-				return n.archiveBridge.ApplyOp(ctx, op)
-			case mesh.KindCollectorFile:
-				return n.collectorBridge.ApplyFileOp(ctx, op)
-			case mesh.KindCollectorSecret:
-				err := n.collectorBridge.ApplySecretOp(ctx, op)
-				if err == nil && (op.EntityID == openaiSecretID || op.EntityID == proxySecretID) && n.embeddings != nil {
-					n.embeddings.engine.ClearQueryCache()
-					n.embeddings.Trigger()
+		ApplyOp: applyOneOp,
+		ApplyOpsBatch: func(ctx context.Context, ops []mesh.Op) error {
+			var archiveBatch []mesh.Op
+			flushArchive := func() error {
+				if len(archiveBatch) == 0 {
+					return nil
 				}
+				err := n.archiveBridge.ApplyOps(ctx, archiveBatch)
+				archiveBatch = archiveBatch[:0]
 				return err
-			case mesh.KindWikiFile:
-				return n.wiki.ApplyMeshOp(ctx, op)
-			default:
-				return n.app.ApplyMeshOp(ctx, op)
 			}
+			for _, op := range ops {
+				if op.Kind == mesh.KindArchivePut {
+					archiveBatch = append(archiveBatch, op)
+					continue
+				}
+				if err := flushArchive(); err != nil {
+					return err
+				}
+				if err := applyOneOp(ctx, op); err != nil {
+					return err
+				}
+			}
+			return flushArchive()
 		},
 		HasBlob:  n.wiki.HasBlob,
 		SaveBlob: n.wiki.SaveBlob,

@@ -94,6 +94,7 @@ type ArchiveBridge struct {
 	app                   *app.App
 	archive               *ingest.Archive
 	dbPath                string
+	db                    *sql.DB
 	waitForProjection     bool
 	publishedLoaded       bool
 	published             map[string]publishedPair
@@ -179,11 +180,43 @@ func openRecordsSQLite(path string, readOnly bool) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	return db, nil
 }
 
 func newArchiveBridge(a *app.App, archive *ingest.Archive, dbPath string) *ArchiveBridge {
 	return &ArchiveBridge{app: a, archive: archive, dbPath: dbPath}
+}
+
+// recordsDB returns the single persistent SQLite handle for Records.sqlite.
+// Reusing one connection (instead of opening/closing per batch) avoids Linux
+// POSIX fcntl close() releasing WAL/SHM locks held by ingest.Archive in the
+// same process and prevents SQLITE_IOERR_SHORT_READ (522) during sync.
+// Caller must hold b.mu.
+func (b *ArchiveBridge) recordsDB() (*sql.DB, error) {
+	if b.db != nil {
+		return b.db, nil
+	}
+	db, err := openRecordsSQLite(b.dbPath, false)
+	if err != nil {
+		return nil, err
+	}
+	b.db = db
+	return db, nil
+}
+
+// Close closes the persistent Records.sqlite connection held by ArchiveBridge.
+func (b *ArchiveBridge) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	db := b.db
+	b.db = nil
+	b.mu.Unlock()
+	if db != nil {
+		_ = db.Close()
+	}
 }
 
 type publishedPair struct{ fp, idxFP string }
@@ -242,11 +275,10 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	rdb, err := openRecordsSQLite(b.dbPath, true)
+	rdb, err := b.recordsDB()
 	if err != nil {
 		return 0, err
 	}
-	defer rdb.Close()
 
 	// Lightweight key/fingerprint scan only (no JSON blobs, no full-table ORDER BY).
 	scanRows, err := rdb.QueryContext(ctx, `
@@ -466,11 +498,10 @@ func (b *ArchiveBridge) ApplyOps(ctx context.Context, ops []mesh.Op) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	rdb, err := openRecordsSQLite(b.dbPath, false)
+	rdb, err := b.recordsDB()
 	if err != nil {
 		return err
 	}
-	defer rdb.Close()
 
 	tx, err := rdb.BeginTx(ctx, nil)
 	if err != nil {

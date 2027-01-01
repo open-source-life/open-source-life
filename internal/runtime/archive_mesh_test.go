@@ -40,6 +40,7 @@ func newArchiveMeshTestNode(t *testing.T, id, name, clusterKey string) (*app.App
 	t.Cleanup(func() { archive.Close() })
 
 	bridge := newArchiveBridge(a, archive, dbPath)
+	t.Cleanup(bridge.Close)
 	node, err := mesh.New(mesh.Config{
 		DB:         store.DB,
 		KeyDir:     filepath.Join(root, "private"),
@@ -51,6 +52,28 @@ func newArchiveMeshTestNode(t *testing.T, id, name, clusterKey string) (*app.App
 				return bridge.ApplyOp(ctx, op)
 			}
 			return a.ApplyMeshOp(ctx, op)
+		},
+		ApplyOpsBatch: func(ctx context.Context, ops []mesh.Op) error {
+			var archiveBatch []mesh.Op
+			for _, op := range ops {
+				if op.Kind == mesh.KindArchivePut {
+					archiveBatch = append(archiveBatch, op)
+					continue
+				}
+				if len(archiveBatch) > 0 {
+					if err := bridge.ApplyOps(ctx, archiveBatch); err != nil {
+						return err
+					}
+					archiveBatch = archiveBatch[:0]
+				}
+				if err := a.ApplyMeshOp(ctx, op); err != nil {
+					return err
+				}
+			}
+			if len(archiveBatch) > 0 {
+				return bridge.ApplyOps(ctx, archiveBatch)
+			}
+			return nil
 		},
 	})
 	if err != nil {
