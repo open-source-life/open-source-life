@@ -68,7 +68,20 @@
 
 	let boot = $derived(appStore.bootstrap);
 	let appVersion = $derived(boot?.version?.trim() || '');
-	let syncInfo = $derived(boot ? syncStatusLabel(boot.sync.state) : { label: 'Loading', tone: 'muted' as const });
+	let liveSyncState = $derived.by(() => {
+		if (!mesh) return boot?.sync.state;
+		const total = mesh.peers.length;
+		if (total === 0) return 'standalone';
+		const connected = mesh.peers.filter((p) => p.status === 'connected').length;
+		if (connected === total) return 'synced';
+		const active = mesh.peers.filter((p) => p.status === 'syncing' || p.status === 'connecting').length;
+		if (connected > 0 || active > 0) return 'syncing';
+		if (mesh.peers.some((p) => p.status === 'error')) return 'error';
+		return 'offline';
+	});
+	let syncInfo = $derived(
+		liveSyncState ? syncStatusLabel(liveSyncState) : { label: 'Loading', tone: 'muted' as const }
+	);
 	let isPublic = $derived(mesh?.public ?? boot?.public ?? true);
 	let vaultDirty = $derived(Boolean(vaultDirInput.trim()) && vaultDirInput.trim() !== vaultDir);
 	let isAndroidLocalNode = $derived(
@@ -107,6 +120,9 @@
 		mesh
 			? mesh.peers.filter((p) => p.status === 'connected').length
 			: (boot?.sync.connected_peers ?? 0)
+	);
+	let peerActive = $derived(
+		mesh ? mesh.peers.filter((p) => p.status === 'syncing' || p.status === 'connecting').length : 0
 	);
 	let opCount = $derived(mesh?.op_count ?? boot?.sync.op_count ?? 0);
 
@@ -165,7 +181,11 @@
 		const parts: string[] = [];
 		if (mesh?.node_name) parts.push(mesh.node_name);
 		if (peerTotal > 0) {
-			parts.push(`${peerConnected}/${peerTotal} ${peerTotal === 1 ? 'peer' : 'peers'}`);
+			if (peerConnected === 0 && peerActive > 0) {
+				parts.push(`${peerActive}/${peerTotal} syncing`);
+			} else {
+				parts.push(`${peerConnected}/${peerTotal} ${peerTotal === 1 ? 'peer' : 'peers'}`);
+			}
 		} else {
 			parts.push('This device only');
 		}
@@ -173,7 +193,7 @@
 	});
 
 	let heroIconName = $derived.by<'cloud' | 'refresh' | 'alert' | 'laptop'>(() => {
-		if (syncing || boot?.sync.state === 'syncing') return 'refresh';
+		if (syncing || liveSyncState === 'syncing') return 'refresh';
 		if (syncInfo.tone === 'conflict') return 'alert';
 		if (peerTotal === 0) return 'laptop';
 		return 'cloud';
@@ -800,7 +820,7 @@
 				class:tone-danger={syncInfo.tone === 'conflict'}
 				aria-hidden="true"
 			>
-				<span class:is-spinning={syncing || boot?.sync.state === 'syncing'}>
+				<span class:is-spinning={syncing || liveSyncState === 'syncing'}>
 					<Icon name={heroIconName} size={20} />
 				</span>
 			</div>

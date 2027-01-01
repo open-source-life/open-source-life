@@ -108,6 +108,18 @@ func TestMeshSyncStatusReflectsPeerState(t *testing.T) {
 	if got := a.SyncStatus(ctx); got.State != "synced" || got.Peers != 1 || got.ConnectedPeers != 1 {
 		t.Fatalf("expected synced status, got %+v", got)
 	}
+	if _, err := a.Store.DB.ExecContext(ctx, "UPDATE mesh_peers SET status='syncing' WHERE id='p1'"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.SyncStatus(ctx); got.State != "syncing" || got.ConnectedPeers != 0 {
+		t.Fatalf("expected syncing status while peer is syncing, got %+v", got)
+	}
+	if _, err := a.Store.DB.ExecContext(ctx, "UPDATE mesh_peers SET status='error' WHERE id='p1'"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.SyncStatus(ctx); got.State != "error" || got.ConnectedPeers != 0 {
+		t.Fatalf("expected error status when peer is in error, got %+v", got)
+	}
 	if _, err := a.Store.DB.ExecContext(ctx, "UPDATE mesh_peers SET status='offline' WHERE id='p1'"); err != nil {
 		t.Fatal(err)
 	}
