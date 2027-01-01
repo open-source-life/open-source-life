@@ -370,6 +370,28 @@ export class OslApiClient {
 		return this.request<Record<string, unknown>>('/preferences', { signal });
 	}
 
+	async getActivePings(signal?: AbortSignal): Promise<import('./types').DevicePingsResponse> {
+		return this.request<import('./types').DevicePingsResponse>('/pings', {
+			signal,
+			query: { active: true, limit: 20 }
+		});
+	}
+
+	async respondDevicePing(
+		id: string,
+		body: {
+			status: 'acknowledged' | 'dismissed' | 'cancelled';
+			device?: string;
+			selected_option?: string;
+			note?: string;
+		}
+	): Promise<import('./types').DevicePing> {
+		return this.request<import('./types').DevicePing>(`/pings/${encodeURIComponent(id)}/respond`, {
+			method: 'POST',
+			body
+		});
+	}
+
 	async getSources():Promise<{items:{id:string;name:string;kind:string;interval:number;freshness:string}[]}>{return this.request('/sources')}
 	async getAgents():Promise<{items:{id:string;name:string;sources:string[];streams:string[];actions:string[];created_at?:string;last_used_at?:string;tool_calls?:number;client_name?:string}[]}>{return this.request('/agents')}
 	async createAgent(value:{name:string;sources:string[];streams:string[];actions:string[]}):Promise<{token:string}>{return this.request('/agents',{method:'POST',body:value})}

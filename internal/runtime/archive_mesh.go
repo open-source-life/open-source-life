@@ -250,6 +250,44 @@ func (b *ArchiveBridge) ensurePublishedCache(ctx context.Context) error {
 	return nil
 }
 
+const metaArchivePublishedSigKey = "archive_published_sig"
+
+func (b *ArchiveBridge) expectedPublishedSig(fileSig string) string {
+	if fileSig == "" {
+		return ""
+	}
+	wait := "0"
+	if b.waitForProjection {
+		wait = "1"
+	}
+	excl := ""
+	if b.app != nil && b.app.Mesh != nil {
+		if list := b.app.Mesh.SyncExclude(); len(list) > 0 {
+			h := sha256.New()
+			for _, s := range list {
+				h.Write([]byte(s))
+				h.Write([]byte{0})
+			}
+			excl = hex.EncodeToString(h.Sum(nil)[:8])
+		}
+	}
+	return fileSig + "|" + wait + "|" + excl
+}
+
+func (b *ArchiveBridge) loadPersistedSig(ctx context.Context) string {
+	if b.app == nil || b.app.Store == nil {
+		return ""
+	}
+	return b.app.Meta(ctx, metaArchivePublishedSigKey)
+}
+
+func (b *ArchiveBridge) savePersistedSig(ctx context.Context, combined string) {
+	if b.app == nil || b.app.Store == nil || combined == "" {
+		return
+	}
+	_ = b.app.SetMeta(ctx, metaArchivePublishedSigKey, combined)
+}
+
 // ResetSignature clears the cached file signature so the next PublishChanges
 // re-scans Records.sqlite (for example after re-enabling a synced stream).
 func (b *ArchiveBridge) ResetSignature() {
@@ -258,6 +296,9 @@ func (b *ArchiveBridge) ResetSignature() {
 	}
 	b.mu.Lock()
 	b.lastSig = ""
+	if b.app != nil && b.app.Store != nil {
+		_, _ = b.app.Store.DB.Exec("DELETE FROM meta WHERE key=?", metaArchivePublishedSigKey)
+	}
 	b.mu.Unlock()
 }
 
@@ -273,9 +314,18 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 
 	b.mu.Lock()
 	sig := sqliteFileSignature(b.dbPath)
-	if b.publishedLoaded && sig != "" && sig == b.lastSig && b.lastWaitForProjection == b.waitForProjection {
-		b.mu.Unlock()
-		return 0, nil
+	combinedSig := b.expectedPublishedSig(sig)
+	if combinedSig != "" {
+		if b.publishedLoaded && sig == b.lastSig && b.lastWaitForProjection == b.waitForProjection {
+			b.mu.Unlock()
+			return 0, nil
+		}
+		if !b.publishedLoaded && b.loadPersistedSig(ctx) == combinedSig {
+			b.lastSig = sig
+			b.lastWaitForProjection = b.waitForProjection
+			b.mu.Unlock()
+			return 0, nil
+		}
 	}
 	if err := b.ensurePublishedCache(ctx); err != nil {
 		b.mu.Unlock()
@@ -330,6 +380,7 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 	if len(changedRowIDs) == 0 {
 		b.lastSig = sig
 		b.lastWaitForProjection = b.waitForProjection
+		b.savePersistedSig(ctx, combinedSig)
 		b.mu.Unlock()
 		return 0, nil
 	}
@@ -356,8 +407,10 @@ func (b *ArchiveBridge) PublishChanges(ctx context.Context) (int, error) {
 	}
 
 	b.mu.Lock()
-	b.lastSig = sqliteFileSignature(b.dbPath)
+	finalSig := sqliteFileSignature(b.dbPath)
+	b.lastSig = finalSig
 	b.lastWaitForProjection = b.waitForProjection
+	b.savePersistedSig(ctx, b.expectedPublishedSig(finalSig))
 	b.mu.Unlock()
 	return total, nil
 }
@@ -613,7 +666,17 @@ func (b *ArchiveBridge) ApplyOps(ctx context.Context, ops []mesh.Op) error {
 		}
 	}
 	if changed {
-		b.lastSig = ""
+		// All rows applied by this peer batch are now recorded in archive_published;
+		// if the database was already cleanly published before this batch, advance
+		// the persisted signature so restarts do not re-scan Records.sqlite.
+		if b.lastSig != "" || b.loadPersistedSig(ctx) != "" {
+			afterSig := sqliteFileSignature(b.dbPath)
+			b.lastSig = afterSig
+			b.lastWaitForProjection = b.waitForProjection
+			b.savePersistedSig(ctx, b.expectedPublishedSig(afterSig))
+		} else {
+			b.lastSig = ""
+		}
 	}
 
 	if changed && b.archive != nil {

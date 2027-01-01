@@ -115,12 +115,13 @@ type Node struct {
 	setPublic           func(ctx context.Context, public bool) error
 	onSyncPolicyChanged func(ctx context.Context, reenabled []string)
 
-	receiveMu      sync.Mutex
-	writeMu        sync.Mutex
-	authorID       string
-	pubKey         ed25519.PublicKey
-	privKey        ed25519.PrivateKey
-	headPublicOpID string
+	receiveMu            sync.Mutex
+	writeMu              sync.Mutex
+	authorID             string
+	pubKey               ed25519.PublicKey
+	privKey              ed25519.PrivateKey
+	headPublicOpID       string
+	headPublicOpResolved bool
 
 	mu               sync.RWMutex
 	clusterKey       string
@@ -144,6 +145,12 @@ type Node struct {
 	treeCacheHeadSeq  int64
 	treeCacheRoot     string
 	treeCacheSize     int64
+	treeCacheLastHLC  string
+	treeCacheLastID   string
+	opCountMu         sync.Mutex
+	opCountValid      bool
+	opCountSeq        int64
+	opCountVal        int64
 	ssePingInterval   time.Duration
 	streamIdleTimeout time.Duration
 	pushRetryInitial  time.Duration

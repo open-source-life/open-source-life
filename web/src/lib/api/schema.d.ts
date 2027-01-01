@@ -2278,6 +2278,7 @@ export interface operations {
                     sound?: "alarm" | "ringtone" | "notification";
                     loud?: boolean;
                     duration_seconds?: number;
+                    action_path?: string;
                     target_devices?: string[];
                 };
             };

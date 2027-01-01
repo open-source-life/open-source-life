@@ -79,9 +79,21 @@ func (n *Node) Start(ctx context.Context, seedPeers ...string) {
 	}
 	go n.livePushLoop(ctx)
 	go n.pushLoop(ctx)
-	// Pre-warm the incremental Merkle tree head cache asynchronously so the first
-	// /api/v1/mesh/info call after startup responds promptly without cold-scanning.
+	// Warm cached Merkle tree head, op count, and author head pointer asynchronously
+	// after a brief pause so initial HTTP/UI boot requests hit zero SQLite contention
+	// even on a first-time upgrade of a multi-million-row database.
 	go func() {
+		timer := time.NewTimer(1500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		n.writeMu.Lock()
+		_ = n.resolveHeadPublicOpIDLocked(ctx)
+		n.writeMu.Unlock()
+		_, _, _ = n.OpCount(ctx)
 		_, _ = n.TreeHead(ctx)
 	}()
 	go func() {

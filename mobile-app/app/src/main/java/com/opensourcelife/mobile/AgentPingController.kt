@@ -374,8 +374,18 @@ object AgentPingController {
             .setFullScreenIntent(fullScreenPending, true)
             .setDeleteIntent(dismissPending)
 
+        val actionPath = ping.safeActionPath()
         ping.resolvedOptions().take(3).forEachIndexed { index, option ->
-            val optionPending = selectOptionPendingIntent(context, ping.id, option, 30 + index)
+            val optionPending = if (index == 0 && actionPath != null) {
+                PendingIntent.getActivity(
+                    context,
+                    30 + index,
+                    MainActivity.createPingActionIntent(context, ping.id, option, actionPath),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                selectOptionPendingIntent(context, ping.id, option, 30 + index)
+            }
             builder.addAction(0, option, optionPending)
         }
 

@@ -1,6 +1,17 @@
 import { createStableItemId, type OslApiClient } from '../api/client';
 import type { AuthoredItem, MutationOperation, OperationResult, SSEInvalidation, StreamDefinition } from '../api/types';
 import {
+	clampIntervalMinutes,
+	defaultIntervalTimer,
+	extractIntervalTimer,
+	INTERVAL_TIMER_PREF_KEY,
+	intervalRemainingMs,
+	isIntervalTimerRunning,
+	normalizeIntervalActions,
+	type IntervalAction,
+	type IntervalTimerConfig
+} from '../interval-timer';
+import {
 	entryDurationMs,
 	extractSavedProjects,
 	findPreviousEntryEndMs,
@@ -65,6 +76,7 @@ export class TimeTrackerStore {
 	private tickTimer: ReturnType<typeof setInterval> | null = null;
 	private lifecycleCleanup: (() => void) | null = null;
 	private savedProjectsRevision = '';
+	private intervalTimerRevision = '';
 	private nextCursor = $state<string | null>(null);
 	private defaultDocumentTitle = '';
 	private activeWrites = 0;
@@ -72,11 +84,13 @@ export class TimeTrackerStore {
 
 	entries = $state<TimeEntry[]>([]);
 	savedProjects = $state<TimeProject[]>([]);
+	intervalTimer = $state<IntervalTimerConfig>(defaultIntervalTimer());
 	nowMs = $state(Date.now());
 	loading = $state(false);
 	loadingMore = $state(false);
 	loaded = $state(false);
 	busy = $state(false);
+	intervalBusy = $state(false);
 	error = $state<string | null>(null);
 	focusTitleSeq = $state(0);
 	private focusTitleNeedKeyboard = false;
@@ -115,6 +129,8 @@ export class TimeTrackerStore {
 		findPreviousEntryEndMs(this.entries, { excludeId: this.activeEntry?.id, maxEndMs: this.nowMs })
 	);
 	quickActivities = $derived(quickRecentActivities(this.entries, this.activeEntry, 5));
+	intervalRunning = $derived(isIntervalTimerRunning(this.intervalTimer));
+	intervalRemainingMs = $derived(intervalRemainingMs(this.intervalTimer, this.nowMs));
 
 	todayTotalMs = $derived.by(() => {
 		const start = startOfLocalDay(this.nowMs);
@@ -133,7 +149,7 @@ export class TimeTrackerStore {
 	}
 
 	private syncTickerAndTitle() {
-		const running = this.runningEntries.length > 0;
+		const running = this.runningEntries.length > 0 || this.intervalRunning;
 		if (running && !this.tickTimer) {
 			this.nowMs = Date.now();
 			this.tickTimer = setInterval(() => {
@@ -187,13 +203,15 @@ export class TimeTrackerStore {
 
 	handleSSEInvalidation(ev: SSEInvalidation) {
 		const isTimeEvent = ev.stream_id === TIME_STREAM_ID;
-		const isProjectsEvent = ev.kind === 'preferences.update' && ev.item_id === TIME_PROJECTS_PREF_KEY;
-		if (!isTimeEvent && !isProjectsEvent) return;
+		const isPrefEvent =
+			ev.kind === 'preferences.update' &&
+			(ev.item_id === TIME_PROJECTS_PREF_KEY || ev.item_id === INTERVAL_TIMER_PREF_KEY);
+		if (!isTimeEvent && !isPrefEvent) return;
 		if (this.activeWrites > 0) {
 			this.pendingRemoteRefresh = true;
 			return;
 		}
-		void this.refresh({ silent: true, onlyProjects: isProjectsEvent && !isTimeEvent });
+		void this.refresh({ silent: true, onlyProjects: isPrefEvent && !isTimeEvent });
 	}
 
 	handleReconnect() {
@@ -238,6 +256,10 @@ export class TimeTrackerStore {
 						const extracted = extractSavedProjects(prefs);
 						this.savedProjectsRevision = extracted.revision;
 						this.savedProjects = extracted.projects;
+						const interval = extractIntervalTimer(prefs);
+						this.intervalTimerRevision = interval.revision;
+						this.intervalTimer = interval.config;
+						this.syncTickerAndTitle();
 					}).catch(() => {
 						// Preferences remain optional; entries still load cleanly.
 					})
@@ -640,6 +662,69 @@ export class TimeTrackerStore {
 		});
 	}
 
+	async saveIntervalTimer(input: {
+		enabled: boolean;
+		intervalMinutes: number;
+		actions: IntervalAction[];
+	}): Promise<void> {
+		if (!this.host.canEdit) return;
+		const actions = normalizeIntervalActions(input.actions);
+		const minutes = clampIntervalMinutes(input.intervalMinutes);
+		if (input.enabled && actions.length === 0) return;
+
+		const prev = this.intervalTimer;
+		const nowISO = new Date().toISOString();
+		const resetCycle =
+			input.enabled && (!prev.enabled || !prev.id || prev.intervalMinutes !== minutes);
+		const next: IntervalTimerConfig = {
+			id: resetCycle ? createStableItemId('it') : prev.id,
+			enabled: input.enabled,
+			intervalMinutes: minutes,
+			actions: actions.length > 0 ? actions : prev.actions,
+			startedAt: resetCycle ? nowISO : prev.startedAt
+		};
+
+		this.intervalBusy = true;
+		try {
+			await this.runWrite(async () => {
+				this.intervalTimer = next;
+				this.nowMs = Date.now();
+				this.syncTickerAndTitle();
+				try {
+					const res = await this.host.submitOperation({
+						kind: 'preferences.update',
+						item_id: INTERVAL_TIMER_PREF_KEY,
+						base_revision: this.intervalTimerRevision,
+						silent: true,
+						payload: {
+							id: next.id,
+							enabled: next.enabled,
+							interval_minutes: next.intervalMinutes,
+							actions: next.actions,
+							started_at: next.startedAt
+						}
+					});
+					if (res.revision) this.intervalTimerRevision = res.revision;
+				} catch (err) {
+					this.intervalTimer = prev;
+					this.syncTickerAndTitle();
+					this.host.notify(this.host.describeError(err), 'error');
+					throw err;
+				}
+			});
+		} finally {
+			this.intervalBusy = false;
+		}
+	}
+
+	async stopIntervalTimer(): Promise<void> {
+		await this.saveIntervalTimer({
+			enabled: false,
+			intervalMinutes: this.intervalTimer.intervalMinutes,
+			actions: this.intervalTimer.actions
+		});
+	}
+
 	reset() {
 		this.loadAbort?.abort();
 		this.loadAbort = null;
@@ -650,6 +735,9 @@ export class TimeTrackerStore {
 		this.entries = [];
 		this.savedProjects = [];
 		this.savedProjectsRevision = '';
+		this.intervalTimer = defaultIntervalTimer();
+		this.intervalTimerRevision = '';
+		this.intervalBusy = false;
 		this.nextCursor = null;
 		this.loaded = false;
 		this.loading = false;

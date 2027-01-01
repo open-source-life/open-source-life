@@ -8,7 +8,9 @@
 	let { children } = $props();
 
 	onMount(() => {
-		if (dev || !window.isSecureContext || !('serviceWorker' in navigator) || appStore.api.isDesktopApp()) return;
+		const isAndroidShell = typeof navigator !== 'undefined' && navigator.userAgent.includes('open-source-life-android/');
+		const isLoopback = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
+		if (dev || !window.isSecureContext || !('serviceWorker' in navigator) || appStore.api.isDesktopApp() || isAndroidShell || isLoopback) return;
 		void navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' })
 			.catch((error) => console.warn('Unable to register offline support', error));
 	});

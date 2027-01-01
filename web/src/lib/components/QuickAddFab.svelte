@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { appStore } from '$lib/state/store.svelte';
 	import { compareCollections, hasCapability, singularStreamLabel, streamColor } from '$lib/registry/stream';
+	import { formatIntervalCountdown } from '$lib/interval-timer';
 	import { TIME_STREAM_ID } from '$lib/time-tracking';
 	import { popoverKeyboard } from '$lib/keyboard';
 	import { settleSpring, springIn } from '$lib/motion';
@@ -125,6 +126,11 @@
 		open = false;
 		appStore.startRecording(mode);
 	}
+
+	function handleOpenIntervalTimer() {
+		open = false;
+		appStore.openSidebar({ kind: 'collection', streamId: TIME_STREAM_ID, tab: 'interval' });
+	}
 </script>
 
 {#if visible}
@@ -187,6 +193,23 @@
 						</span>
 					</button>
 				{/each}
+
+				{#if appStore.streamsById.has(TIME_STREAM_ID)}
+					<button
+						type="button"
+						class="fab-item"
+						role="menuitem"
+						onclick={handleOpenIntervalTimer}
+					>
+						<Icon name="clock" size={18} />
+						<span class="fab-item-label">Interval timer</span>
+						{#if appStore.timeTracker.intervalRunning}
+							<span class="fab-interval-badge tabular">
+								{formatIntervalCountdown(appStore.timeTracker.intervalRemainingMs)}
+							</span>
+						{/if}
+					</button>
+				{/if}
 
 				{#if appStore.canRecord}
 					<div class="fab-media-row">
@@ -292,13 +315,13 @@
 		flex-direction: column;
 		align-items: stretch;
 		gap: 6px;
-		min-width: min(212px, calc(100vw - 24px));
+		min-width: min(232px, calc(100vw - 24px));
 		max-height: calc(100dvh - var(--nav-h, 0px) - var(--safe-top) - 100px);
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scroll-padding-block: 10px;
 		box-shadow: var(--shadow-md);
-		max-width: min(260px, calc(100vw - 24px));
+		max-width: min(280px, calc(100vw - 24px));
 		padding: 10px;
 		border-radius: var(--radius-xl);
 		background: var(--surface-container-high);
@@ -336,6 +359,10 @@
 		transform: scale(0.97);
 	}
 
+	.fab-item :global(svg) {
+		flex-shrink: 0;
+	}
+
 	.fab-dot {
 		width: 10px;
 		height: 10px;
@@ -343,9 +370,21 @@
 		flex-shrink: 0;
 	}
 
+	.fab-item-label {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.fab-interval-badge {
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--accent);
+		flex-shrink: 0;
+	}
+
 	.fab-media-row {
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
+		grid-template-columns: repeat(2, 1fr);
 		gap: 6px;
 		margin-top: 2px;
 	}
@@ -354,6 +393,8 @@
 		justify-content: center;
 		gap: 8px;
 		padding: 0 12px;
+		white-space: nowrap;
+		overflow-wrap: normal;
 		background: var(--tonal-bg);
 		color: var(--tonal-fg);
 	}

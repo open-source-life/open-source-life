@@ -24,6 +24,7 @@ class AgentPingActivity : AppCompatActivity() {
     private lateinit var ui: ActivityAgentPingBinding
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activePingId: String = ""
+    private var activeActionPath: String = ""
     private var renderedOptions: List<String> = emptyList()
 
     private val progressTick = object : Runnable {
@@ -104,6 +105,7 @@ class AgentPingActivity : AppCompatActivity() {
 
     private fun bindPing(ping: DevicePing) {
         activePingId = ping.id
+        activeActionPath = ping.safeActionPath().orEmpty()
         ui.textCaller.text = ping.caller.ifBlank { getString(R.string.app_name) }
 
         val prompt = ping.displayPrompt().ifBlank { getString(R.string.agent_ping_default_body) }
@@ -138,13 +140,18 @@ class AgentPingActivity : AppCompatActivity() {
             lp.topMargin = if (index == 0) 0 else gapPx
             button.layoutParams = lp
             button.setOnClickListener {
-                val id = activePingId.ifEmpty { AgentPingController.currentPing()?.id.orEmpty() }
+                val current = AgentPingController.currentPing()
+                val id = activePingId.ifEmpty { current?.id.orEmpty() }
+                val actionPath = if (index == 0) activeActionPath.ifEmpty { current?.safeActionPath().orEmpty() } else ""
                 AgentPingController.respond(
                     context = this,
                     pingId = id,
                     status = DevicePing.STATUS_ACKNOWLEDGED,
                     selectedOption = option,
                 )
+                if (actionPath.isNotEmpty()) {
+                    startActivity(MainActivity.createStandaloneIntent(this, actionPath))
+                }
                 finish()
             }
             ui.optionsContainer.addView(button)

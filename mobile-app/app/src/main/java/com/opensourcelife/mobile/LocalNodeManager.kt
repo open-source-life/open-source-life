@@ -8,9 +8,13 @@ import android.os.Build
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -29,6 +33,7 @@ object LocalNodeManager {
     }
     private val lastMeshNudgeMs = AtomicLong(0L)
 
+    @Volatile private var appContextRef: Context? = null
     @Volatile private var process: Process? = null
     @Volatile private var activeOrigin: String? = null
     @Volatile private var activeToken: String? = null
@@ -55,13 +60,14 @@ object LocalNodeManager {
     /** Ensures the local embedded node is running and returns its loopback origin + owner sync token. */
     fun ensureRunning(context: Context): LocalNodeEndpoint {
         val appContext = context.applicationContext
+        appContextRef = appContext
         val config = ServerConfig(appContext)
         synchronized(lock) {
             val runningProc = process
             val origin = activeOrigin
             val token = activeToken
             val capability = activeCapability
-            if (runningProc != null && runningProc.isAlive && !origin.isNullOrBlank() && !token.isNullOrBlank() && !capability.isNullOrBlank() && probeBootstrap(origin)) {
+            if (runningProc != null && runningProc.isAlive && !origin.isNullOrBlank() && !token.isNullOrBlank() && !capability.isNullOrBlank() && probeReadyWithRetry(origin, capability)) {
                 config.activateLocalNode(origin, token)
                 return LocalNodeEndpoint(origin, token, capability)
             }
@@ -74,6 +80,7 @@ object LocalNodeManager {
             val dir = dataDir(appContext).apply { mkdirs() }
             val privateDir = File(dir, "private").apply { mkdirs() }
             val serviceUrlFile = File(dir, "service-url")
+            val listenAddr = chooseListenAddress(serviceUrlFile)
             serviceUrlFile.delete()
 
             val dnsFile = File(privateDir, "dns-servers")
@@ -86,7 +93,7 @@ object LocalNodeManager {
                 bin.absolutePath,
                 "serve",
                 "--mode", "local",
-                "--listen", "127.0.0.1:0",
+                "--listen", listenAddr,
                 "--data-dir", dir.absolutePath,
                 "--node-name", nodeName,
             )
@@ -106,7 +113,7 @@ object LocalNodeManager {
             process = proc
             startLogDrainer(proc, File(dir, "node.log"))
 
-            val startedOrigin = waitForReady(proc, serviceUrlFile)
+            val startedOrigin = waitForReady(proc, serviceUrlFile, privateDir)
                 ?: run {
                     stopLocked()
                     throw IOException("Local node did not become ready")
@@ -141,6 +148,9 @@ object LocalNodeManager {
         val origin = activeOrigin ?: return
         val token = activeToken ?: return
         if (!isRunning()) return
+        // Skip pointless remote peer sync nudges when the device has no active network.
+        val ctx = appContextRef
+        if (ctx != null && !hasActiveNetwork(ctx)) return
         val now = System.currentTimeMillis()
         val prev = lastMeshNudgeMs.get()
         if (now - prev < minIntervalMs) return
@@ -161,21 +171,50 @@ object LocalNodeManager {
         activeOrigin = null
         activeToken = null
         activeCapability = null
-        runCatching { old?.destroy() }
+        if (old != null) {
+            runCatching {
+                old.destroy()
+                if (!old.waitFor(5, TimeUnit.SECONDS)) {
+                    old.destroyForcibly()
+                    old.waitFor(2, TimeUnit.SECONDS)
+                }
+            }
+        }
     }
 
-    private fun waitForReady(proc: Process, serviceUrlFile: File): String? {
-        val deadline = System.currentTimeMillis() + 12_000L
+    /**
+     * Reuse the last loopback port when available (matching macOS backgroundListenAddress)
+     * so WebView storage, theme preferences, drafts, and recordings stay on one stable origin.
+     */
+    internal fun chooseListenAddress(serviceUrlFile: File): String {
+        val saved = runCatching { serviceUrlFile.readText().trim() }.getOrNull().orEmpty()
+        if (ServerOrigin.isLoopback(saved)) {
+            val port = runCatching { URI(saved).port }.getOrDefault(-1)
+            if (port in 1024..65535 && isLoopbackPortFree(port)) {
+                return "127.0.0.1:$port"
+            }
+        }
+        return "127.0.0.1:0"
+    }
+
+    private fun isLoopbackPortFree(port: Int): Boolean = runCatching {
+        ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).use { true }
+    }.getOrDefault(false)
+
+    private fun waitForReady(proc: Process, serviceUrlFile: File, privateDir: File): String? {
+        val capFile = File(privateDir, "local-capability")
+        val deadline = System.currentTimeMillis() + 60_000L
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive) return null
             if (serviceUrlFile.isFile) {
                 val candidate = runCatching { serviceUrlFile.readText().trim() }.getOrNull().orEmpty()
-                if (ServerOrigin.isLoopback(candidate) && probeBootstrap(candidate)) {
+                val capability = runCatching { capFile.readText().trim() }.getOrNull().orEmpty()
+                if (ServerOrigin.isLoopback(candidate) && capability.isNotBlank() && probeReady(candidate, capability)) {
                     return candidate
                 }
             }
             try {
-                Thread.sleep(100L)
+                Thread.sleep(60L)
             } catch (_: InterruptedException) {
                 return null
             }
@@ -183,17 +222,42 @@ object LocalNodeManager {
         return null
     }
 
-    private fun probeBootstrap(origin: String): Boolean = runCatching {
-        val conn = URL("$origin/api/v1/bootstrap").openConnection() as HttpURLConnection
+    private fun probeReadyWithRetry(origin: String, capability: String): Boolean {
+        if (probeReady(origin, capability)) return true
+        // Retry once so a brief GC or I/O stall never kills a healthy running node.
+        return probeReady(origin, capability)
+    }
+
+    /**
+     * Zero-SQLite readiness check identical to macOS desktopReady (`HEAD /auth/local`),
+     * verifying X-OSL-Instance == sha256(capability) over Proxy.NO_PROXY loopback.
+     */
+    internal fun probeReady(origin: String, capability: String): Boolean = runCatching {
+        val conn = ServerClient.defaultOpenConnection(URL("$origin/auth/local"))
         try {
-            conn.connectTimeout = 1_000
-            conn.readTimeout = 1_000
-            conn.requestMethod = "GET"
-            conn.responseCode == 200
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 2_000
+            conn.readTimeout = 3_000
+            conn.requestMethod = "HEAD"
+            conn.responseCode == 204 && conn.getHeaderField("X-OSL-Instance") == sha256Hex(capability)
         } finally {
             conn.disconnect()
         }
     }.getOrDefault(false)
+
+    internal fun sha256Hex(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val out = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            out.append(String.format("%02x", b.toInt() and 0xff))
+        }
+        return out.toString()
+    }
+
+    private fun hasActiveNetwork(context: Context): Boolean = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        cm?.activeNetwork != null
+    }.getOrDefault(true)
 
     private fun startLogDrainer(proc: Process, logFile: File) {
         Thread({

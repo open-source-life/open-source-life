@@ -263,7 +263,5 @@ func (n *nodeInstance) startProcessing(ctx context.Context, cfg Config) error {
 	if _, err = n.reloadCollectors(ctx); err != nil {
 		log.Printf("collectors reload skipped: %v", err)
 	}
-	n.processingDone = make(chan struct{})
-	go func() { defer close(n.processingDone); runner.Run(ctx) }()
 	return nil
 }

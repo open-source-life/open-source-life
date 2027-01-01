@@ -40,6 +40,8 @@ type DevicePing struct {
 	Loud            bool     `json:"loud"`
 	DurationSeconds int      `json:"duration_seconds"`
 	TargetDevices   []string `json:"target_devices,omitempty"`
+	ActionPath      string   `json:"action_path,omitempty"`
+	TimerID         string   `json:"timer_id,omitempty"`
 	Status          string   `json:"status"`
 	Active          bool     `json:"active"`
 	CreatedAt       string   `json:"created_at"`
@@ -63,7 +65,10 @@ type CreateDevicePingInput struct {
 	Sound           string   `json:"sound,omitempty"`
 	Loud            *bool    `json:"loud,omitempty"`
 	DurationSeconds int      `json:"duration_seconds,omitempty"`
+	TTLSeconds      int      `json:"-"`
 	TargetDevices   []string `json:"target_devices,omitempty"`
+	ActionPath      string   `json:"action_path,omitempty"`
+	TimerID         string   `json:"timer_id,omitempty"`
 }
 
 func (p DevicePing) IsActiveAt(now time.Time) bool {
@@ -137,6 +142,17 @@ func derivePingTitle(message string) string {
 		return string(runes[:79]) + "…"
 	}
 	return line
+}
+
+func sanitizePingActionPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > 200 || !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") || strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", fault("invalid_request", "action_path must be a relative path starting with '/'")
+	}
+	return trimmed, nil
 }
 
 func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, now time.Time) (DevicePing, error) {
@@ -228,12 +244,31 @@ func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, no
 		return DevicePing{}, fault("invalid_request", "invalid ping id")
 	}
 
-	ttlSeconds := duration + 120
-	if ttlSeconds < 300 {
-		ttlSeconds = 300
+	actionPath, err := sanitizePingActionPath(in.ActionPath)
+	if err != nil {
+		return DevicePing{}, err
 	}
-	if ttlSeconds > 900 {
-		ttlSeconds = 900
+	timerID := strings.TrimSpace(in.TimerID)
+	if len(timerID) > 120 {
+		timerID = timerID[:120]
+	}
+
+	ttlSeconds := in.TTLSeconds
+	if ttlSeconds > 0 {
+		if ttlSeconds < 5 {
+			ttlSeconds = 5
+		}
+		if ttlSeconds > 900 {
+			ttlSeconds = 900
+		}
+	} else {
+		ttlSeconds = duration + 120
+		if ttlSeconds < 300 {
+			ttlSeconds = 300
+		}
+		if ttlSeconds > 900 {
+			ttlSeconds = 900
+		}
 	}
 
 	created := nowUTC.Format(time.RFC3339Nano)
@@ -258,6 +293,8 @@ func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, no
 		Loud:            loud,
 		DurationSeconds: duration,
 		TargetDevices:   normalizeTargetDevices(in.TargetDevices),
+		ActionPath:      actionPath,
+		TimerID:         timerID,
 		Status:          DevicePingStatusRinging,
 		Active:          true,
 		CreatedAt:       created,
@@ -391,6 +428,9 @@ func (a *App) UpdateDevicePingStatus(ctx context.Context, id, status, handledBy,
 		return DevicePing{}, err
 	}
 	a.Notify()
+	if updated.TimerID != "" && status == DevicePingStatusAcknowledged && strings.EqualFold(selectedOption, IntervalTimerStopOption) {
+		_ = a.StopIntervalTimer(ctx, updated.TimerID, nowUTC)
+	}
 	updated.Active = updated.IsActiveAt(nowUTC)
 	return updated, nil
 }

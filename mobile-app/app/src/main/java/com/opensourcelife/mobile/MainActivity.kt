@@ -34,7 +34,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ui: ActivityMainBinding
     private var web: WebView? = null
     @Volatile private var trustedOrigin = false
-    private val pageTimeout = Runnable { web?.let { pageFailed(it, R.string.connection_error) } }
+    private val pageTimeout = Runnable {
+        web?.let { pageFailed(it, if (config.isLocalNode) R.string.local_node_error else R.string.connection_error) }
+    }
     private var dialog: AlertDialog? = null
     private val active get() = !isFinishing && !isDestroyed
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -118,6 +120,7 @@ class MainActivity : AppCompatActivity() {
                 if (web?.canGoBack() == true) web?.goBack() else finish()
             }
         })
+        handlePingActionIntent(intent)
         readOpenPath(intent)?.let { pendingPath = it }
         openArchive()
     }
@@ -169,6 +172,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handlePingActionIntent(intent)
         val path = readOpenPath(intent) ?: return
         pendingPath = path
         navigateInWebView(path)
@@ -621,7 +625,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton(android.R.string.cancel, null).show()
     }
 
-    private fun <T> background(work: () -> T, ready: (T) -> Unit) {
+    private fun <T> background(work: () -> T, localMode: Boolean = false, ready: (T) -> Unit) {
         io.execute {
             try {
                 val result = work()
@@ -629,7 +633,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 val message = when (e) {
                     is ServerException -> if (e.status in listOf(401, 403)) R.string.auth_error else R.string.session_error
-                    is IOException -> R.string.connection_error
+                    is IOException -> if (localMode) R.string.local_node_error else R.string.connection_error
                     is IllegalArgumentException -> R.string.pair_error
                     else -> R.string.session_error
                 }
@@ -665,15 +669,34 @@ class MainActivity : AppCompatActivity() {
                     config.setTokenIfUnchanged(origin, generation, token, target) to cookies
                 }
             }
-        }) { (session, cookies) ->
-            if (!config.isCurrent(session)) return@background
+        }, localMode = localMode) { (session, cookies) ->
+            val currentSession = if (localMode && config.useLocalNode && config.server == session.origin) {
+                true
+            } else {
+                config.isCurrent(session)
+            }
+            if (!currentSession) {
+                // If another local-node caller restarted on a new port while we were starting,
+                // seamlessly re-attach instead of freezing on "Starting local node…".
+                if (localMode && config.useLocalNode) openArchive()
+                return@background
+            }
             disposeWeb()
             val manager = CookieManager.getInstance()
             manager.setAcceptCookie(true)
             // A WebView can request the owner page only after Android has installed all cookies.
             fun install(index: Int) {
-                if (!active || !config.isCurrent(session)) return
-                if (index == cookies.size) return loadPage()
+                if (!active) return
+                val stillCurrent = if (localMode && config.useLocalNode && config.server == session.origin) {
+                    true
+                } else {
+                    config.isCurrent(session)
+                }
+                if (!stillCurrent) return
+                if (index == cookies.size) {
+                    manager.flush()
+                    return loadPage()
+                }
                 manager.setCookie(session.origin, cookies[index]) { accepted ->
                     if (accepted) install(index + 1) else failed(R.string.session_error)
                 }
@@ -713,21 +736,32 @@ class MainActivity : AppCompatActivity() {
                 }
                 return true
             }
-            override fun onPageCommitVisible(v: WebView, url: String) {
+            private fun markPageReady(v: WebView, url: String?) {
                 if (v !== web) return
-                trustedOrigin = ServerOrigin.sameOrigin(config.server, url)
+                trustedOrigin = url != null && ServerOrigin.sameOrigin(config.server, url)
                 ui.archive.removeCallbacks(pageTimeout)
                 ui.status.isVisible = false
                 ui.connection.isEnabled = true
                 updateNativeHeaderVisibility(failed = false)
                 pushPlatformStateToWeb()
             }
+            override fun onPageCommitVisible(v: WebView, url: String) {
+                markPageReady(v, url)
+            }
+            override fun onPageFinished(v: WebView, url: String?) {
+                if (v === web && ui.status.isVisible) {
+                    markPageReady(v, url)
+                }
+            }
             override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) pageFailed(v, R.string.connection_error)
+                if (request.isForMainFrame) {
+                    pageFailed(v, if (config.isLocalNode) R.string.local_node_error else R.string.connection_error)
+                }
             }
             override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: WebResourceResponse) {
                 if (request.isForMainFrame) pageFailed(v,
-                    if (response.statusCode in listOf(401, 403)) R.string.auth_error else R.string.connection_error)
+                    if (response.statusCode in listOf(401, 403)) R.string.auth_error
+                    else if (config.isLocalNode) R.string.local_node_error else R.string.connection_error)
             }
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
                 pageFailed(v, R.string.render_error)
@@ -808,7 +842,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         ui.archive.addView(view, 0)
-        ui.archive.postDelayed(pageTimeout, 20_000)
+        ui.archive.postDelayed(pageTimeout, 30_000)
         val initialPath = pendingPath
         pendingPath = "/"
         trustedOrigin = true
@@ -828,6 +862,20 @@ class MainActivity : AppCompatActivity() {
     private fun readOpenPath(intent: Intent?): String? {
         val raw = intent?.getStringExtra(TimerNotificationService.EXTRA_OPEN_PATH) ?: return null
         return if (raw.startsWith("/") && !raw.startsWith("//")) raw else null
+    }
+
+    private fun handlePingActionIntent(intent: Intent?) {
+        val pingId = intent?.getStringExtra(AgentPingController.EXTRA_PING_ID)?.trim().orEmpty()
+        if (pingId.isEmpty()) return
+        val option = intent?.getStringExtra(AgentPingController.EXTRA_OPTION)?.trim().orEmpty()
+        intent?.removeExtra(AgentPingController.EXTRA_PING_ID)
+        intent?.removeExtra(AgentPingController.EXTRA_OPTION)
+        AgentPingController.respond(
+            context = this,
+            pingId = pingId,
+            status = DevicePing.STATUS_ACKNOWLEDGED,
+            selectedOption = option,
+        )
     }
 
     private fun ensureTimerNotification() {
@@ -865,5 +913,14 @@ class MainActivity : AppCompatActivity() {
                     putExtra(TimerNotificationService.EXTRA_OPEN_PATH, openPath)
                 }
             }
+        fun createPingActionIntent(
+            context: Context,
+            pingId: String,
+            option: String,
+            openPath: String,
+        ): Intent = createStandaloneIntent(context, openPath).apply {
+            putExtra(AgentPingController.EXTRA_PING_ID, pingId)
+            putExtra(AgentPingController.EXTRA_OPTION, option)
+        }
     }
 }

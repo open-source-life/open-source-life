@@ -18,7 +18,7 @@
 </script>
 
 {#if route.kind === 'collection' && route.streamId === 'time_entries'}
-	<TimeTrackerView />
+	<TimeTrackerView initialTab={route.tab} />
 {:else if route.kind === 'collection'}
 	<CollectionView
 		streamId={route.streamId}

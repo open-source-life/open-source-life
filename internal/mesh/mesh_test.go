@@ -1647,3 +1647,125 @@ func TestParseHLCAcceptsVariableFractionalPrecisionAndRejectsMalformed(t *testin
 		}
 	}
 }
+
+func TestPersistedCheckpointsSurviveRestartAndStayExact(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	key := GenerateKey()
+
+	st1, err := storage.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1, err := New(Config{
+		DB:         st1.DB,
+		KeyDir:     dir + "/private",
+		NodeID:     "node-persist",
+		NodeName:   "Persist",
+		ClusterKey: key,
+	})
+	if err != nil {
+		st1.Close()
+		t.Fatal(err)
+	}
+	if _, err := n1.RecordLocal(ctx, KindItemPut, "item-1", map[string]any{"title": "One"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n1.RecordLocal(ctx, KindItemPut, "item-2", map[string]any{"title": "Two"}); err != nil {
+		t.Fatal(err)
+	}
+	h1, err := n1.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq1, cnt1, err := n1.OpCount(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnt1 != 3 || h1.TreeSize != 3 {
+		t.Fatalf("expected 3 ops & tree_size 3, got count=%d tree=%d", cnt1, h1.TreeSize)
+	}
+	wantHeadID := n1.headPublicOpID
+	st1.Close()
+
+	// Reopen on the same DB: headPublicOpID, OpCount, and TreeHead must hydrate from meta.
+	st2, err := storage.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	n2, err := New(Config{
+		DB:         st2.DB,
+		KeyDir:     dir + "/private",
+		NodeID:     "node-persist",
+		NodeName:   "Persist",
+		ClusterKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !n2.headPublicOpResolved || n2.headPublicOpID != wantHeadID {
+		t.Fatalf("expected instant persisted headPublicOpID=%s, got resolved=%v id=%s", wantHeadID, n2.headPublicOpResolved, n2.headPublicOpID)
+	}
+	seq2, cnt2, err := n2.OpCount(ctx)
+	if err != nil || seq2 != seq1 || cnt2 != cnt1 {
+		t.Fatalf("expected persisted OpCount=(%d,%d), got (%d,%d) err=%v", seq1, cnt1, seq2, cnt2, err)
+	}
+	h2, err := n2.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h2.Root != h1.Root || h2.TreeSize != h1.TreeSize {
+		t.Fatalf("persisted TreeHead mismatch: got (%d,%s) want (%d,%s)", h2.TreeSize, h2.Root, h1.TreeSize, h1.Root)
+	}
+	// Disk-checkpoint hydration keeps treeLeaves nil until an out-of-order op requires rebuild.
+	if n2.treeLeaves != nil {
+		t.Fatalf("expected disk-hydrated TreeHead to avoid loading full leaf slice")
+	}
+
+	// Incremental append after restart must chain onto wantHeadID and match full Verify().
+	op3, err := n2.RecordLocal(ctx, KindItemPut, "item-3", map[string]any{"title": "Three"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op3.Prev != wantHeadID {
+		t.Fatalf("expected op3.Prev=%s, got %s", wantHeadID, op3.Prev)
+	}
+	seq3, cnt3, err := n2.OpCount(ctx)
+	if err != nil || seq3 <= seq2 || cnt3 != 4 {
+		t.Fatalf("expected incremental OpCount=4, got (%d,%d) err=%v", seq3, cnt3, err)
+	}
+	h3, err := n2.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := n2.Verify(ctx)
+	if err != nil || !rep.OK || h3.Root != rep.Root || h3.TreeSize != 4 {
+		t.Fatalf("incremental TreeHead after restart diverged from Verify: head=(%d,%s) rep=%+v err=%v", h3.TreeSize, h3.Root, rep, err)
+	}
+
+	// Out-of-order historical leaf arriving after peaks-only disk hydration must rebuild cleanly.
+	if _, err := n2.RecordLocalWithHLC(ctx, "2020-01-01T00:00:00.000000000Z-0001-node-persist", KindItemPut, "item-old", map[string]any{"title": "Old"}); err != nil {
+		t.Fatal(err)
+	}
+	h4, err := n2.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep4, err := n2.Verify(ctx)
+	if err != nil || !rep4.OK || h4.Root != rep4.Root || h4.TreeSize != 5 {
+		t.Fatalf("out-of-order TreeHead rebuild diverged from Verify: head=(%d,%s) rep=%+v err=%v", h4.TreeSize, h4.Root, rep4, err)
+	}
+
+	// ObserveDB clears checkpoints so external imports recompute accurately.
+	n2.ObserveDB(ctx)
+	if n2.headPublicOpResolved {
+		t.Fatalf("expected ObserveDB to clear headPublicOpResolved")
+	}
+	if _, err := n2.RecordLocal(ctx, KindItemPut, "item-4", map[string]any{"title": "Four"}); err != nil {
+		t.Fatal(err)
+	}
+	if rep5, err := n2.Verify(ctx); err != nil || !rep5.OK || rep5.Entries != 6 {
+		t.Fatalf("log verification failed after ObserveDB + write: rep=%+v err=%v", rep5, err)
+	}
+}

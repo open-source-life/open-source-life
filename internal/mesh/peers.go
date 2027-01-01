@@ -17,7 +17,7 @@ func (n *Node) Info(ctx context.Context) (Info, error) {
 		PublicKey: n.PublicKey(),
 		LiveSync:  true,
 	}
-	_ = n.db.QueryRowContext(ctx, "SELECT coalesce(max(seq), 0), count(*) FROM mesh_ops").Scan(&info.HeadSeq, &info.OpCount)
+	info.HeadSeq, info.OpCount, _ = n.OpCount(ctx)
 	if head, err := n.TreeHead(ctx); err == nil {
 		info.Head = &head
 	}
@@ -39,8 +39,7 @@ func (n *Node) Status(ctx context.Context, includeSecret bool) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	var headSeq, opCount int64
-	_ = n.db.QueryRowContext(ctx, "SELECT coalesce(max(seq), 0), count(*) FROM mesh_ops").Scan(&headSeq, &opCount)
+	headSeq, opCount, _ := n.OpCount(ctx)
 	var head *TreeHead
 	if h, err := n.TreeHead(ctx); err == nil {
 		head = &h

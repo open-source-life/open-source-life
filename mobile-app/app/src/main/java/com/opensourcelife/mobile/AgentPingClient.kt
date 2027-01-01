@@ -19,6 +19,7 @@ data class DevicePing(
     val loud: Boolean = true,
     val durationSeconds: Int = 120,
     val targetDevices: List<String> = emptyList(),
+    val actionPath: String = "",
     val status: String = STATUS_RINGING,
     val active: Boolean = true,
     val createdEpochMs: Long = System.currentTimeMillis(),
@@ -27,6 +28,10 @@ data class DevicePing(
 ) {
     /** Primary quote/question shown on the call screen. */
     fun displayPrompt(): String = message.trim().ifEmpty { title.trim() }
+
+    /** Safe relative app path (e.g. `/?capture=audio,mood`) launched when the primary option is chosen. */
+    fun safeActionPath(): String? =
+        actionPath.trim().takeIf { it.startsWith("/") && !it.startsWith("//") && !it.contains('\n') && !it.contains('\r') }
 
     /** Answer options shown as tappable choices (always at least 2 choices). */
     fun resolvedOptions(): List<String> {
@@ -105,6 +110,7 @@ data class DevicePing(
                 loud = json.optBoolean("loud", true),
                 durationSeconds = json.optInt("duration_seconds", defaultDur).coerceIn(3, 300),
                 targetDevices = targets,
+                actionPath = json.optString("action_path").trim(),
                 status = json.optString("status", STATUS_RINGING).trim().ifEmpty { STATUS_RINGING },
                 active = json.optBoolean("active", false),
                 createdEpochMs = createdMs,
@@ -123,7 +129,7 @@ data class ActivePingsResult(
 class AgentPingClient(
     private val origin: String,
     private val token: String,
-    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    private val openConnection: (URL) -> HttpURLConnection = ServerClient::defaultOpenConnection,
 ) {
     private val api = ServerClient(origin, token, openConnection)
 

@@ -469,7 +469,11 @@ func (a *App) SyncStatus(ctx context.Context) model.SyncStatus {
 		State:  "standalone",
 		NodeID: a.Meta(ctx, "node_id"),
 	}
-	_ = a.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM mesh_ops").Scan(&s.OpCount)
+	if a.Mesh != nil {
+		_, s.OpCount, _ = a.Mesh.OpCount(ctx)
+	} else {
+		_ = a.Store.DB.QueryRowContext(ctx, "SELECT count(*) FROM mesh_ops").Scan(&s.OpCount)
+	}
 	var activePeers, errorPeers int
 	var lastSeen sql.NullString
 	_ = a.Store.DB.QueryRowContext(ctx, `

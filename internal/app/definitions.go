@@ -67,6 +67,15 @@ func (a *App) StoreDefinition(ctx context.Context, d model.Definition) error {
 	if err := contracts.ValidateDefinition(d); err != nil {
 		return err
 	}
+	calculated := contracts.DefinitionRevision(d)
+	if d.Revision != "" && d.Revision != calculated {
+		return fault("definition_hash_mismatch", "Definition content does not match its immutable revision")
+	}
+	// Fast read-only check avoids opening unnecessary write transactions at boot
+	// when the imported/bundled definition revision is already registered.
+	if old, err := lookupDefinition(ctx, a.Store.DB, d.ID, 0, ""); err == nil && old.Revision == calculated {
+		return nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	tx, err := a.Store.DB.BeginTx(ctx, nil)
@@ -75,6 +84,9 @@ func (a *App) StoreDefinition(ctx context.Context, d model.Definition) error {
 	}
 	defer tx.Rollback()
 	old, e := lookupDefinition(ctx, tx, d.ID, 0, "")
+	if e == nil && old.Revision == calculated {
+		return nil
+	}
 	current := e != nil || d.DefinitionVersion > old.DefinitionVersion
 	if d.Origin == "imported" && old.Origin == "imported" && d.DefinitionVersion == old.DefinitionVersion {
 		current = true

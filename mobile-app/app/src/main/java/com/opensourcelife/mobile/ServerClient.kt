@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
 
@@ -12,7 +13,7 @@ class ServerException(val status: Int) : IOException("Server returned HTTP $stat
 class ServerClient(
     val origin: String,
     private val token: String = "",
-    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    private val openConnection: (URL) -> HttpURLConnection = ::defaultOpenConnection,
 ) {
     init {
         require(ServerOrigin.normalize(origin) == origin)
@@ -22,6 +23,10 @@ class ServerClient(
     companion object {
         fun validToken(value: String) = value.isNotBlank() && value.length <= 4096 &&
             '\n' !in value && '\r' !in value
+
+        /** Bypass system/VPN proxies for loopback addresses so local nodes always work offline. */
+        fun defaultOpenConnection(url: URL): HttpURLConnection =
+            (if (ServerOrigin.isLoopbackHost(url.host)) url.openConnection(Proxy.NO_PROXY) else url.openConnection()) as HttpURLConnection
     }
 
     data class Response(val json: JSONObject, val cookies: List<String>)

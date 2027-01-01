@@ -4,6 +4,12 @@
 	import Icon from './Icon.svelte';
 	import MoodSheet from './MoodSheet.svelte';
 
+	interface Props {
+		onClosed?: () => void;
+	}
+
+	let { onClosed }: Props = $props();
+
 	let open = $state(false);
 
 	let visible = $derived(
@@ -21,7 +27,13 @@
 	export function dismissIfOpen(): boolean {
 		if (!open) return false;
 		open = false;
+		onClosed?.();
 		return true;
+	}
+
+	function handleSheetClose() {
+		open = false;
+		onClosed?.();
 	}
 </script>
 
@@ -43,7 +55,7 @@
 			{/if}
 			<span class="mood-label">{label}</span>
 		</button>
-		<MoodSheet {open} onClose={() => (open = false)} />
+		<MoodSheet {open} onClose={handleSheetClose} />
 	</div>
 {/if}
 

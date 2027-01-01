@@ -24,19 +24,28 @@
 	import Chip from './Chip.svelte';
 	import DatePicker from './DatePicker.svelte';
 	import Icon from './Icon.svelte';
+	import IntervalTimerPanel from './IntervalTimerPanel.svelte';
 	import ProjectPicker from './ProjectPicker.svelte';
 	import SegmentedControl from './SegmentedControl.svelte';
 	import Skeleton from './Skeleton.svelte';
 	import TimerRecentChips from './TimerRecentChips.svelte';
 	import TimerTimeAction from './TimerTimeAction.svelte';
 
+	let { initialTab }: { initialTab?: 'timer' | 'interval' | 'summary' } = $props();
+
 	const tracker = appStore.timeTracker;
 	const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-	// Active tab: Timer list vs Summary reports
-	let tab = $state<'timer' | 'summary'>('timer');
+	// Active tab: Timer list, Interval repeating calls, or Summary reports
+	let tab = $state<'timer' | 'interval' | 'summary'>('timer');
 	let summaryPeriod = $state<SummaryPeriod>('week');
 	let summaryOffset = $state(0);
+
+	$effect(() => {
+		if (initialTab) {
+			tab = initialTab;
+		}
+	});
 
 	// Idle timer draft (or live-synced fields when a timer is running)
 	let draftDescription = $state('');
@@ -175,7 +184,7 @@
 			void tracker.init();
 		}
 		applyPendingDraft();
-		if (canEdit) {
+		if (canEdit && initialTab !== 'interval') {
 			void focusTitleField();
 		}
 		const onDocPointerDown = (event: PointerEvent) => {
@@ -908,11 +917,12 @@
 			<SegmentedControl
 				items={[
 					{ value: 'timer', label: 'Timer' },
+					{ value: 'interval', label: tracker.intervalRunning ? 'Interval ●' : 'Interval' },
 					{ value: 'summary', label: 'Summary' }
 				]}
 				value={tab}
 				label="Time tracker mode"
-				onchange={(v) => (tab = v === 'summary' ? 'summary' : 'timer')}
+				onchange={(v) => (tab = v === 'summary' ? 'summary' : v === 'interval' ? 'interval' : 'timer')}
 			/>
 		</div>
 
@@ -1052,7 +1062,9 @@
 		</div>
 	{/if}
 
-	{#if tracker.loading && !tracker.loaded}
+	{#if tab === 'interval'}
+		<IntervalTimerPanel />
+	{:else if tracker.loading && !tracker.loaded}
 		<div class="list-box">
 			<Skeleton variant="collection-rows" count={4} label="Loading time entries" />
 		</div>

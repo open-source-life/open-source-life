@@ -15,7 +15,9 @@
 	import MoodButton from '$lib/components/MoodButton.svelte';
 	import QuickAddFab from '$lib/components/QuickAddFab.svelte';
 	import RecorderPanel from '$lib/components/RecorderPanel.svelte';
+	import DevicePingDialog from '$lib/components/DevicePingDialog.svelte';
 	import OwnerSignIn from '$lib/components/OwnerSignIn.svelte';
+	import { parseCaptureActionsParam, type IntervalAction } from '$lib/interval-timer';
 	import PublicSiteShell from '$lib/components/journal/PublicSiteShell.svelte';
 	import ResearchView from '$lib/components/ResearchView.svelte';
 	import Skeleton from '$lib/components/Skeleton.svelte';
@@ -34,6 +36,8 @@
 	let quickAdd: QuickAddFab | undefined = $state();
 	let moodButton: MoodButton | undefined = $state();
 	let pendingOpenMood = $state(false);
+	let captureQueue = $state<IntervalAction[]>([]);
+	let waitingCaptureStep = $state<'recording' | 'mood' | null>(null);
 	let pagerEl: HTMLDivElement | undefined = $state();
 
 	let currentView = $derived<WorkspaceView>(appStore.preferences.view ?? 'main');
@@ -55,6 +59,56 @@
 		if (!pendingOpenMood || !appStore.ready || !appStore.canEdit || !moodButton) return;
 		if (moodButton.openSheet()) {
 			pendingOpenMood = false;
+		}
+	});
+
+	function enqueueCaptureActions(actions: IntervalAction[]) {
+		if (actions.length === 0) return;
+		captureQueue = [...actions];
+		waitingCaptureStep = null;
+	}
+
+	function handleCapturePath(path: string): boolean {
+		try {
+			const parsedUrl = new URL(path, window.location.origin);
+			const captureParam = parsedUrl.searchParams.get('capture');
+			if (captureParam) {
+				const actions = parseCaptureActionsParam(captureParam);
+				if (actions.length > 0) {
+					enqueueCaptureActions(actions);
+					return true;
+				}
+			}
+		} catch {}
+		return false;
+	}
+
+	$effect(() => {
+		if (waitingCaptureStep === 'recording') {
+			if (appStore.recorder.state === 'idle' && !appStore.recorder.pending) {
+				waitingCaptureStep = null;
+			}
+			return;
+		}
+		if (waitingCaptureStep !== null) return;
+		if (captureQueue.length === 0 || !appStore.ready || !appStore.canEdit) return;
+
+		const [next, ...rest] = captureQueue;
+		if (next === 'mood' && !moodButton) return;
+		captureQueue = rest;
+
+		if (next === 'audio' || next === 'video') {
+			if (appStore.canRecord) {
+				appStore.startRecording(next);
+				waitingCaptureStep = 'recording';
+			}
+		} else if (next === 'mood') {
+			if (moodButton?.openSheet()) {
+				waitingCaptureStep = 'mood';
+			}
+		} else if (next === 'note') {
+			ensureMounted('wiki');
+			appStore.openWiki({ createNote: true });
 		}
 	});
 
@@ -179,6 +233,13 @@
 		desktop.__oslNavigate = (path: string) => {
 			try {
 				const parsedUrl = new URL(path, window.location.origin);
+				if (parsedUrl.searchParams.get('capture')) {
+					const actions = parseCaptureActionsParam(parsedUrl.searchParams.get('capture'));
+					if (actions.length > 0) {
+						enqueueCaptureActions(actions);
+						return true;
+					}
+				}
 				if (parsedUrl.searchParams.get('mood') === '1') {
 					pendingOpenMood = true;
 					parsedUrl.searchParams.delete('mood');
@@ -207,6 +268,19 @@
 			}, 120);
 		} else if (window.location.search) {
 			const params = new URLSearchParams(window.location.search);
+			if (params.get('capture')) {
+				const actions = parseCaptureActionsParam(params.get('capture'));
+				if (actions.length > 0) {
+					enqueueCaptureActions(actions);
+				}
+				params.delete('capture');
+				const nextSearch = params.toString();
+				window.history.replaceState(
+					window.history.state,
+					'',
+					window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash
+				);
+			}
 			if (params.get('mood') === '1') {
 				pendingOpenMood = true;
 				params.delete('mood');
@@ -436,9 +510,22 @@
 
 	<div class="bottom-dock" class:is-hidden={!dockVisible} inert={!dockVisible || modalOpen}>
 		<TimerBar />
-		<MoodButton bind:this={moodButton} />
+		<MoodButton
+			bind:this={moodButton}
+			onClosed={() => {
+				if (waitingCaptureStep === 'mood') waitingCaptureStep = null;
+			}}
+		/>
 		<QuickAddFab bind:this={quickAdd} />
 	</div>
+
+	<DevicePingDialog
+		onActionPath={(path) => {
+			if (!handleCapturePath(path)) {
+				appStore.navigatePath(path);
+			}
+		}}
+	/>
 
 	<div class="chrome" inert={modalOpen}>
 	<BottomNav

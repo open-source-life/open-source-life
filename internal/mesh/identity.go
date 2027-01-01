@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,71 @@ import (
 	"strings"
 	"time"
 )
+
+func headPublicOpMetaKey(author string) string {
+	return "mesh_head_public_op:" + author
+}
+
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func persistHeadPublicOp(ctx context.Context, q sqlExecer, author, opID string) {
+	if author == "" || opID == "" {
+		return
+	}
+	_, _ = q.ExecContext(ctx, "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", headPublicOpMetaKey(author), opID)
+}
+
+func (n *Node) loadPersistedHeadPublicOp(ctx context.Context, author string) (string, bool) {
+	if author == "" {
+		return "", false
+	}
+	var cachedID string
+	if err := n.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key=?", headPublicOpMetaKey(author)).Scan(&cachedID); err != nil || cachedID == "" {
+		return "", false
+	}
+	// Verify via O(1) unique index on mesh_ops(id) that the persisted head exists for this author.
+	var exists int
+	if err := n.db.QueryRowContext(ctx,
+		"SELECT 1 FROM mesh_ops WHERE id=? AND author=? AND kind IN "+publicKindsSQL+" LIMIT 1",
+		cachedID, author,
+	).Scan(&exists); err == nil && exists == 1 {
+		return cachedID, true
+	}
+	return "", false
+}
+
+// resolveHeadPublicOpIDLocked ensures n.headPublicOpID is loaded before signing
+// any new local public op. Caller must hold n.writeMu.
+func (n *Node) resolveHeadPublicOpIDLocked(ctx context.Context) error {
+	if n.headPublicOpResolved || n.authorID == "" {
+		return nil
+	}
+	if cachedID, ok := n.loadPersistedHeadPublicOp(ctx, n.authorID); ok {
+		n.headPublicOpID = cachedID
+		n.headPublicOpResolved = true
+		return nil
+	}
+	var latestID, latestAuthor, latestKind string
+	if err := n.db.QueryRowContext(ctx, "SELECT id, author, kind FROM mesh_ops ORDER BY seq DESC LIMIT 1").Scan(&latestID, &latestAuthor, &latestKind); err == nil && latestAuthor == n.authorID && IsPublicKind(latestKind) {
+		n.headPublicOpID = latestID
+		n.headPublicOpResolved = true
+		persistHeadPublicOp(ctx, n.db, n.authorID, latestID)
+		return nil
+	}
+	var headID string
+	if err := n.db.QueryRowContext(ctx,
+		"SELECT id FROM mesh_ops WHERE author=? AND kind IN "+publicKindsSQL+" ORDER BY seq DESC LIMIT 1",
+		n.authorID,
+	).Scan(&headID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	n.headPublicOpID = headID
+	n.headPublicOpResolved = true
+	persistHeadPublicOp(ctx, n.db, n.authorID, headID)
+	return nil
+}
 
 func (n *Node) ensureGenesisIdentity(ctx context.Context) error {
 	wantPub := FormatPublicKey(n.pubKey)
@@ -41,10 +107,22 @@ func (n *Node) ensureGenesisIdentity(ctx context.Context) error {
 	}
 	if foundAuthor != "" {
 		n.authorID = foundAuthor
-		_ = n.db.QueryRowContext(ctx,
-			"SELECT id FROM mesh_ops WHERE author=? AND kind IN "+publicKindsSQL+" ORDER BY seq DESC LIMIT 1",
-			foundAuthor,
-		).Scan(&n.headPublicOpID)
+		// Fast O(1) lookup from meta or the latest seq row. If this is a first-time
+		// upgrade on a multi-million-row DB without the meta pointer yet, defer the
+		// one-time backwards scan until background warm-up or first local write so
+		// node startup never blocks HTTP serving.
+		if cachedID, ok := n.loadPersistedHeadPublicOp(ctx, foundAuthor); ok {
+			n.headPublicOpID = cachedID
+			n.headPublicOpResolved = true
+			return nil
+		}
+		var latestID, latestAuthor, latestKind string
+		if err := n.db.QueryRowContext(ctx, "SELECT id, author, kind FROM mesh_ops ORDER BY seq DESC LIMIT 1").Scan(&latestID, &latestAuthor, &latestKind); err == nil && latestAuthor == foundAuthor && IsPublicKind(latestKind) {
+			n.headPublicOpID = latestID
+			n.headPublicOpResolved = true
+			persistHeadPublicOp(ctx, n.db, foundAuthor, latestID)
+			return nil
+		}
 		return nil
 	}
 
@@ -66,14 +144,22 @@ func (n *Node) ensureGenesisIdentity(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := n.db.ExecContext(ctx,
+	res, err := n.db.ExecContext(ctx,
 		"INSERT OR IGNORE INTO mesh_ops(id, author, prev, hlc, node_id, kind, entity_id, payload, sig, received_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
 		genesis.ID, genesis.Author, genesis.Prev, genesis.HLC, genesis.NodeID, genesis.Kind, genesis.EntityID, encodeStoredPayload(genesis.Payload), genesis.Sig, time.Now().UTC().Format(time.RFC3339Nano),
-	); err != nil {
+	)
+	if err != nil {
 		return err
+	}
+	if affected, _ := res.RowsAffected(); affected > 0 {
+		if seq, serr := res.LastInsertId(); serr == nil {
+			n.bumpOpCount(seq, 1)
+		}
 	}
 	n.authorID = genesis.Author
 	n.headPublicOpID = genesis.ID
+	n.headPublicOpResolved = true
+	persistHeadPublicOp(ctx, n.db, genesis.Author, genesis.ID)
 	return nil
 }
 
@@ -82,6 +168,9 @@ func (n *Node) ensureGenesisIdentity(ctx context.Context) error {
 func (n *Node) RebindIdentity(ctx context.Context) (Op, error) {
 	n.writeMu.Lock()
 	defer n.writeMu.Unlock()
+	if err := n.resolveHeadPublicOpIDLocked(ctx); err != nil {
+		return Op{}, err
+	}
 	newPub, newPriv, err := GenerateIdentityKey()
 	if err != nil {
 		return Op{}, err
@@ -116,6 +205,9 @@ func (n *Node) RebindIdentity(ctx context.Context) (Op, error) {
 	}
 	if seq, err := res.LastInsertId(); err == nil {
 		op.Seq = seq
+		if affected, _ := res.RowsAffected(); affected > 0 {
+			n.bumpOpCount(seq, 1)
+		}
 	}
 	if n.identityKey != "" {
 		if err := os.WriteFile(n.identityKey, []byte("ed25519-seed:"+hex.EncodeToString(newPriv.Seed())+"\n"), 0600); err != nil {
@@ -127,6 +219,8 @@ func (n *Node) RebindIdentity(ctx context.Context) (Op, error) {
 	n.privKey = newPriv
 	n.mu.Unlock()
 	n.headPublicOpID = op.ID
+	n.headPublicOpResolved = true
+	persistHeadPublicOp(ctx, n.db, n.authorID, op.ID)
 	n.notifySubscribers()
 	n.triggerPush()
 	return op, nil

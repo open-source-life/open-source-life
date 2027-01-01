@@ -68,6 +68,7 @@ func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, l
 	n.receiveMu.Lock()
 	defer n.receiveMu.Unlock()
 	applied := 0
+	var insertedCount, maxInsertedSeq int64
 	projectedLive := false
 	for _, op := range ops {
 		if op.ID == "" {
@@ -183,9 +184,22 @@ func (n *Node) receiveBatch(ctx context.Context, ops []Op, fromPeerURL string, l
 			n.clearPendingLiveOp(op.ID)
 			continue
 		}
+		if seq, serr := res.LastInsertId(); serr == nil && seq > maxInsertedSeq {
+			maxInsertedSeq = seq
+		}
+		insertedCount++
+		if op.Author == n.authorID && IsPublicKind(op.Kind) {
+			n.writeMu.Lock()
+			n.headPublicOpResolved = false
+			_, _ = n.db.ExecContext(ctx, "DELETE FROM meta WHERE key=?", headPublicOpMetaKey(n.authorID))
+			n.writeMu.Unlock()
+		}
 		n.clearPendingLiveOp(op.ID)
 		n.clock.Observe(op.HLC)
 		applied++
+	}
+	if insertedCount > 0 && maxInsertedSeq > 0 {
+		n.bumpOpCount(maxInsertedSeq, insertedCount)
 	}
 	if err := n.projectPending(ctx, fromPeerURL); err != nil {
 		return applied, err

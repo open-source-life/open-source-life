@@ -12,6 +12,13 @@ func (n *Node) NextHLC() string { return n.clock.Next() }
 // ObserveDB advances the local HLC past any newly imported mesh_ops and schedules peer push.
 func (n *Node) ObserveDB(ctx context.Context) {
 	n.invalidateTreeCache()
+	n.invalidateOpCount()
+	n.writeMu.Lock()
+	n.headPublicOpResolved = false
+	if n.authorID != "" {
+		_, _ = n.db.ExecContext(ctx, "DELETE FROM meta WHERE key=?", headPublicOpMetaKey(n.authorID))
+	}
+	n.writeMu.Unlock()
 	var maxHLC string
 	_ = n.db.QueryRowContext(ctx, "SELECT coalesce(max(hlc), '') FROM mesh_ops").Scan(&maxHLC)
 	if maxHLC != "" {
@@ -55,6 +62,11 @@ func (n *Node) recordLocal(ctx context.Context, inputs []LocalOp) ([]Op, error) 
 func (n *Node) CommitLocal(ctx context.Context, edit func(*sql.Tx) ([]LocalOp, error)) ([]Op, error) {
 	n.writeMu.Lock()
 	defer n.writeMu.Unlock()
+	if !n.headPublicOpResolved {
+		if err := n.resolveHeadPublicOpIDLocked(ctx); err != nil {
+			return nil, err
+		}
+	}
 	tx, err := n.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -67,6 +79,7 @@ func (n *Node) CommitLocal(ctx context.Context, edit func(*sql.Tx) ([]LocalOp, e
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	emitted := make([]Op, 0, len(inputs))
 	curPrev := n.headPublicOpID
+	var lastSeq int64
 	for _, in := range inputs {
 		raw, err := json.Marshal(in.Payload)
 		if err != nil {
@@ -105,6 +118,9 @@ func (n *Node) CommitLocal(ctx context.Context, edit func(*sql.Tx) ([]LocalOp, e
 		if affected, _ := res.RowsAffected(); affected > 0 {
 			if seq, err := res.LastInsertId(); err == nil {
 				op.Seq = seq
+				if seq > lastSeq {
+					lastSeq = seq
+				}
 			}
 			if IsPublicKind(in.Kind) {
 				curPrev = op.ID
@@ -112,10 +128,17 @@ func (n *Node) CommitLocal(ctx context.Context, edit func(*sql.Tx) ([]LocalOp, e
 			emitted = append(emitted, op)
 		}
 	}
+	if curPrev != n.headPublicOpID {
+		persistHeadPublicOp(ctx, tx, n.authorID, curPrev)
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	n.headPublicOpID = curPrev
+	n.headPublicOpResolved = true
+	if len(emitted) > 0 && lastSeq > 0 {
+		n.bumpOpCount(lastSeq, int64(len(emitted)))
+	}
 
 	if len(emitted) > 0 {
 		hasLive := false

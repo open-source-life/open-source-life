@@ -258,4 +258,47 @@ class AgentPingTest {
         assertEquals("Pixel 9", reqBody.getString("device"))
         assertEquals("Run now", reqBody.getString("selected_option"))
     }
+
+    @Test fun intervalPingPrimaryOptionLaunchesCaptureRoute() {
+        val now = System.currentTimeMillis()
+        val parsed = requireNotNull(
+            DevicePing.parse(
+                JSONObject(
+                    """{
+                        "id":"test-interval-1",
+                        "message":"Audio · Mood",
+                        "options":["Start","Skip","Stop timer"],
+                        "caller":"Every 5 min",
+                        "action_path":"/?capture=audio,mood",
+                        "status":"ringing",
+                        "active":true,
+                        "duration_seconds":90
+                    }""",
+                ),
+            ),
+        )
+        assertEquals("/?capture=audio,mood", parsed.safeActionPath())
+        val unsafe = parsed.copy(actionPath = "//evil.example/x")
+        assertNull(unsafe.safeActionPath())
+
+        val testPing = parsed.copy(createdEpochMs = now, expiresEpochMs = now + 90_000L, isTest = true)
+        AgentPingController.startRinging(context, testPing, now)
+
+        val controller = Robolectric.buildActivity(
+            AgentPingActivity::class.java,
+            AgentPingActivity.createIntent(context, testPing.id),
+        ).setup()
+        val activity = controller.get()
+        val container = activity.findViewById<LinearLayout>(R.id.optionsContainer)
+        assertEquals(3, container.childCount)
+
+        // Tapping the primary option acknowledges the ping and launches MainActivity at the capture path.
+        container.getChildAt(0).performClick()
+        assertNull(AgentPingController.currentPing())
+        assertTrue(activity.isFinishing)
+        val launched = shadowOf(activity).nextStartedActivity
+        assertNotNull(launched)
+        assertEquals(MainActivity::class.java.name, launched.component?.className)
+        assertEquals("/?capture=audio,mood", launched.getStringExtra(TimerNotificationService.EXTRA_OPEN_PATH))
+    }
 }

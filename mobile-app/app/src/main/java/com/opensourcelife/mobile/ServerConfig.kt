@@ -14,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 object ServerOrigin {
-    private fun isLoopbackHost(host: String?): Boolean =
+    fun isLoopbackHost(host: String?): Boolean =
         host.equals("127.0.0.1", ignoreCase = true) || host.equals("localhost", ignoreCase = true)
 
     fun isLoopback(origin: String): Boolean = runCatching {

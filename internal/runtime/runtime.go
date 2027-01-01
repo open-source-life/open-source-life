@@ -49,6 +49,7 @@ type nodeInstance struct {
 	dataDir         string
 	archivePath     string
 	collectorsDir   string
+	ctx             context.Context
 	cancel          context.CancelFunc
 	app             *app.App
 	wiki            *wiki.Store
@@ -273,12 +274,6 @@ func Start(parent context.Context, cfg Config) (*Service, error) {
 		return cleanup(err)
 	}
 	s.BootstrapURL = manager.BootstrapURL(s.URL)
-	if cfg.Mode == "local" {
-		if err = os.WriteFile(filepath.Join(cfg.DataDir, "service-url"), []byte(s.URL+"\n"), 0600); err != nil {
-			closeListeners()
-			return cleanup(err)
-		}
-	}
 
 	node, err := s.openNode()
 	if err != nil {
@@ -316,6 +311,18 @@ func Start(parent context.Context, cfg Config) (*Service, error) {
 		go func() { s.server.Serve(listener) }()
 	}
 
+	// Publish service-url atomically only after the HTTP server is wired and
+	// serving, so local clients never race against an unready socket.
+	if cfg.Mode == "local" {
+		if err = writeServiceURLAtomic(cfg.DataDir, s.URL); err != nil {
+			return cleanup(err)
+		}
+	}
+
+	// Start background observers, collectors, and mesh workers after HTTP is live
+	// so initial UI and readiness requests hit zero startup SQLite contention.
+	node.startBackground(s.cfg, s.auth, s.URL)
+
 	go func() {
 		<-ctx.Done()
 		stop, c := context.WithTimeout(context.Background(), 5*time.Second)
@@ -334,6 +341,7 @@ func (s *Service) openNode() (*nodeInstance, error) {
 	n := &nodeInstance{
 		dataDir:     dataDir,
 		archivePath: archivePath,
+		ctx:         nodeCtx,
 		cancel:      nodeCancel,
 	}
 	fail := func(err error) (*nodeInstance, error) {
@@ -587,14 +595,45 @@ func (s *Service) openNode() (*nodeInstance, error) {
 		PublicURL:    s.cfg.PublicURL,
 	}
 	n.handler = api.Handler()
-
-	go observeArchive(nodeCtx, n.app, n.archive, n.archiveBridge)
-	go n.wiki.Observe(nodeCtx)
-	go n.collectorBridge.Observe(nodeCtx)
-	go n.embeddings.Observe(nodeCtx)
-	meshNode.Start(nodeCtx, s.cfg.Peers...)
-	n.refreshWidget = startWidgetSync(nodeCtx, s.cfg, n.app, n.archive, s.auth, s.URL)
 	return n, nil
+}
+
+func (n *nodeInstance) startBackground(cfg Config, authMgr *auth.Manager, serviceURL string) {
+	if n == nil {
+		return
+	}
+	if n.processing != nil {
+		n.processingDone = make(chan struct{})
+		go func() { defer close(n.processingDone); n.processing.Run(n.ctx) }()
+	}
+	go observeArchive(n.ctx, n.app, n.archive, n.archiveBridge)
+	go n.wiki.Observe(n.ctx)
+	go n.collectorBridge.Observe(n.ctx)
+	go n.embeddings.Observe(n.ctx)
+	go n.app.RunIntervalTimer(n.ctx)
+	if n.app != nil && n.app.Mesh != nil {
+		n.app.Mesh.Start(n.ctx, cfg.Peers...)
+	}
+	n.refreshWidget = startWidgetSync(n.ctx, cfg, n.app, n.archive, authMgr, serviceURL)
+}
+
+func writeServiceURLAtomic(dataDir, rawURL string) error {
+	tmp, err := os.CreateTemp(dataDir, ".service-url-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err = tmp.WriteString(rawURL + "\n"); err == nil {
+		err = tmp.Chmod(0600)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, filepath.Join(dataDir, "service-url"))
 }
 
 func (s *Service) Close(ctx context.Context) error {

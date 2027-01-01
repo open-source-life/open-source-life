@@ -2,9 +2,13 @@ package com.opensourcelife.mobile
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URL
+import java.nio.file.Files
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -75,6 +79,48 @@ class ServerClientTest {
             assertThrows(IllegalArgumentException::class.java) {
                 ServerClient("https://example.test", value) { error("Unexpected network request") }.sessionCookies()
             }
+        }
+    }
+
+    @Test fun localNodeReusesFreeLoopbackPortAndFallsBackWhenBusy() {
+        val dir = Files.createTempDirectory("osl-port-test").toFile()
+        try {
+            val urlFile = File(dir, "service-url")
+            val freePort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            urlFile.writeText("http://127.0.0.1:$freePort\n")
+            assertEquals("127.0.0.1:$freePort", LocalNodeManager.chooseListenAddress(urlFile))
+
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { busy ->
+                urlFile.writeText("http://127.0.0.1:${busy.localPort}\n")
+                assertEquals("127.0.0.1:0", LocalNodeManager.chooseListenAddress(urlFile))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun localNodeReadinessProbeVerifiesInstanceDigestOverHeadAuthLocal() {
+        val capability = "test-local-capability-token"
+        val expectedDigest = LocalNodeManager.sha256Hex(capability)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val responder = Thread {
+                repeat(2) { idx ->
+                    server.accept().use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        val requestLine = reader.readLine().orEmpty()
+                        while (!reader.readLine().isNullOrEmpty()) { /* drain headers */ }
+                        val digestHeader = if (idx == 0 && requestLine.startsWith("HEAD /auth/local")) expectedDigest else "wrong"
+                        val resp = "HTTP/1.1 204 No Content\r\nX-OSL-Instance: $digestHeader\r\nConnection: close\r\n\r\n"
+                        sock.getOutputStream().write(resp.toByteArray())
+                        sock.getOutputStream().flush()
+                    }
+                }
+            }.apply { start() }
+
+            assertTrue(LocalNodeManager.probeReady("http://127.0.0.1:$port", capability))
+            assertFalse(LocalNodeManager.probeReady("http://127.0.0.1:$port", capability))
+            responder.join(3_000L)
         }
     }
 }

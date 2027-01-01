@@ -903,6 +903,13 @@ func (s *Store) Observe(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	initTimer := time.NewTimer(1 * time.Second)
+	select {
+	case <-ctx.Done():
+		initTimer.Stop()
+		return
+	case <-initTimer.C:
+	}
 	_, _ = s.Scan(ctx)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()

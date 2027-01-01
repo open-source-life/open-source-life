@@ -228,6 +228,7 @@ paths:
                 sound: {type: string, enum: [alarm, ringtone, notification]}
                 loud: {type: boolean}
                 duration_seconds: {type: integer, minimum: 3, maximum: 300}
+                action_path: {type: string, maxLength: 200}
                 target_devices:
                   type: array
                   maxItems: 20

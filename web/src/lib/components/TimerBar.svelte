@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { appStore } from '$lib/state/store.svelte';
 	import { consumeKey, plainKey } from '$lib/keyboard';
+	import { formatIntervalCountdown } from '$lib/interval-timer';
 	import {
 		formatTimerClock,
 		recentSuggestions,
@@ -17,6 +18,7 @@
 	let inputEl: HTMLInputElement | undefined = $state();
 
 	const activeTimer = $derived(appStore.timeTracker.activeEntry);
+	const intervalRunning = $derived(appStore.timeTracker.intervalRunning);
 	const canStart = $derived(appStore.canEdit && appStore.streamsById.has(TIME_STREAM_ID));
 	const visible = $derived(Boolean(activeTimer) || canStart);
 
@@ -164,11 +166,17 @@
 				<button
 					type="button"
 					class="btn btn-icon timer-open-btn"
+					class:has-interval={intervalRunning}
 					aria-label="Time tracker"
-					title="Open time tracker"
+					title={intervalRunning
+						? `Interval timer · next in ${formatIntervalCountdown(appStore.timeTracker.intervalRemainingMs)}`
+						: 'Open time tracker'}
 					onclick={openTimeTracker}
 				>
 					<Icon name="clock" size={20} />
+					{#if intervalRunning}
+						<span class="timer-interval-dot" aria-hidden="true"></span>
+					{/if}
 				</button>
 				<input
 					bind:this={inputEl}
@@ -345,11 +353,22 @@
 	}
 
 	.timer-open-btn {
+		position: relative;
 		width: var(--btn-h-sm);
 		height: var(--btn-h-sm);
 		border-radius: var(--radius-pill);
 		color: var(--text-secondary);
 		flex-shrink: 0;
+	}
+
+	.timer-interval-dot {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--accent);
 	}
 
 	.timer-open-btn:hover {

@@ -198,6 +198,7 @@ export class AppStore {
 	// Sync, SSE, Notices
 	toasts = $state<ToastNotice[]>([]);
 	refreshSignal = $state(0);
+	pingRefreshSignal = $state(0);
 	private archiveUpdates = $state(0);
 	recordRefreshSignal = $derived(this.refreshSignal + this.archiveUpdates);
 	private resetListeners = new Set<() => void>();
@@ -586,17 +587,20 @@ export class AppStore {
 			reconnect: () => {
 				this.timeTracker.handleReconnect();
 				if (this.streamsById.has('mood')) void this.refreshLatestMood();
+				if (this.isOwner) this.pingRefreshSignal += 1;
 				this.scheduleInvalidation('item.update', undefined, 'time_entries');
 			},
 			invalidate: (ev) => {
 				this.timeTracker.handleSSEInvalidation(ev);
 				if (ev.stream_id === 'mood') void this.refreshLatestMood();
+				if (ev.kind === 'device.ping') this.pingRefreshSignal += 1;
 				this.scheduleInvalidation(ev.kind, ev.item_id, ev.stream_id);
 				void this.checkDraftUpdate(ev);
 			},
 			reset: () => {
 				void this.refreshBootstrapQuietly();
 				if (this.streamsById.has('mood')) void this.refreshLatestMood();
+				if (this.isOwner) this.pingRefreshSignal += 1;
 				this.scheduleInvalidation('definition.update');
 			}
 		});
@@ -632,7 +636,7 @@ export class AppStore {
 		// Autosaves and most preferences affect sync status, not visible records.
 		// Journal site preferences (e.g. contact email) refresh the journal view.
 		// Keep the broadest change seen during this burst.
-		if (kind === 'preferences.update' && itemId !== 'journal') {
+		if ((kind === 'preferences.update' && itemId !== 'journal') || kind === 'device.ping') {
 			this.pendingInvalidation ??= 'status';
 		} else {
 			this.invalidateTimelineSnapshot();

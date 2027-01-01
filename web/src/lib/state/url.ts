@@ -3,7 +3,7 @@ import { WORKSPACES } from '../registry/workspaces';
 
 export type SidebarRoute =
 	| { kind: 'closed' }
-	| { kind: 'collection'; streamId: string; status?: string; q?: string; showDeleted?: boolean; focus?: 'title' }
+	| { kind: 'collection'; streamId: string; status?: string; q?: string; showDeleted?: boolean; focus?: 'title'; tab?: 'timer' | 'interval' | 'summary' }
 	| { kind: 'search'; q?: string; scope?: SearchScope; streamId?: string }
 	| { kind: 'item'; itemId: string; revision?: string; edit?: boolean }
 	| { kind: 'record'; recordId: string; revision?: string; streamId?: string; itemId?: string }
@@ -63,13 +63,16 @@ export function parseUrlState(search: string, pathname?: string): UrlState {
 		const streamId = params.get('stream');
 		if (streamId) {
 			const focus = params.get('focus') === 'title' ? 'title' : undefined;
+			const tabRaw = params.get('tab');
+			const tab = tabRaw === 'timer' || tabRaw === 'interval' || tabRaw === 'summary' ? tabRaw : undefined;
 			state.sidebar = {
 				kind: 'collection',
 				streamId,
 				status: params.get('status') || undefined,
 				q: params.get('q') || undefined,
 				showDeleted: params.get('deleted') === 'true',
-				...(focus ? { focus } : {})
+				...(focus ? { focus } : {}),
+				...(tab ? { tab } : {})
 			};
 		}
 	} else if (view === 'search') {
@@ -131,6 +134,7 @@ export function serializeUrlState(state: UrlState): string {
 				if (s.status) params.set('status', s.status);
 				if (s.q) params.set('q', s.q);
 				if (s.showDeleted) params.set('deleted', 'true');
+				if (s.tab) params.set('tab', s.tab);
 				break;
 			case 'search':
 				if (s.q) params.set('q', s.q);

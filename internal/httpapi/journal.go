@@ -351,6 +351,12 @@ func (a *API) webHandler() http.Handler {
 			static.ServeHTTP(w, r)
 			return
 		}
+		// Local loopback nodes serve the interactive SPA directly without blocking
+		// initial HTML paint on server-side OpenGraph/SEO journal evaluation.
+		if a.App.Mode == "local" {
+			static.ServeHTTP(w, r)
+			return
+		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			path := r.URL.Path
 			if weekZipPathRe.MatchString(path) {

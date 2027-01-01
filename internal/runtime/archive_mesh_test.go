@@ -402,3 +402,59 @@ func TestArchiveBridgeBatchedApplyAndConcurrentReadsPreserveIntegrity(t *testing
 	}
 	_ = appB
 }
+
+func TestArchiveBridgePersistedSignatureSkipsColdScanOnRestart(t *testing.T) {
+	ctx := context.Background()
+	key := mesh.GenerateKey()
+	appA, bridgeA, srvA, dbPathA := newArchiveMeshTestNode(t, "node-sig", "NodeSig", key)
+	t.Cleanup(func() { srvA.Close() })
+
+	rdb, err := openRecordsSQLite(dbPathA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rdb.ExecContext(ctx,
+		`INSERT INTO records(key,record,source,group_path,rid,month,fingerprint) VALUES(?,?,?,?,?,?,?)`,
+		"k1", `{"id":"k1"}`, "health", "daily", "1", "2027-01", "fp1",
+	); err != nil {
+		rdb.Close()
+		t.Fatal(err)
+	}
+	rdb.Close()
+
+	n, err := bridgeA.PublishChanges(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 published op, got %d err=%v", n, err)
+	}
+
+	// Simulate node restart with a fresh ArchiveBridge on the same app/db:
+	// PublishChanges must skip loading archive_published and scanning Records.sqlite.
+	restarted := newArchiveBridge(appA, nil, dbPathA)
+	defer restarted.Close()
+	n, err = restarted.PublishChanges(ctx)
+	if err != nil || n != 0 {
+		t.Fatalf("expected 0 published ops on unchanged restart, got %d err=%v", n, err)
+	}
+	if restarted.publishedLoaded {
+		t.Fatalf("expected restarted ArchiveBridge to skip loading archive_published cache when file signature matches meta")
+	}
+
+	// Writing a new record mutates the SQLite file signature so the bridge detects and publishes it.
+	rdb2, err := openRecordsSQLite(dbPathA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rdb2.ExecContext(ctx,
+		`INSERT INTO records(key,record,source,group_path,rid,month,fingerprint) VALUES(?,?,?,?,?,?,?)`,
+		"k2", `{"id":"k2"}`, "health", "daily", "2", "2027-01", "fp2",
+	); err != nil {
+		rdb2.Close()
+		t.Fatal(err)
+	}
+	rdb2.Close()
+
+	n, err = restarted.PublishChanges(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 new op published after Records.sqlite mutation, got %d err=%v", n, err)
+	}
+}

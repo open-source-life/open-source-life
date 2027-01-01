@@ -109,3 +109,33 @@ export type OpenAISettingsUpdate = components['schemas']['OpenAISettingsUpdate']
 export type ProxySettings = components['schemas']['ProxySettings'];
 
 export type ProxySettingsUpdate = components['schemas']['ProxySettingsUpdate'];
+
+export interface DevicePing {
+	id: string;
+	title?: string;
+	message?: string;
+	options?: string[];
+	selected_option?: string;
+	caller?: string;
+	mode?: 'ring' | 'ping';
+	sound?: 'alarm' | 'ringtone' | 'notification';
+	loud?: boolean;
+	duration_seconds?: number;
+	target_devices?: string[];
+	action_path?: string;
+	timer_id?: string;
+	status: 'ringing' | 'acknowledged' | 'dismissed' | 'cancelled';
+	active: boolean;
+	created_at: string;
+	updated_at: string;
+	expires_at?: string;
+	handled_by?: string;
+	handled_at?: string;
+	note?: string;
+}
+
+export interface DevicePingsResponse {
+	items: DevicePing[];
+	node_id?: string;
+	node_name?: string;
+}

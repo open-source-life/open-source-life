@@ -56,7 +56,7 @@ data class TimerState(
 class TimerSyncClient(
     private val origin: String,
     private val token: String,
-    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    private val openConnection: (URL) -> HttpURLConnection = ServerClient::defaultOpenConnection,
 ) {
     private val api = ServerClient(origin, token, openConnection)
     private val activeStream = AtomicReference<HttpURLConnection?>(null)

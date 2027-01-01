@@ -22,6 +22,7 @@
     <string name="invalid_address">Enter an HTTPS host.</string>
     <string name="invalid_token">Invalid cluster key.</string>
     <string name="connection_error">Can’t connect. Check network or address.</string>
+    <string name="local_node_error">Local node couldn’t start. Tap Retry.</string>
     <string name="auth_error">Reconnect required.</string>
     <string name="session_error">Sign-in failed.</string>
     <string name="pair_error">Pairing failed.</string>
