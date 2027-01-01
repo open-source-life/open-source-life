@@ -12,6 +12,7 @@
 	import { WORKSPACES } from '$lib/registry/workspaces';
 	import Icon from '$lib/components/Icon.svelte';
 	import TimerBar from '$lib/components/TimerBar.svelte';
+	import MoodButton from '$lib/components/MoodButton.svelte';
 	import QuickAddFab from '$lib/components/QuickAddFab.svelte';
 	import RecorderPanel from '$lib/components/RecorderPanel.svelte';
 	import OwnerSignIn from '$lib/components/OwnerSignIn.svelte';
@@ -31,6 +32,7 @@
 	const wiki = lazyView(() => import('$lib/components/WikiView.svelte'));
 
 	let quickAdd: QuickAddFab | undefined = $state();
+	let moodButton: MoodButton | undefined = $state();
 	let pagerEl: HTMLDivElement | undefined = $state();
 
 	let currentView = $derived<WorkspaceView>(appStore.preferences.view ?? 'main');
@@ -207,7 +209,7 @@
 				input?.select();
 			},
 			escape: () => {
-				if (quickAdd?.dismissIfOpen() || blurFocusedInput()) return true;
+				if (moodButton?.dismissIfOpen() || quickAdd?.dismissIfOpen() || blurFocusedInput()) return true;
 				if (appStore.sidebar.kind !== 'closed') {
 					appStore.requestCloseSidebar();
 					return true;
@@ -403,6 +405,7 @@
 
 	<div class="bottom-dock" class:is-hidden={!dockVisible} inert={!dockVisible || modalOpen}>
 		<TimerBar />
+		<MoodButton bind:this={moodButton} />
 		<QuickAddFab bind:this={quickAdd} />
 	</div>
 

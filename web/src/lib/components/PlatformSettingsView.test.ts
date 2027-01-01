@@ -101,11 +101,19 @@ describe('PlatformSettingsView', () => {
 		expect(bridge.openConnectionSettings).toHaveBeenCalledTimes(1);
 		expect(bridge.openAppSettings).toHaveBeenCalledTimes(1);
 
-		// Once permissions are granted or disabled, the extra setup rows hide cleanly.
+		// When live notifications are allowed while timer notification is enabled, the status updates live.
+		androidState = {
+			...androidState,
+			liveNotifications: true
+		};
+		win.__oslPlatformStateChanged?.(androidState);
+		flushSync();
+		expect(section?.textContent).toContain('Allowed · status bar & Now Bar');
+
+		// Once disabled, the extra setup rows hide cleanly.
 		androidState = {
 			...androidState,
 			timerNotification: false,
-			liveNotifications: true,
 			agentPings: false,
 			fullScreenIntent: true
 		};

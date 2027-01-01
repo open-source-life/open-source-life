@@ -55,7 +55,7 @@ export function hasBehavior(
 }
 
 // Keep the same collection order wherever records are browsed or created.
-const collectionOrder = ['time_entries', 'notes', 'hypotheses'];
+const collectionOrder = ['time_entries', 'mood', 'notes', 'hypotheses'];
 
 export function compareCollections(a: StreamDefinition, b: StreamDefinition): number {
 	const rank = (id: string) => {

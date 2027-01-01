@@ -192,6 +192,23 @@ class TimerNotificationService : Service() {
         }
     }
 
+    private fun handleMoodRefresh() {
+        actions.execute {
+            val config = ServerConfig(this)
+            if (!ensureConnectedConfig(config)) return@execute
+            val snap = config.snapshot()
+            if (snap.token.isBlank()) return@execute
+            runCatching {
+                TimerSyncClient(snap.origin, snap.token).fetchLatestMood()
+            }.onSuccess { mood ->
+                if (config.isCurrent(snap)) {
+                    WidgetStateStore(this).saveLatestMood(mood)
+                    LiveSyncBus.publishMood(mood)
+                }
+            }
+        }
+    }
+
     private fun ensureConnectedConfig(config: ServerConfig): Boolean {
         if (config.useLocalNode && LocalNodeManager.isAvailable(this)) {
             if (!LocalNodeManager.isRunning() || !config.paired) {
@@ -340,12 +357,14 @@ class TimerNotificationService : Service() {
                         }
                         handleHypothesisRefresh()
                         handleDevicePingsRefresh()
+                        handleMoodRefresh()
                         backoffMs = 2_000L
                         client.watchWidgetEvents(shouldContinue = { alive.get() && config.isCurrent(snap) }) { kind ->
                             when (kind) {
                                 WatchEventKind.TIME_ENTRIES -> handleRefresh()
                                 WatchEventKind.HYPOTHESES -> handleHypothesisRefresh()
                                 WatchEventKind.DEVICE_PINGS -> handleDevicePingsRefresh()
+                                WatchEventKind.MOOD -> handleMoodRefresh()
                             }
                         }
                         cleanExit = true
@@ -577,6 +596,18 @@ class TimerNotificationService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
+            val todayMs = state.todayTotalMs(nowMs)
+            val running = state.running
+            if (running != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+                return buildMetricStyleRunningNotification(
+                    context = context,
+                    running = running,
+                    todayMs = todayMs,
+                    nowMs = nowMs,
+                    contentPending = contentPending,
+                )
+            }
+
             // Do not call setSilent(true): NotificationCompat maps it to GROUP_KEY_SILENT, which
             // demotes the notification into Samsung One UI's collapsed Silent section and can hide
             // it on the lock screen. The channel already has sound=null and vibration=false.
@@ -592,7 +623,6 @@ class TimerNotificationService : Service() {
                 .setContentIntent(contentPending)
                 .setDeleteIntent(dismissActionIntent(context))
 
-            val todayMs = state.todayTotalMs(nowMs)
             if (todayMs > 0L) {
                 builder.setSubText(
                     context.getString(
@@ -602,7 +632,6 @@ class TimerNotificationService : Service() {
                 )
             }
 
-            val running = state.running
             if (running != null) {
                 val title = when {
                     running.title.isNotBlank() -> running.title
@@ -661,6 +690,75 @@ class TimerNotificationService : Service() {
             return builder.build().apply {
                 flags = flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
             }
+        }
+
+        @androidx.annotation.RequiresApi(Build.VERSION_CODES.CINNAMON_BUN)
+        private fun buildMetricStyleRunningNotification(
+            context: Context,
+            running: TimerEntry,
+            todayMs: Long,
+            nowMs: Long,
+            contentPending: PendingIntent,
+        ): Notification {
+            val title = when {
+                running.title.isNotBlank() -> running.title
+                running.project.isNotBlank() -> running.project
+                else -> context.getString(R.string.timer_running)
+            }
+            val subtitle = when {
+                running.title.isNotBlank() && running.project.isNotBlank() -> running.project
+                running.title.isBlank() -> context.getString(R.string.timer_tap_to_name)
+                else -> context.getString(R.string.timer_running_sub)
+            }
+            val startMs = minOf(running.startEpochMs, nowMs)
+            val style = Notification.MetricStyle()
+                .addMetric(
+                    Notification.Metric(
+                        Notification.Metric.TimeDifference.forStopwatch(
+                            Instant.ofEpochMilli(startMs),
+                            Notification.Metric.TimeDifference.FORMAT_CHRONOMETER,
+                        ),
+                        context.getString(R.string.timer_metric_elapsed),
+                    ),
+                )
+                .setCriticalMetric(0)
+            if (todayMs > 0L) {
+                style.addMetric(
+                    Notification.Metric(
+                        Notification.Metric.FixedText(WidgetStateStore.formatDurationCompact(todayMs)),
+                        context.getString(R.string.timer_metric_today),
+                    ),
+                )
+            }
+            val stopAction = Notification.Action.Builder(
+                null,
+                context.getString(R.string.timer_stop),
+                serviceActionIntent(context, ACTION_STOP, 1),
+            ).build()
+            return Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_timer)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_STOPWATCH)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                .setContentIntent(contentPending)
+                .setDeleteIntent(dismissActionIntent(context))
+                .setContentTitle(title)
+                .setContentText(subtitle)
+                .setColor(resolveAccentColor(context, running.projectColor))
+                .setUsesChronometer(true)
+                .setChronometerCountDown(false)
+                .setShowWhen(true)
+                .setWhen(startMs)
+                .setRequestPromotedOngoing(true)
+                .setStyle(style)
+                .addAction(stopAction)
+                .build()
+                .apply {
+                    flags = flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
+                }
         }
 
         private fun dismissActionIntent(context: Context): PendingIntent {

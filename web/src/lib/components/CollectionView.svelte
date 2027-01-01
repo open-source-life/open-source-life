@@ -9,6 +9,7 @@
 	import Icon from './Icon.svelte';
 	import Chip from './Chip.svelte';
 	import MediaThumb from './MediaThumb.svelte';
+	import MoodSheet from './MoodSheet.svelte';
 	import Skeleton from './Skeleton.svelte';
 	import Switch from './Switch.svelte';
 
@@ -36,6 +37,7 @@
 
 	let errorMsg = $state<string | null>(null);
 	let creating = $state(false);
+	let moodSheetOpen = $state(false);
 
 	$effect(() => {
 		const _s = streamId;
@@ -63,6 +65,10 @@
 
 	async function handleQuickCreate() {
 		if (!def || !canCreate || creating) return;
+		if (def.id === 'mood') {
+			moodSheetOpen = true;
+			return;
+		}
 		creating = true;
 		errorMsg = null;
 		try {
@@ -84,10 +90,13 @@
 				disabled={creating}
 				onclick={handleQuickCreate}
 			>
-				<Icon name="plus" size={20} />
-				<span>New {singularStreamLabel(def?.label, 'item').toLowerCase()}</span>
+				<Icon name={streamId === 'mood' ? 'smile' : 'plus'} size={20} />
+				<span>{streamId === 'mood' ? 'Log mood' : `New ${singularStreamLabel(def?.label, 'item').toLowerCase()}`}</span>
 			</button>
 		</div>
+	{/if}
+	{#if streamId === 'mood'}
+		<MoodSheet open={moodSheetOpen} onClose={() => (moodSheetOpen = false)} />
 	{/if}
 	<div class="control-row">
 		<div class="search-field">

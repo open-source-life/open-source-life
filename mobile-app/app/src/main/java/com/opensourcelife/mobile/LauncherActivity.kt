@@ -5,11 +5,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -30,7 +32,9 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.opensourcelife.mobile.databinding.ActivityLauncherBinding
+import com.opensourcelife.mobile.databinding.DialogMoodWheelBinding
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -53,6 +57,7 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var adapter: FavoriteAppsAdapter
     private lateinit var mediaCapture: LauncherMediaCapture
     private lateinit var mediaQueue: PendingMediaQueue
+    private lateinit var moodQueue: PendingMoodQueue
     private var holdController: HoldToRecordController? = null
 
     private var allApps: List<LaunchableApp> = emptyList()
@@ -62,6 +67,7 @@ class LauncherActivity : AppCompatActivity() {
     private var savingOrder: Boolean = false
     private var timerState: TimerState = TimerState()
     private var hypothesisState: HypothesisState? = null
+    private var latestMoodState: LatestMoodState? = null
     private var activeDialog: AlertDialog? = null
     private var captureMode: CaptureMode = CaptureMode.AUDIO
     private var pendingVideoSelect: Boolean = false
@@ -129,6 +135,13 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
+    private val onMoodUpdate: (LatestMoodState?) -> Unit = { state ->
+        if (!isFinishing && !isDestroyed) {
+            latestMoodState = state
+            renderMoodButton()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -137,6 +150,7 @@ class LauncherActivity : AppCompatActivity() {
         store = WidgetStateStore(this)
         mediaCapture = LauncherMediaCapture(this)
         mediaQueue = PendingMediaQueue(this)
+        moodQueue = PendingMoodQueue(this)
         dualCameras = mediaCapture.hasDualCameras()
         repo.registerPackageWatcher()
 
@@ -188,8 +202,10 @@ class LauncherActivity : AppCompatActivity() {
         // Immediately render cached state for zero-flicker cold start.
         timerState = store.loadTimer()
         hypothesisState = store.loadHypothesis()
+        latestMoodState = store.loadLatestMood()
         ui.stopwatchCard.setActive(true)
         renderStopwatch()
+        renderMoodButton()
         renderHypothesis()
         loadLauncherState()
     }
@@ -206,11 +222,14 @@ class LauncherActivity : AppCompatActivity() {
         super.onStart()
         LiveSyncBus.addTimerListener(onTimerUpdate)
         LiveSyncBus.addHypothesisListener(onHypothesisUpdate)
+        LiveSyncBus.addMoodListener(onMoodUpdate)
 
         timerState = store.loadTimer()
         hypothesisState = store.loadHypothesis()
+        latestMoodState = store.loadLatestMood()
         ui.stopwatchCard.setActive(true)
         renderStopwatch()
+        renderMoodButton()
         renderHypothesis()
 
         val ready = config.paired || (config.useLocalNode && LocalNodeManager.isAvailable(this))
@@ -246,6 +265,7 @@ class LauncherActivity : AppCompatActivity() {
     override fun onStop() {
         LiveSyncBus.removeTimerListener(onTimerUpdate)
         LiveSyncBus.removeHypothesisListener(onHypothesisUpdate)
+        LiveSyncBus.removeMoodListener(onMoodUpdate)
         ui.stopwatchCard.setActive(false)
         stopActiveCaptureAndResetPreview()
         stopForegroundSse()
@@ -455,6 +475,7 @@ class LauncherActivity : AppCompatActivity() {
                 openConnectionDialog()
             }
         }
+        ui.btnMood.setOnClickListener { showMoodWheelDialog() }
     }
 
     private fun setupHypothesisStrip() {
@@ -570,7 +591,7 @@ class LauncherActivity : AppCompatActivity() {
         if (isNote && focusNote) {
             focusNoteInput()
         } else if (!isNote) {
-            hideNoteKeyboard()
+            hideInlineKeyboard()
         }
     }
 
@@ -637,10 +658,11 @@ class LauncherActivity : AppCompatActivity() {
         }
     }
 
-    private fun hideNoteKeyboard() {
+    private fun hideInlineKeyboard() {
         ui.noteInput.clearFocus()
         val imm = getSystemService(InputMethodManager::class.java)
-        imm?.hideSoftInputFromWindow(ui.noteInput.windowToken, 0)
+        val token = currentFocus?.windowToken ?: ui.noteInput.windowToken
+        if (token != null) imm?.hideSoftInputFromWindow(token, 0)
     }
 
     private fun submitInlineNote() {
@@ -652,7 +674,77 @@ class LauncherActivity : AppCompatActivity() {
             return
         }
         ui.noteInput.setText("")
-        hideNoteKeyboard()
+        hideInlineKeyboard()
+        showRecordStatus(getString(R.string.launcher_record_saving), autoHide = false)
+        io.execute { flushPendingRecordingsSync(silent = false) }
+    }
+
+    private fun renderMoodButton() {
+        val latest = latestMoodState
+        if (latest != null && latest.title.isNotBlank()) {
+            ui.moodBtnLabel.text = latest.title
+            val color = latest.colorInt ?: WillcoxWheelCatalog.byId[latest.emotion]?.fillColor
+            if (color != null) {
+                ui.moodBtnIcon.isVisible = false
+                ui.moodBtnDot.isVisible = true
+                ui.moodBtnDot.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(color)
+                }
+            } else {
+                ui.moodBtnDot.isVisible = false
+                ui.moodBtnIcon.isVisible = true
+            }
+        } else {
+            ui.moodBtnLabel.setText(R.string.launcher_record_mood)
+            ui.moodBtnDot.isVisible = false
+            ui.moodBtnIcon.isVisible = true
+        }
+    }
+
+    private fun showMoodWheelDialog() {
+        val binding = DialogMoodWheelBinding.inflate(layoutInflater)
+        var picked: EmotionSelectionSummary? = null
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.launcher_mood_wheel_title)
+            .setView(binding.root)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.launcher_stopwatch_save) { _, _ ->
+                val summary = picked ?: return@setPositiveButton
+                val note = binding.dialogMoodNote.text?.toString().orEmpty()
+                submitMoodSnapshot(summary, note)
+            }
+            .create()
+        dialog.setOnShowListener {
+            val saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            saveBtn.isEnabled = false
+            binding.dialogMoodWheel.onSelectionChanged = { summary ->
+                picked = summary
+                saveBtn.isEnabled = summary != null
+                binding.dialogMoodSummary.isVisible = summary != null
+                binding.dialogMoodSummary.text = summary?.title.orEmpty()
+            }
+        }
+        activeDialog = dialog
+        dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
+        dialog.show()
+    }
+
+    private fun submitMoodSnapshot(summary: EmotionSelectionSummary, note: String) {
+        val queued = runCatching { moodQueue.enqueue(summary = summary, note = note) }
+        if (queued.isFailure) {
+            showRecordStatus(getString(R.string.launcher_mood_failed))
+            return
+        }
+        val nextMood = LatestMoodState(
+            emotion = summary.emotion,
+            title = summary.title,
+            colorInt = WillcoxWheelCatalog.byId[summary.emotion]?.fillColor,
+        )
+        latestMoodState = nextMood
+        store.saveLatestMood(nextMood)
+        LiveSyncBus.publishMood(nextMood)
+        renderMoodButton()
         showRecordStatus(getString(R.string.launcher_record_saving), autoHide = false)
         io.execute { flushPendingRecordingsSync(silent = false) }
     }
@@ -684,12 +776,12 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun flushPendingRecordings(silent: Boolean) {
-        if (mediaQueue.pendingFiles().isEmpty()) return
+        if (mediaQueue.pendingFiles().isEmpty() && moodQueue.pendingFiles().isEmpty()) return
         io.execute { flushPendingRecordingsSync(silent = silent) }
     }
 
     private fun flushPendingRecordingsSync(silent: Boolean) {
-        if (mediaQueue.pendingFiles().isEmpty()) return
+        if (mediaQueue.pendingFiles().isEmpty() && moodQueue.pendingFiles().isEmpty()) return
         if (config.useLocalNode && LocalNodeManager.isAvailable(this)) {
             runCatching { LocalNodeManager.ensureRunning(this) }
         }
@@ -700,13 +792,17 @@ class LauncherActivity : AppCompatActivity() {
             }
             return
         }
-        val res = mediaQueue.flush(ServerClient(snap.origin, snap.token))
-        if (!silent || res.uploaded > 0) {
+        val client = ServerClient(snap.origin, snap.token)
+        val mediaRes = mediaQueue.flush(client)
+        val moodRes = moodQueue.flush(client, config.deviceId)
+        val uploaded = mediaRes.uploaded + moodRes.uploaded
+        val remaining = mediaRes.remaining + moodRes.remaining
+        if (!silent || uploaded > 0) {
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
-                if (res.remaining == 0 && res.uploaded > 0) {
+                if (remaining == 0 && uploaded > 0) {
                     showRecordStatus(getString(R.string.launcher_record_saved))
-                } else if (res.remaining > 0) {
+                } else if (remaining > 0) {
                     showRecordStatus(getString(R.string.launcher_record_queued))
                 }
             }
@@ -925,15 +1021,19 @@ class LauncherActivity : AppCompatActivity() {
             config.clearToken(origin)
             store.clearTimer()
             store.clearHypothesis()
+            store.clearLatestMood()
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post
                 timerState = TimerState()
                 hypothesisState = null
+                latestMoodState = null
                 LiveSyncBus.publishTimer(timerState)
                 LiveSyncBus.publishHypothesis(null)
+                LiveSyncBus.publishMood(null)
                 StopwatchWidgetProvider.updateAll(this, timerState, paired = false)
                 HypothesisWidgetProvider.requestRefresh(this)
                 renderStopwatch()
+                renderMoodButton()
                 renderHypothesis()
                 refreshRemoteStates()
             }
@@ -1150,10 +1250,19 @@ class LauncherActivity : AppCompatActivity() {
             val snap = if (paired) runCatching { config.snapshot() }.getOrNull() else null
             val origin = snap?.origin ?: config.server
             if (paired && snap != null && snap.token.isNotBlank()) {
+                val client = TimerSyncClient(snap.origin, snap.token)
                 runCatching {
-                    TimerSyncClient(snap.origin, snap.token).fetchState()
+                    client.fetchState()
                 }.onSuccess { state ->
                     if (config.isCurrent(snap)) publishTimerEverywhere(state)
+                }
+                runCatching {
+                    client.fetchLatestMood()
+                }.onSuccess { mood ->
+                    if (config.isCurrent(snap)) {
+                        store.saveLatestMood(mood)
+                        LiveSyncBus.publishMood(mood)
+                    }
                 }
             }
             val token = if (paired && snap != null) snap.token else ""
@@ -1192,6 +1301,7 @@ class LauncherActivity : AppCompatActivity() {
                             when (kind) {
                                 WatchEventKind.TIME_ENTRIES -> refreshRemoteStates()
                                 WatchEventKind.HYPOTHESES -> refreshRemoteStates()
+                                WatchEventKind.MOOD -> refreshRemoteStates()
                                 WatchEventKind.DEVICE_PINGS -> AgentPingController.refreshFromServer(this)
                             }
                         }

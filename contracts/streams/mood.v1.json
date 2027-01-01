@@ -1,0 +1,118 @@
+{
+  "id": "mood",
+  "definition_version": 1,
+  "label": "Mood",
+  "schema_ref": "mood.v1",
+  "origin": "authored",
+  "description": "Emotion snapshots based on Gloria Willcox's Feeling Wheel with 6 core, 36 secondary, and 36 outer feelings.",
+  "fields": [
+    {
+      "path": "emotion",
+      "label": "Feeling",
+      "type": "string",
+      "editable": true,
+      "required": true,
+      "indexed": true
+    },
+    {
+      "path": "core",
+      "label": "Core",
+      "type": "string",
+      "editable": true,
+      "enum": [
+        "joyful",
+        "powerful",
+        "peaceful",
+        "sad",
+        "mad",
+        "scared"
+      ],
+      "indexed": true
+    },
+    {
+      "path": "secondary",
+      "label": "Secondary",
+      "type": "string",
+      "editable": true,
+      "indexed": true
+    },
+    {
+      "path": "ring",
+      "label": "Ring",
+      "type": "integer",
+      "editable": true
+    },
+    {
+      "path": "emotions",
+      "label": "Feelings",
+      "type": "array",
+      "editable": true
+    },
+    {
+      "path": "valence",
+      "label": "Valence",
+      "type": "number",
+      "editable": true
+    },
+    {
+      "path": "arousal",
+      "label": "Arousal",
+      "type": "number",
+      "editable": true
+    },
+    {
+      "path": "value",
+      "label": "Valence",
+      "type": "number",
+      "editable": true
+    },
+    {
+      "path": "title",
+      "label": "Label",
+      "type": "string",
+      "editable": true,
+      "indexed": true
+    },
+    {
+      "path": "recorded_at",
+      "label": "Recorded",
+      "type": "datetime",
+      "time_role": "start",
+      "editable": true,
+      "indexed": true
+    }
+  ],
+  "filters": [
+    "text",
+    "deleted"
+  ],
+  "capabilities": [
+    "list",
+    "detail",
+    "history",
+    "search",
+    "create",
+    "update",
+    "delete",
+    "export"
+  ],
+  "behaviors": [
+    {
+      "kind": "document",
+      "version": 1
+    }
+  ],
+  "display": {
+    "renderer": "metric",
+    "value_field": "value",
+    "title_field": "title",
+    "color": "#ad528d"
+  },
+  "calculations": [
+    {
+      "id": "mean",
+      "version": 1,
+      "field": "value"
+    }
+  ]
+}

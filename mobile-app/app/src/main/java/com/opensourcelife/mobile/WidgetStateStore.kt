@@ -4,6 +4,12 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class LatestMoodState(
+    val emotion: String,
+    val title: String,
+    val colorInt: Int? = null,
+)
+
 /**
  * Local persistent snapshot cache for Android home screen widgets so widgets render
  * immediately on reboot, launcher redraw, or transient offline states.
@@ -83,6 +89,36 @@ class WidgetStateStore(context: Context) {
         prefs.edit().remove(KEY_HYPOTHESIS).apply()
     }
 
+    fun saveLatestMood(state: LatestMoodState?) {
+        if (state == null) {
+            prefs.edit().remove(KEY_MOOD).apply()
+            return
+        }
+        val json = JSONObject()
+            .put("emotion", state.emotion)
+            .put("title", state.title)
+            .put("color", state.colorInt ?: JSONObject.NULL)
+        prefs.edit().putString(KEY_MOOD, json.toString()).apply()
+    }
+
+    fun loadLatestMood(): LatestMoodState? {
+        val raw = prefs.getString(KEY_MOOD, null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val title = obj.optString("title").trim()
+            if (title.isEmpty()) return null
+            LatestMoodState(
+                emotion = obj.optString("emotion").trim(),
+                title = title,
+                colorInt = if (obj.isNull("color")) null else obj.optInt("color"),
+            )
+        }.getOrNull()
+    }
+
+    fun clearLatestMood() {
+        prefs.edit().remove(KEY_MOOD).apply()
+    }
+
     private fun encodeEntry(entry: TimerEntry): JSONObject = JSONObject()
         .put("id", entry.id)
         .put("revision", entry.revision)
@@ -143,6 +179,7 @@ class WidgetStateStore(context: Context) {
         private const val PREFS_NAME = "widget_state"
         private const val KEY_TIMER = "timer_json"
         private const val KEY_HYPOTHESIS = "hypothesis_json"
+        private const val KEY_MOOD = "mood_json"
 
         fun formatDurationCompact(ms: Long): String {
             val totalSec = maxOf(0L, ms / 1000L)

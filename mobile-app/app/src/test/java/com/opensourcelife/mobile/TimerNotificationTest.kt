@@ -95,7 +95,7 @@ class TimerNotificationTest {
         assertEquals(1, hits)
     }
 
-    @Test fun sseWatcherRefreshesBothStreamsOnResetEvent() {
+    @Test fun sseWatcherRefreshesAllStreamsOnResetEvent() {
         val sseStream = ("""
             : connected
 
@@ -108,7 +108,32 @@ class TimerNotificationTest {
             MockConnection(url, 200, sseStream)
         }
         client.watchWidgetEvents(shouldContinue = { true }) { seen.add(it) }
-        assertEquals(listOf(WatchEventKind.TIME_ENTRIES, WatchEventKind.HYPOTHESES, WatchEventKind.DEVICE_PINGS), seen)
+        assertEquals(
+            listOf(
+                WatchEventKind.TIME_ENTRIES,
+                WatchEventKind.HYPOTHESES,
+                WatchEventKind.DEVICE_PINGS,
+                WatchEventKind.MOOD,
+            ),
+            seen,
+        )
+    }
+
+    @Test fun sseWatcherFiresForMoodEvent() {
+        val sseStream = ("""
+            : connected
+
+            id: 3
+            event: invalidate
+            data: {"stream_id":"mood","kind":"item.create"}
+        """.trimIndent() + "\n\n").toByteArray()
+
+        val seen = mutableListOf<WatchEventKind>()
+        val client = TimerSyncClient("https://example.test", "secret-token") { url ->
+            MockConnection(url, 200, sseStream)
+        }
+        client.watchWidgetEvents(shouldContinue = { true }) { seen.add(it) }
+        assertEquals(listOf(WatchEventKind.MOOD), seen)
     }
 
     @Test fun buildsOngoingRunningAndIdleNotificationsWithActions() {

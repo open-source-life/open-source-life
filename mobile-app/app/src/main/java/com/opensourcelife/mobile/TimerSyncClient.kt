@@ -15,6 +15,7 @@ enum class WatchEventKind {
     TIME_ENTRIES,
     HYPOTHESES,
     DEVICE_PINGS,
+    MOOD,
 }
 
 data class TimerEntry(
@@ -64,6 +65,23 @@ class TimerSyncClient(
     fun fetchState(): TimerState {
         val json = api.request("/api/v1/timer").json
         return parseState(json)
+    }
+
+    fun fetchLatestMood(): LatestMoodState? {
+        val json = api.request("/api/v1/collections/mood/items?limit=1").json
+        val items = json.optJSONArray("items") ?: return null
+        val first = items.optJSONObject(0) ?: return null
+        val fields = first.optJSONObject("fields") ?: return null
+        val emotion = fields.optString("emotion").trim().lowercase()
+        val spec = WillcoxWheelCatalog.byId[emotion]
+        val rawTitle = fields.optString("title").trim()
+        val title = rawTitle.ifBlank { spec?.label ?: emotion.replaceFirstChar { it.uppercase() } }
+        if (title.isBlank()) return null
+        return LatestMoodState(
+            emotion = emotion,
+            title = title,
+            colorInt = spec?.fillColor,
+        )
     }
 
     fun startTimer(
@@ -194,11 +212,13 @@ class TimerSyncClient(
                                 onEvent(WatchEventKind.TIME_ENTRIES)
                                 onEvent(WatchEventKind.HYPOTHESES)
                                 onEvent(WatchEventKind.DEVICE_PINGS)
+                                onEvent(WatchEventKind.MOOD)
                                 break
                             }
                             if (raw.isNotEmpty() && (name.isEmpty() || name == "invalidate")) {
                                 when {
                                     isTimeEvent(raw) -> onEvent(WatchEventKind.TIME_ENTRIES)
+                                    isMoodEvent(raw) -> onEvent(WatchEventKind.MOOD)
                                     isHypothesisEvent(raw) -> onEvent(WatchEventKind.HYPOTHESES)
                                     isDevicePingEvent(raw) -> onEvent(WatchEventKind.DEVICE_PINGS)
                                 }
@@ -299,6 +319,11 @@ class TimerSyncClient(
         fun isDevicePingEvent(rawData: String): Boolean {
             val obj = runCatching { JSONObject(rawData) }.getOrNull() ?: return false
             return obj.optString("kind") == "device.ping"
+        }
+
+        fun isMoodEvent(rawData: String): Boolean {
+            val obj = runCatching { JSONObject(rawData) }.getOrNull() ?: return false
+            return obj.optString("stream_id") == PendingMoodQueue.STREAM_ID
         }
     }
 }

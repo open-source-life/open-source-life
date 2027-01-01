@@ -18,9 +18,9 @@ import com.google.android.material.card.MaterialCardView
 import com.opensourcelife.mobile.databinding.ViewStopwatchCardBinding
 
 /**
- * Universal Material 3 Expressive realtime stopwatch card component.
- * Renders status + non-wrapping Today pill, spacious clock + primary Start/Stop control,
- * and up to 5 recent activity quick-launch buttons (tap to start now, hold for -5m / Last end).
+ * Minimal Material 3 Expressive realtime stopwatch card matching the web TimerBar:
+ * live clock, active task label (tap to edit), circular Play/Stop icon button,
+ * and quick-launch recent activity pills.
  */
 class StopwatchCardView @JvmOverloads constructor(
     context: Context,
@@ -47,7 +47,7 @@ class StopwatchCardView @JvmOverloads constructor(
     private val clockTicker = object : Runnable {
         override fun run() {
             if (!isAttachedToWindow || !active) return
-            updateClockTexts()
+            updateClockText()
             if (state.running != null) {
                 mainHandler.postDelayed(this, 1000L)
             }
@@ -87,9 +87,6 @@ class StopwatchCardView @JvmOverloads constructor(
             }
             true
         }
-        ui.btnStopwatchSecondary.setOnClickListener {
-            if (paired) listener?.onManage()
-        }
     }
 
     fun setActive(isActive: Boolean) {
@@ -123,13 +120,12 @@ class StopwatchCardView @JvmOverloads constructor(
         if (!paired) {
             stopClockTicker()
             applySurface(running = false)
-            ui.stopwatchStatus.setText(R.string.widget_stopwatch_status_unpaired)
-            ui.stopwatchToday.isVisible = false
+            ui.stopwatchDot.isVisible = false
             ui.stopwatchClock.setText(R.string.widget_stopwatch_zero)
             ui.stopwatchLabel.setText(R.string.widget_stopwatch_connect_hint)
-            ui.btnStopwatchPrimary.setText(R.string.connect_owner)
-            ui.btnStopwatchPrimary.icon = null
-            ui.btnStopwatchSecondary.isVisible = false
+            ui.stopwatchLabel.isVisible = true
+            ui.btnStopwatchPrimary.setIconResource(R.drawable.ic_launcher_play)
+            ui.btnStopwatchPrimary.contentDescription = context.getString(R.string.connect_owner)
             ui.stopwatchRecentsScroll.isVisible = false
             lastChipsSignature = ""
             return
@@ -138,38 +134,26 @@ class StopwatchCardView @JvmOverloads constructor(
         val running = state.running
         if (running != null) {
             applySurface(running = true)
-            ui.stopwatchStatus.setText(R.string.widget_stopwatch_status_running)
+            ui.stopwatchDot.isVisible = true
             val label = running.displayLabel
             ui.stopwatchLabel.text =
                 if (label.isNotBlank()) label else context.getString(R.string.launcher_stopwatch_untitled_hint)
-            ui.btnStopwatchPrimary.setText(R.string.timer_stop)
+            ui.stopwatchLabel.isVisible = true
             ui.btnStopwatchPrimary.setIconResource(R.drawable.ic_launcher_stop)
-            ui.btnStopwatchSecondary.isVisible = true
+            ui.btnStopwatchPrimary.contentDescription = context.getString(R.string.timer_stop)
             startClockTicker()
         } else {
             stopClockTicker()
             applySurface(running = false)
-            ui.stopwatchStatus.setText(R.string.widget_stopwatch_status_idle)
+            ui.stopwatchDot.isVisible = false
             ui.stopwatchClock.setText(R.string.widget_stopwatch_zero)
-            val latest = state.latest
-            val lastLabel = latest?.displayLabel.orEmpty()
-            ui.stopwatchLabel.text = when {
-                lastLabel.isNotBlank() && latest?.endEpochMs != null ->
-                    context.getString(
-                        R.string.timer_last_with_end,
-                        lastLabel,
-                        TimerTimeControl.formatTimeOfDay(latest.endEpochMs),
-                    )
-                lastLabel.isNotBlank() -> context.getString(R.string.timer_last, lastLabel)
-                else -> context.getString(R.string.launcher_stopwatch_idle_hint)
-            }
-            ui.btnStopwatchPrimary.setText(R.string.timer_start)
+            ui.stopwatchLabel.isVisible = false
             ui.btnStopwatchPrimary.setIconResource(R.drawable.ic_launcher_play)
-            ui.btnStopwatchSecondary.isVisible = false
+            ui.btnStopwatchPrimary.contentDescription = context.getString(R.string.timer_start)
         }
 
         renderRecentChips(isRunning = running != null)
-        updateClockTexts()
+        updateClockText()
     }
 
     private fun renderRecentChips(isRunning: Boolean) {
@@ -186,10 +170,10 @@ class StopwatchCardView @JvmOverloads constructor(
 
         ui.stopwatchRecentsRow.removeAllViews()
         val density = resources.displayMetrics.density
-        val chipH = (36 * density).toInt()
+        val chipH = (34 * density).toInt()
         val chipGap = (6 * density).toInt()
         val chipPadH = (12 * density).toInt()
-        val chipMaxW = (168 * density).toInt()
+        val chipMaxW = (156 * density).toInt()
         val chipBg = ColorStateList.valueOf(context.getColor(if (isRunning) R.color.surface else R.color.container_high))
         val chipFg = context.getColor(R.color.on_surface)
 
@@ -197,7 +181,7 @@ class StopwatchCardView @JvmOverloads constructor(
             val chipLabel = TimerTimeControl.chipLabel(entry)
             val btn = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonTonalStyle).apply {
                 text = chipLabel
-                textSize = 13f
+                textSize = 12.5f
                 isAllCaps = false
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -208,7 +192,7 @@ class StopwatchCardView @JvmOverloads constructor(
                 minimumHeight = chipH
                 insetTop = 0
                 insetBottom = 0
-                cornerRadius = (18 * density).toInt()
+                cornerRadius = (17 * density).toInt()
                 setPadding(chipPadH, 0, chipPadH, 0)
                 backgroundTintList = chipBg
                 setTextColor(chipFg)
@@ -251,56 +235,30 @@ class StopwatchCardView @JvmOverloads constructor(
         strokeWidth = 0
         if (running) {
             setCardBackgroundColor(context.getColor(R.color.primary_container))
-            radius = 32f * density
-            ui.stopwatchDot.setImageResource(R.drawable.widget_status_running)
+            radius = 30f * density
             if (active && isAttachedToWindow) startDotPulse()
             val onContainer = context.getColor(R.color.on_primary_container)
-            ui.stopwatchStatus.setTextColor(onContainer)
             ui.stopwatchClock.setTextColor(onContainer)
             ui.stopwatchLabel.setTextColor(onContainer)
-            ui.stopwatchToday.setBackgroundResource(R.drawable.launcher_chip_running)
-            ui.stopwatchToday.setTextColor(context.getColor(R.color.on_primary))
             val onError = context.getColor(R.color.on_error)
             ui.btnStopwatchPrimary.backgroundTintList = ColorStateList.valueOf(context.getColor(R.color.error))
-            ui.btnStopwatchPrimary.setTextColor(onError)
             ui.btnStopwatchPrimary.iconTint = ColorStateList.valueOf(onError)
-            val onSurface = context.getColor(R.color.on_surface)
-            ui.btnStopwatchSecondary.backgroundTintList = ColorStateList.valueOf(context.getColor(R.color.surface))
-            ui.btnStopwatchSecondary.iconTint = ColorStateList.valueOf(onSurface)
         } else {
             setCardBackgroundColor(context.getColor(R.color.container))
             radius = 28f * density
-            ui.stopwatchDot.setImageResource(R.drawable.widget_status_idle)
             stopDotPulse()
-            ui.stopwatchStatus.setTextColor(context.getColor(R.color.on_surface_variant))
             ui.stopwatchClock.setTextColor(context.getColor(R.color.on_surface))
             ui.stopwatchLabel.setTextColor(context.getColor(R.color.on_surface_variant))
-            ui.stopwatchToday.setBackgroundResource(R.drawable.widget_chip_bg)
-            ui.stopwatchToday.setTextColor(context.getColor(R.color.on_primary_container))
             val onPrimary = context.getColor(R.color.on_primary)
             ui.btnStopwatchPrimary.backgroundTintList = ColorStateList.valueOf(context.getColor(R.color.primary))
-            ui.btnStopwatchPrimary.setTextColor(onPrimary)
             ui.btnStopwatchPrimary.iconTint = ColorStateList.valueOf(onPrimary)
         }
     }
 
-    private fun updateClockTexts() {
-        val nowMs = System.currentTimeMillis()
-        val running = state.running
-        if (running != null) {
-            val elapsedMs = maxOf(0L, nowMs - running.startEpochMs)
-            ui.stopwatchClock.text = TimerSyncClient.formatElapsedClock(elapsedMs)
-        }
-        val todayMs = state.todayTotalMs(nowMs)
-        if (paired && todayMs > 0L) {
-            ui.stopwatchToday.text = context.getString(
-                R.string.widget_stopwatch_today,
-                WidgetStateStore.formatDurationCompact(todayMs),
-            )
-            ui.stopwatchToday.isVisible = true
-        } else {
-            ui.stopwatchToday.isVisible = false
-        }
+    private fun updateClockText() {
+        val running = state.running ?: return
+        val elapsedMs = maxOf(0L, System.currentTimeMillis() - running.startEpochMs)
+        ui.stopwatchClock.text = TimerSyncClient.formatElapsedClock(elapsedMs)
     }
 
     private fun startClockTicker() {

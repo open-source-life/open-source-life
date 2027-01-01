@@ -64,9 +64,9 @@ func New(ctx context.Context, s *storage.Store, mode string) (*App, error) {
 	placeholders := make([]string, 0, len(defs))
 	defaultIDs := make([]any, 0, len(defs))
 	for _, d := range defs {
-		var existingRev string
-		err = tx.QueryRowContext(ctx, "SELECT revision FROM definition_heads WHERE stream_id=?", d.ID).Scan(&existingRev)
-		isNew := errors.Is(err, sql.ErrNoRows)
+		var existingRev, existingHLC string
+		err = tx.QueryRowContext(ctx, "SELECT revision, hlc FROM definition_heads WHERE stream_id=?", d.ID).Scan(&existingRev, &existingHLC)
+		isNew := errors.Is(err, sql.ErrNoRows) || (err == nil && existingHLC == "" && existingRev != d.Revision)
 		if _, err = storeDefinitionTx(ctx, tx, d, isNew); err != nil {
 			return nil, err
 		}

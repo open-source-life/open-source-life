@@ -14,7 +14,13 @@ import {
 	type JournalData,
 	type WeekRecordsFile
 } from './model';
-import { createDraftFromWeek, isDraftDirty, parseDailyTarget, parseNumberOrDuration } from './editor';
+import {
+	createDraftFromWeek,
+	isDraftDirty,
+	parseDailyTarget,
+	parseMetricsDraft,
+	parseNumberOrDuration
+} from './editor';
 import { buildAiPrompt } from './prompt';
 
 const sampleData: JournalData = {
@@ -267,5 +273,50 @@ describe('journal model', () => {
 		expect(weekForTimestamp(parsed, Date.parse('2026-12-20T21:00:00Z'))).toBeNull();
 		expect(weekForTimestamp(null, Date.parse('2026-12-15T12:00:00Z'))).toBeNull();
 		expect(weekForTimestamp(parsed, Number.NaN)).toBeNull();
+	});
+
+	it('preserves inline metric metadata when saving a week whose measures were synthesized in view data', () => {
+		const dataWithSynthesizedMeasure: JournalData = {
+			...sampleData,
+			measures: {
+				...sampleData.measures,
+				pre_gate_breaches: { name: 'Pre-gate breaches', unit: 'breaches', summary: 'sum', chart: 'bar' }
+			},
+			weeks: {
+				'2026-w53': {
+					title: 'Zero-Input 6h Gate',
+					hypothesis: 'Keep phone away before 6h study.',
+					method: 'Park phone overnight.',
+					metrics: [
+						{
+							key: 'study',
+							name: 'Study (Project: Edu)',
+							unit: 's',
+							summary: 'sum',
+							chart: 'bar',
+							dailyTarget: [21600, 21600, 21600, 21600, 21600, 21600, 0],
+							values: [null, null, null, null, null, null, null]
+						},
+						{
+							key: 'pre_gate_breaches',
+							name: 'Pre-gate breaches',
+							unit: 'breaches',
+							summary: 'sum',
+							chart: 'bar',
+							targetOp: '<=',
+							dailyTarget: [0, 0, 0, 0, 0, 0, 0],
+							values: [null, null, null, null, null, null, null]
+						}
+					]
+				}
+			}
+		};
+		const draft = createDraftFromWeek('2026-w53', dataWithSynthesizedMeasure, []);
+		const saved = parseMetricsDraft(draft.metrics, dataWithSynthesizedMeasure, dataWithSynthesizedMeasure.weeks['2026-w53'], []);
+		expect(saved[0].name).toBe('Study (Project: Edu)');
+		expect(saved[0].unit).toBe('s');
+		expect(saved[1].name).toBe('Pre-gate breaches');
+		expect(saved[1].unit).toBe('breaches');
+		expect(saved[1].targetOp).toBe('<=');
 	});
 });

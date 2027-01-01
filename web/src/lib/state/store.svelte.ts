@@ -3,6 +3,7 @@ export type { ExitGuard, ExitGuardId } from './exit-guards';
 import { EventConnection } from './connection';
 import { prehydrateLocalLayout, readLocalPreferences, syncLocalPreferences } from './view-preferences';
 import { loadStreamPages, loadTimelinePages, uncoveredTimelineRanges } from '../timeline/load';
+import { FEELINGS_BY_ID } from '../registry/emotions';
 import { buildTimelineColumns, resolveColumnPreferences, sourceRecord } from '../timeline/columns';
 import { isFeedStream } from '../timeline/feed-policy';
 import { clearWaveformCache } from '../timeline/media-view';
@@ -101,6 +102,13 @@ function newItemPayload(def: StreamDefinition, options: NewItemOptions): Record<
 	};
 }
 
+export interface LatestMood {
+	emotion: string;
+	title: string;
+	color?: string;
+	recordedAt?: string;
+}
+
 export class AppStore {
 	readonly api: OslApiClient;
 	readonly recorder = new QuickRecorder((recording, progress) => this.saveRecording(recording, progress));
@@ -154,6 +162,7 @@ export class AppStore {
 	});
 
 	// Timeline state (single persistent instance)
+	latestMood = $state<LatestMood | null>(null);
 	zoom = $state(DEFAULT_ZOOM);
 	windowStartMs = $state(Date.now() - DAY_MS);
 	windowEndMs = $state(Date.now() + DAY_MS);
@@ -394,10 +403,13 @@ export class AppStore {
 				this.loadLocalDrafts();
 			}
 
-			// 3. Connect SSE for live invalidations & hydrate active timer state
+			// 3. Connect SSE for live invalidations & hydrate active timer and mood state
 			this.connectEvents();
 			if (this.streamsById.has('time_entries')) {
 				void this.timeTracker.init();
+			}
+			if (this.streamsById.has('mood')) {
+				void this.refreshLatestMood();
 			}
 		} catch (err) {
 			if (this.startup !== startup) return;
@@ -573,15 +585,18 @@ export class AppStore {
 		this.connection.open(this.api, this.bootstrap?.event_cursor, {
 			reconnect: () => {
 				this.timeTracker.handleReconnect();
+				if (this.streamsById.has('mood')) void this.refreshLatestMood();
 				this.scheduleInvalidation('item.update', undefined, 'time_entries');
 			},
 			invalidate: (ev) => {
 				this.timeTracker.handleSSEInvalidation(ev);
+				if (ev.stream_id === 'mood') void this.refreshLatestMood();
 				this.scheduleInvalidation(ev.kind, ev.item_id, ev.stream_id);
 				void this.checkDraftUpdate(ev);
 			},
 			reset: () => {
 				void this.refreshBootstrapQuietly();
+				if (this.streamsById.has('mood')) void this.refreshLatestMood();
 				this.scheduleInvalidation('definition.update');
 			}
 		});
@@ -626,6 +641,36 @@ export class AppStore {
 			}
 		}
 		this.queueRefresh(streamId === 'time_entries');
+	}
+
+	setLatestMood(next: LatestMood | null) {
+		this.latestMood = next;
+	}
+
+	async refreshLatestMood() {
+		if (!this.streamsById.has('mood')) return;
+		try {
+			const page = await this.api.getCollectionItems('mood', { limit: 1 });
+			const item = page.items?.[0];
+			if (!item) {
+				this.latestMood = null;
+				return;
+			}
+			const fields = item.fields || {};
+			const emotion = typeof fields.emotion === 'string' ? fields.emotion.trim().toLowerCase() : '';
+			const spec = emotion ? FEELINGS_BY_ID.get(emotion) : undefined;
+			const rawTitle = typeof fields.title === 'string' ? fields.title.trim() : '';
+			const title = rawTitle || spec?.label || (emotion ? emotion.charAt(0).toUpperCase() + emotion.slice(1) : 'Mood');
+			const recordedAt = typeof fields.recorded_at === 'string' ? fields.recorded_at : item.updated_at;
+			this.latestMood = {
+				emotion,
+				title,
+				color: spec?.fill,
+				recordedAt
+			};
+		} catch {
+			// Keep last known mood on transient offline read errors.
+		}
 	}
 
 	private queueRefresh(immediate = false) {

@@ -175,4 +175,36 @@ describe('currency symbols and type-aware presentation', () => {
 		const p2 = recordPresentation(running, undefined, Date.parse('2026-12-27T10:05:15Z'));
 		expect(p2.secondary).toBe('Study · Running · 0:05:15');
 	});
+
+	it('formats Gloria Willcox emotion snapshots with title and optional text note', () => {
+		const moodRec = {
+			...FIXTURE_RECORDS[0],
+			id: 'item:mood-1',
+			stream_id: 'mood',
+			event_time: '2026-12-27T10:00:00Z',
+			end_time: null,
+			payload: {
+				emotion: 'relaxed',
+				core: 'peaceful',
+				secondary: 'content',
+				ring: 3,
+				valence: 0.75,
+				arousal: -0.6,
+				value: 0.75,
+				title: 'Relaxed',
+				body: 'Morning sun',
+				fields: {
+					emotion: 'relaxed',
+					core: 'peaceful',
+					secondary: 'content',
+					ring: 3,
+					title: 'Relaxed',
+					recorded_at: '2026-12-27T10:00:00Z'
+				}
+			}
+		};
+		const p = recordPresentation(moodRec);
+		expect(p.primary).toBe('Relaxed');
+		expect(p.secondary).toBe('Morning sun');
+	});
 });

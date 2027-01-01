@@ -109,7 +109,7 @@
 				/>
 			</div>
 
-			{#if platformState.timerNotification && platformState.liveNotificationsSupported && !platformState.liveNotifications}
+			{#if platformState.timerNotification && platformState.liveNotificationsSupported}
 				<button
 					type="button"
 					class="m3-group-item platform-action-item"
@@ -117,7 +117,11 @@
 				>
 					<span class="platform-item-copy">
 						<span class="platform-item-label">Live notifications</span>
-						<span class="platform-item-desc">Allow live timer in status bar & Now Bar</span>
+						<span class="platform-item-desc">
+							{platformState.liveNotifications
+								? 'Allowed · status bar & Now Bar'
+								: 'Allow live timer in status bar & Now Bar'}
+						</span>
 					</span>
 					<span class="platform-item-chevron" aria-hidden="true">
 						<Icon name="chevron-right" size={16} />

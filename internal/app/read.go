@@ -104,6 +104,8 @@ func (a *App) Items(ctx context.Context, q Query) (model.List[model.Item], error
 	orderBy := " ORDER BY i.updated_at DESC,json_extract(i.json,'$.fields.title') COLLATE NOCASE,i.id"
 	if q.StreamID == "time_entries" {
 		orderBy = " ORDER BY json_extract(i.json,'$.fields.start_time') DESC,i.id"
+	} else if q.StreamID == "mood" {
+		orderBy = " ORDER BY coalesce(nullif(json_extract(i.json,'$.fields.recorded_at'),''), i.updated_at) DESC,i.id"
 	}
 	if len(vecIDs) > 0 {
 		ftsIDs := a.ftsItemIDs(ctx, q.Search)
@@ -350,6 +352,16 @@ func ItemRecord(item model.Item) model.Record {
 			payload["project_color"] = color
 		}
 	}
+	if item.StreamID == "mood" {
+		if recorded := stringValue(item.Fields, "recorded_at"); recorded != "" {
+			at = &recorded
+		}
+		for _, k := range []string{"emotion", "core", "secondary", "ring", "emotions", "valence", "arousal", "value"} {
+			if v, ok := item.Fields[k]; ok {
+				payload[k] = v
+			}
+		}
+	}
 	return model.Record{ID: "item:" + item.ID, ItemID: item.ID, StreamID: item.StreamID, DefinitionVersion: item.DefinitionVersion, DefinitionRevision: item.DefinitionRevision, SchemaVersion: 1, Origin: "authored", EventTime: at, EndTime: end, Revision: item.Revision, Payload: payload, Provenance: model.Object{}, Media: []model.Media{}}
 }
 func (a *App) SearchRecords(ctx context.Context, q Query) (model.List[model.Record], error) {
@@ -399,6 +411,7 @@ func (a *App) SearchRecords(ctx context.Context, q Query) (model.List[model.Reco
 	rows, err := a.Store.DB.QueryContext(ctx, `SELECT kind,json FROM (
  SELECT 'item' kind,id,stream_id,json,CASE
   WHEN stream_id='time_entries' THEN json_extract(json,'$.fields.start_time')
+  WHEN stream_id='mood' THEN coalesce(nullif(json_extract(json,'$.fields.recorded_at'),''), updated_at)
   ELSE updated_at END at FROM items WHERE deleted=0)`+where+recordPageOrder, args...)
 	if err != nil {
 		return out, err

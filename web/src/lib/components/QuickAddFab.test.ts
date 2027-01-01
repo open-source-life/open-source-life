@@ -4,6 +4,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { FIXTURE_BOOTSTRAP, FIXTURE_ITEMS, FIXTURE_STREAMS } from '../api/fixtures';
 import { appStore } from '../state/store.svelte';
 import QuickAddFab from './QuickAddFab.svelte';
+import MoodButton from './MoodButton.svelte';
 import RecordNavBar from './RecordNavBar.svelte';
 
 let component: ReturnType<typeof mount> | undefined;
@@ -100,6 +101,91 @@ describe('QuickAddFab', () => {
 		component = mount(QuickAddFab, { target: document.body });
 		flushSync();
 		expect(document.querySelector('[aria-label="New record"]')).toBeNull();
+	});
+
+	it('excludes mood from the FAB menu since MoodButton lives next to stopwatch', () => {
+		const moodStream = {
+			...FIXTURE_STREAMS[0],
+			id: 'mood',
+			label: 'Mood',
+			schema_ref: 'mood.v1'
+		};
+		appStore.streams = [moodStream, ...FIXTURE_STREAMS];
+		component = mount(QuickAddFab, { target: document.body });
+		flushSync();
+
+		document.querySelector<HTMLButtonElement>('[aria-label="New record"]')!.click();
+		flushSync();
+
+		const menuLabels = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(
+			(btn) => btn.textContent?.trim()
+		);
+		expect(menuLabels).not.toContain('Log mood');
+		expect(menuLabels).not.toContain('New mood');
+	});
+});
+
+describe('MoodButton', () => {
+	it('shows last selected mood name and opens Gloria Willcox Feeling Wheel to log a new feeling', async () => {
+		const moodStream = {
+			...FIXTURE_STREAMS[0],
+			id: 'mood',
+			label: 'Mood',
+			schema_ref: 'mood.v1'
+		};
+		appStore.streams = [moodStream, ...FIXTURE_STREAMS];
+		appStore.setLatestMood({ emotion: 'serene', title: 'Serene', color: '#BBF7D0' });
+
+		const submitOp = vi.spyOn(appStore, 'submitOperation').mockResolvedValue({
+			operation_id: 'op-1',
+			status: 'accepted',
+			revision: 'op-1'
+		});
+		const notify = vi.spyOn(appStore, 'notify').mockImplementation(() => {});
+
+		component = mount(MoodButton, { target: document.body });
+		flushSync();
+
+		const trigger = document.querySelector<HTMLButtonElement>('.mood-pill-btn')!;
+		expect(trigger.textContent?.trim()).toBe('Serene');
+		trigger.click();
+		flushSync();
+
+		const saveBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('dialog.mood-dialog button')).find(
+			(btn) => btn.textContent?.trim() === 'Save'
+		)!;
+		expect(saveBtn.disabled).toBe(true);
+
+		document.querySelector<SVGGElement>('[data-emotion-id="relaxed"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		document.querySelector<SVGGElement>('[data-emotion-id="hopeful"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		flushSync();
+		expect(saveBtn.disabled).toBe(false);
+
+		const textarea = document.querySelector<HTMLTextAreaElement>('dialog.mood-dialog textarea')!;
+		textarea.value = 'Ready to build';
+		textarea.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		saveBtn.click();
+		await Promise.resolve();
+		await Promise.resolve();
+		flushSync();
+
+		expect(submitOp).toHaveBeenCalledTimes(1);
+		const call = submitOp.mock.calls[0][0];
+		expect(call.kind).toBe('item.create');
+		expect(call.payload.stream_id).toBe('mood');
+		const fields = call.payload.fields as Record<string, unknown>;
+		expect(fields.emotion).toBe('relaxed');
+		expect(fields.core).toBe('peaceful');
+		expect(fields.secondary).toBe('content');
+		expect(fields.ring).toBe(3);
+		expect(fields.emotions).toEqual(['relaxed', 'hopeful']);
+		expect(fields.title).toBe('Relaxed + Hopeful');
+		expect(call.payload.body).toBe('Ready to build');
+		expect(appStore.latestMood?.title).toBe('Relaxed + Hopeful');
+		expect(trigger.textContent?.trim()).toBe('Relaxed + Hopeful');
+		expect(notify).toHaveBeenCalledWith('Logged: Relaxed + Hopeful', 'success');
 	});
 });
 

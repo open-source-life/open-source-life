@@ -184,6 +184,19 @@ func (s *Server) toolQueryStreams(ctx context.Context, principal Principal, rawA
 		        coalesce(json_extract(json, '$.body'), '') AS body,
 		        coalesce(json_extract(json, '$.fields'), '{}') AS fields_json
 		 FROM main.items WHERE deleted = 0 AND stream_id = 'time_entries'`,
+		`CREATE TEMP VIEW v_mood AS
+		 SELECT id, revision, updated_at,
+		        coalesce(nullif(json_extract(json, '$.fields.recorded_at'), ''), updated_at) AS recorded_at,
+		        coalesce(json_extract(json, '$.fields.emotion'), '') AS emotion,
+		        coalesce(json_extract(json, '$.fields.core'), '') AS core,
+		        coalesce(json_extract(json, '$.fields.secondary'), '') AS secondary,
+		        json_extract(json, '$.fields.ring') AS ring,
+		        json_extract(json, '$.fields.valence') AS valence,
+		        json_extract(json, '$.fields.arousal') AS arousal,
+		        coalesce(json_extract(json, '$.fields.title'), '') AS title,
+		        coalesce(json_extract(json, '$.body'), '') AS body,
+		        coalesce(json_extract(json, '$.fields'), '{}') AS fields_json
+		 FROM main.items WHERE deleted = 0 AND stream_id = 'mood'`,
 		`CREATE TEMP VIEW v_definitions AS
 		 SELECT d.stream_id, d.revision, d.json
 		 FROM main.definitions d
@@ -279,6 +292,7 @@ Use ` + "`query_streams`" + ` to run parameterized read-only SQLite ` + "`SELECT
 - **` + "`v_items`" + `** (` + "`id, stream_id, revision, updated_at, title, status, body, fields_json`" + `) — All active non-deleted authored items.
 - **` + "`v_hypotheses`" + `** (` + "`id, revision, updated_at, week_id, start_date, end_date, title, status, action, metric, hypothesis, background, method, measurement, review_plan, limitations, discussion, inference, metrics_json, observations_json, body, fields_json`" + `) — Active weekly HADI experiments.
 - **` + "`v_time_entries`" + `** (` + "`id, revision, updated_at, title, project, project_color, start_time, end_time, is_running, duration_seconds, body, fields_json`" + `) — Active time-tracking entries (` + "`duration_seconds`" + ` includes live elapsed seconds up to ` + "`now`" + ` when ` + "`is_running = 1`" + `).
+- **` + "`v_mood`" + `** (` + "`id, revision, updated_at, recorded_at, emotion, core, secondary, ring, valence, arousal, title, body, fields_json`" + `) — Active Gloria Willcox (1982) Feeling Wheel snapshots with valence/arousal coordinates and optional text notes.
 - **` + "`v_definitions`" + `** (` + "`stream_id, revision, json`" + `) — Latest active stream definitions.
 - **` + "`v_wiki_files`" + `** (` + "`path, size, mime, mtime`" + `) — Active Wiki files (requires ` + "`wiki:read`" + `).
 

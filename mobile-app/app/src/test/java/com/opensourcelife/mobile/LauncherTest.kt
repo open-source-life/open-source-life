@@ -133,8 +133,9 @@ class LauncherTest {
             )
             shadowOf(Looper.getMainLooper()).idle()
 
-            assertEquals("Start", activity.findViewById<TextView>(R.id.btn_stopwatch_primary).text.toString())
-            assertEquals(View.GONE, activity.findViewById<View>(R.id.btn_stopwatch_secondary).visibility)
+            assertEquals("Start", activity.findViewById<View>(R.id.btn_stopwatch_primary).contentDescription.toString())
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.stopwatch_dot).visibility)
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.stopwatch_label).visibility)
             val recentsRow = activity.findViewById<LinearLayout>(R.id.stopwatch_recents_row)
             assertEquals(2, recentsRow.childCount)
             assertEquals("Sleep", (recentsRow.getChildAt(0) as TextView).text.toString())
@@ -164,8 +165,9 @@ class LauncherTest {
             )
             shadowOf(Looper.getMainLooper()).idle()
 
-            assertEquals("Stop", activity.findViewById<TextView>(R.id.btn_stopwatch_primary).text.toString())
-            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.btn_stopwatch_secondary).visibility)
+            assertEquals("Stop", activity.findViewById<View>(R.id.btn_stopwatch_primary).contentDescription.toString())
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.stopwatch_dot).visibility)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.stopwatch_label).visibility)
             assertEquals("Deep work · OSL", activity.findViewById<TextView>(R.id.stopwatch_label).text.toString())
             assertTrue(activity.findViewById<TextView>(R.id.stopwatch_clock).text.toString().startsWith("0:01:"))
 
@@ -573,6 +575,111 @@ class LauncherTest {
         } finally {
             controller.pause().stop().destroy()
             pendingDir.deleteRecursively()
+        }
+    }
+
+    @Test fun pendingMoodQueueFlushesWillcoxSnapshotsWithAndWithoutNote() {
+        val dir = File(context.cacheDir, "test-mood-queue-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val queue = PendingMoodQueue(dir)
+            val ts1 = Instant.parse("2026-12-28T10:00:00Z")
+            val ts2 = Instant.parse("2026-12-28T12:00:00Z")
+            val relaxed = WillcoxWheelCatalog.summarize(listOf(WillcoxWheelCatalog.byId["relaxed"]!!))!!
+            val combined = WillcoxWheelCatalog.summarize(
+                listOf(WillcoxWheelCatalog.byId["confident"]!!, WillcoxWheelCatalog.byId["thankful"]!!),
+            )!!
+            queue.enqueue(summary = relaxed, note = "", now = ts1)
+            queue.enqueue(summary = combined, note = "  Excited to ship  ", now = ts2)
+            assertEquals(2, queue.pendingFiles().size)
+
+            val sentOps = mutableListOf<org.json.JSONObject>()
+            val okClient = ServerClient("https://example.test", "tok") { url ->
+                val out = ByteArrayOutputStream()
+                object : HttpURLConnection(url) {
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy() = false
+                    override fun getResponseCode(): Int {
+                        sentOps += org.json.JSONObject(out.toString("UTF-8"))
+                        return 200
+                    }
+                    override fun getOutputStream() = out
+                    override fun getInputStream() = ByteArrayInputStream("""{"status":"accepted"}""".toByteArray())
+                }
+            }
+            val result = queue.flush(okClient, deviceId = "android-test")
+            assertEquals(2, result.uploaded)
+            assertEquals(0, result.remaining)
+            assertEquals(2, sentOps.size)
+            assertEquals("item.create", sentOps[0].getString("kind"))
+            assertEquals("mood", sentOps[0].getJSONObject("payload").getString("stream_id"))
+            val f0 = sentOps[0].getJSONObject("payload").getJSONObject("fields")
+            assertEquals("relaxed", f0.getString("emotion"))
+            assertEquals("peaceful", f0.getString("core"))
+            assertEquals("content", f0.getString("secondary"))
+            assertEquals(3, f0.getInt("ring"))
+            assertEquals("Relaxed", f0.getString("title"))
+            assertEquals("", sentOps[0].getJSONObject("payload").getString("body"))
+
+            val f1 = sentOps[1].getJSONObject("payload").getJSONObject("fields")
+            assertEquals("confident", f1.getString("emotion"))
+            assertEquals("powerful", f1.getString("core"))
+            assertEquals("Confident + Thankful", f1.getString("title"))
+            assertEquals("Excited to ship", sentOps[1].getJSONObject("payload").getString("body"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun launcherMoodButtonNextToStopwatchOpensWillcoxWheelAndShowsLastMood() {
+        val pendingMoodDir = File(context.filesDir, "pending-moods")
+        pendingMoodDir.deleteRecursively()
+        val controller = Robolectric.buildActivity(LauncherActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val moodBtn = activity.findViewById<MaterialCardView>(R.id.btn_mood)
+            val moodLabel = activity.findViewById<TextView>(R.id.mood_btn_label)
+            assertEquals(View.VISIBLE, moodBtn.visibility)
+            assertEquals(0, moodBtn.strokeWidth)
+            assertEquals("Mood", moodLabel.text.toString())
+            assertEquals(78, WillcoxWheelCatalog.all.size)
+
+            moodBtn.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = ShadowDialog.getLatestDialog() as androidx.appcompat.app.AlertDialog
+            assertNotNull(dialog)
+            val wheel = dialog.findViewById<EmotionWheelView>(R.id.dialog_mood_wheel)!!
+            val summary = dialog.findViewById<TextView>(R.id.dialog_mood_summary)!!
+            val note = dialog.findViewById<EditText>(R.id.dialog_mood_note)!!
+            val saveBtn = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
+            assertFalse(saveBtn.isEnabled)
+
+            // Same core family replaces in place; distinct core families allow mixed emotions.
+            wheel.toggleEmotionById("relaxed")
+            wheel.toggleEmotionById("serene")
+            wheel.toggleEmotionById("hopeful")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(saveBtn.isEnabled)
+            assertEquals("Serene + Hopeful", summary.text.toString())
+
+            note.setText("Grateful evening")
+            saveBtn.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("Serene + Hopeful", moodLabel.text.toString())
+            val queued = PendingMoodQueue(context).pendingFiles()
+            assertEquals(1, queued.size)
+            val savedJson = org.json.JSONObject(queued.single().readText(Charsets.UTF_8))
+            assertEquals("serene", savedJson.getString("emotion"))
+            assertEquals("peaceful", savedJson.getString("core"))
+            assertEquals("loving", savedJson.getString("secondary"))
+            assertEquals("Serene + Hopeful", savedJson.getString("title"))
+            assertEquals("Grateful evening", savedJson.getString("body"))
+        } finally {
+            controller.pause().stop().destroy()
+            pendingMoodDir.deleteRecursively()
         }
     }
 

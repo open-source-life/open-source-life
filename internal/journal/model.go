@@ -581,15 +581,19 @@ func DailyScoresWithOp(values []*float64, goals []float64, op string) []*float64
 }
 
 func resolveMeasure(data Data, metric Metric) (Measure, bool) {
-	def, ok := data.Measures[metric.Key]
+	key := strings.TrimSpace(metric.Key)
+	if key == "" {
+		return Measure{}, false
+	}
+	def, _ := data.Measures[key]
 	if nonBlank(metric.Name) {
 		def.Name = strings.TrimSpace(metric.Name)
-		ok = true
 	}
-	if metric.Unit != "" || !ok {
-		if metric.Unit != "" {
-			def.Unit = strings.TrimSpace(metric.Unit)
-		}
+	if !nonBlank(def.Name) {
+		def.Name = key
+	}
+	if metric.Unit != "" {
+		def.Unit = strings.TrimSpace(metric.Unit)
 	}
 	if nonBlank(metric.Summary) {
 		def.Summary = strings.ToLower(strings.TrimSpace(metric.Summary))
@@ -600,7 +604,7 @@ func resolveMeasure(data Data, metric Metric) (Measure, bool) {
 	if nonBlank(metric.Chart) {
 		def.Chart = strings.ToLower(strings.TrimSpace(metric.Chart))
 	}
-	return def, ok && nonBlank(def.Name)
+	return def, true
 }
 
 func measureMetric(data Data, metric Metric, id string) (MeasuredMetric, error) {
@@ -855,7 +859,14 @@ func Parse(data Data, now time.Time) (*Journal, error) {
 				rows = append(rows, BaselineRow{ID: rowID, Start: first, Values: vals})
 				if _, published := data.Weeks[rowID]; !published {
 					if _, exists := baselinePages[rowID]; !exists {
-						bm, err := measureMetric(data, Metric{Key: primary.Key, Values: vals}, rowID)
+						bm, err := measureMetric(data, Metric{
+							Key:     primary.Key,
+							Name:    primary.Name,
+							Unit:    primary.Unit,
+							Summary: primary.Summary,
+							Chart:   primary.Chart,
+							Values:  vals,
+						}, rowID)
 						if err != nil {
 							return nil, err
 						}

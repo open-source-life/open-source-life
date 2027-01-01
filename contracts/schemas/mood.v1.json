@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": true,
+  "$id": "mood.v1",
+  "properties": {
+    "emotion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "core": {
+      "type": "string",
+      "enum": [
+        "joyful",
+        "powerful",
+        "peaceful",
+        "sad",
+        "mad",
+        "scared"
+      ]
+    },
+    "secondary": {
+      "type": "string",
+      "maxLength": 60
+    },
+    "ring": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3
+    },
+    "emotions": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60
+      }
+    },
+    "valence": {
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "arousal": {
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "value": {
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "emotion"
+  ]
+}

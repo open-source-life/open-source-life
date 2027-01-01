@@ -601,3 +601,94 @@ func TestRunningTimerCarryoverAcrossWeekBoundary(t *testing.T) {
 		t.Fatalf("mon formula = %v, want 900s", w.Metrics[1].Values[0])
 	}
 }
+
+func TestMetricFallbackNameAndIsolatedInlineOverrides(t *testing.T) {
+	ctx := context.Background()
+	st, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a, err := app.New(ctx, st, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := SiteConfig{
+		Site:       "https://open-source-life.com/",
+		Repository: "https://github.com/open-source-life/open-source-life",
+		Author:     "Open Source Life",
+		Days:       []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"},
+		TimeZone:   "Europe/Moscow",
+		Measures: map[string]Measure{
+			"study": {Name: "Net study time", Unit: "s", Summary: "sum"},
+		},
+	}
+	if _, err := a.Store.DB.ExecContext(ctx, "INSERT INTO preferences(key,json) VALUES(?,?)",
+		prefKey, app.JSON(model.Object{"revision": "pref-1", "value": cfg})); err != nil {
+		t.Fatal(err)
+	}
+	def, err := a.Definition(ctx, "hypotheses", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Older week uses shared "study" definition without inline name.
+	w51, err := WeekToItem("2026-w51", Week{
+		Title:      "Baseline Study",
+		Hypothesis: "Track study time.",
+		Method:     "Use stopwatch.",
+		Metrics: []Metric{
+			{Key: "study", Values: []*float64{f64(3600), nil, nil, nil, nil, nil, nil}},
+		},
+	}, nil, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ImportItem(ctx, w51); err != nil {
+		t.Fatal(err)
+	}
+
+	// Newer week overrides "study" name inline AND includes an unregistered metric key with no inline name.
+	w53, err := WeekToItem("2026-w53", Week{
+		Title:      "Zero-Input 6h Gate",
+		Hypothesis: "Eliminate context switching before 6h study.",
+		Method:     "Keep phone away until 6h study.",
+		Metrics: []Metric{
+			{Key: "study", Name: "Study (Project: Edu)", Values: []*float64{nil, nil, nil, nil, nil, nil, nil}},
+			{Key: "pre_gate_breaches", DailyTarget: &DailyTarget{Series: []float64{0, 0, 0, 0, 0, 0, 0}}, TargetOp: "<=", Values: []*float64{nil, nil, nil, nil, nil, nil, nil}},
+		},
+	}, nil, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ImportItem(ctx, w53); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	data, _, err := Load(ctx, a, nil, "", now)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if got := data.Measures["study"].Name; got != "Net study time" {
+		t.Fatalf("shared measure study.Name = %q, want Net study time", got)
+	}
+	parsed, err := Parse(data, now)
+	if err != nil {
+		t.Fatalf("Parse failed when custom metric omitted inline name: %v", err)
+	}
+	byID := map[string]ParsedWeek{}
+	for _, w := range parsed.Weeks {
+		byID[w.ID] = w
+	}
+	if got := byID["2026-w51"].Metrics[0].Name; got != "Net study time" {
+		t.Fatalf("2026-w51 study name = %q, want Net study time", got)
+	}
+	if got := byID["2026-w53"].Metrics[0].Name; got != "Study (Project: Edu)" {
+		t.Fatalf("2026-w53 study name = %q, want Study (Project: Edu)", got)
+	}
+	if got := byID["2026-w53"].Metrics[1].Name; got != "pre_gate_breaches" {
+		t.Fatalf("2026-w53 fallback name = %q, want pre_gate_breaches", got)
+	}
+}

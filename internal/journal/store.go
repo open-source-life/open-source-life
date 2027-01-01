@@ -783,9 +783,16 @@ func populateWeekMeasuresAndReadings(data *Data, allMeasures map[string]Measure,
 			data.Measures[key] = def
 		}
 	}
+	weekMeasures := make(map[string]Measure, len(week.Metrics))
 	for _, m := range week.Metrics {
-		if def, ok := resolveMeasure(Data{Measures: allMeasures}, m); ok {
+		if def, ok := allMeasures[m.Key]; ok {
 			data.Measures[m.Key] = def
+		}
+		if def, ok := resolveMeasure(Data{Measures: allMeasures}, m); ok {
+			weekMeasures[m.Key] = def
+			if _, exists := data.Measures[m.Key]; !exists {
+				data.Measures[m.Key] = def
+			}
 		} else {
 			addMeasure(m.Key)
 		}
@@ -799,7 +806,10 @@ func populateWeekMeasuresAndReadings(data *Data, allMeasures map[string]Measure,
 	if liveRec != nil {
 		for i := range liveRec.Sources {
 			src := &liveRec.Sources[i]
-			def, ok := data.Measures[src.Metric]
+			def, ok := weekMeasures[src.Metric]
+			if !ok {
+				def, ok = data.Measures[src.Metric]
+			}
 			if !ok {
 				continue
 			}

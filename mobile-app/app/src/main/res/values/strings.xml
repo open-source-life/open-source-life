@@ -38,6 +38,8 @@
     <string name="timer_start">Start</string>
     <string name="timer_continue">Continue</string>
     <string name="timer_stop">Stop</string>
+    <string name="timer_metric_elapsed">Elapsed</string>
+    <string name="timer_metric_today">Today</string>
     <string name="timer_start_now_at">Start now · %1$s</string>
     <string name="timer_last_end_at">Last end · %1$s</string>
     <string name="timer_finish_now_at">Finish now · %1$s</string>
@@ -66,6 +68,11 @@
     <string name="launcher_record_audio">Audio</string>
     <string name="launcher_record_video">Video</string>
     <string name="launcher_record_note">Note</string>
+    <string name="launcher_record_mood">Mood</string>
+    <string name="launcher_mood_wheel_title">Feeling Wheel</string>
+    <string name="launcher_mood_note_hint">Note</string>
+    <string name="launcher_mood_save">Save emotion</string>
+    <string name="launcher_mood_failed">Couldn’t save emotion</string>
     <string name="launcher_record_flip">Flip camera</string>
     <string name="launcher_record_hold">Hold to record</string>
     <string name="launcher_note_hint">Write a note…</string>

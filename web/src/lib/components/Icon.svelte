@@ -60,7 +60,8 @@
 			| 'book-open'
 			| 'table'
 			| 'network'
-			| 'pen-tool';
+			| 'pen-tool'
+			| 'smile';
 		size?: number;
 	}
 
@@ -292,5 +293,10 @@
 		<path d="m18 13-1.375-6.874a1 1 0 0 0-.746-.776L3.235 2.028a1 1 0 0 0-1.207 1.207L5.35 15.879a1 1 0 0 0 .776.746L13 18" />
 		<path d="m2.3 2.3 7.286 7.286" />
 		<circle cx="11" cy="11" r="2" />
+	{:else if name === 'smile'}
+		<circle cx="12" cy="12" r="10" />
+		<path d="M8 14s1.5 2 4 2 4-2 4-2" />
+		<line x1="9" x2="9.01" y1="9" y2="9" />
+		<line x1="15" x2="15.01" y1="9" y2="9" />
 	{/if}
 </svg>

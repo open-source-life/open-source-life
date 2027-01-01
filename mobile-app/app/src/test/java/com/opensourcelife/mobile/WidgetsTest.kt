@@ -175,12 +175,13 @@ class WidgetsTest {
             elapsedRealtimeMs = 10_000_000L,
         )
         val runningRoot = runningViews.apply(context, FrameLayout(context))
+        assertEquals(View.VISIBLE, runningRoot.findViewById<View>(R.id.widget_timer_dot).visibility)
         assertEquals(View.VISIBLE, runningRoot.findViewById<Chronometer>(R.id.widget_timer_chronometer).visibility)
         assertEquals(View.GONE, runningRoot.findViewById<View>(R.id.widget_timer_idle_clock).visibility)
         assertEquals(View.VISIBLE, runningRoot.findViewById<View>(R.id.widget_btn_stop).visibility)
         assertEquals(View.GONE, runningRoot.findViewById<View>(R.id.widget_btn_start).visibility)
-        assertEquals("Deep work", runningRoot.findViewById<TextView>(R.id.widget_timer_title).text.toString())
-        assertEquals("OSL", runningRoot.findViewById<TextView>(R.id.widget_timer_subtitle).text.toString())
+        assertEquals(View.VISIBLE, runningRoot.findViewById<View>(R.id.widget_timer_label).visibility)
+        assertEquals("Deep work · OSL", runningRoot.findViewById<TextView>(R.id.widget_timer_label).text.toString())
 
         val untitledRunning = TimerEntry("t2", "r2", "", "", "", nowMs - 60_000L, null)
         val untitledViews = StopwatchWidgetProvider.buildRemoteViews(
@@ -191,7 +192,7 @@ class WidgetsTest {
             elapsedRealtimeMs = 10_000_000L,
         )
         val untitledRoot = untitledViews.apply(context, FrameLayout(context))
-        assertEquals("Tap to name…", untitledRoot.findViewById<TextView>(R.id.widget_timer_subtitle).text.toString())
+        assertEquals("Tap to name…", untitledRoot.findViewById<TextView>(R.id.widget_timer_label).text.toString())
 
         val latest = TimerEntry("t0", "r0", "Reading", "Books", "#0056d2", nowMs - 7_200_000L, nowMs - 3_600_000L)
         val recent2 = TimerEntry("t-1", "r-1", "Sleep", "Health", "#036c4a", nowMs - 20_000_000L, nowMs - 8_000_000L)
@@ -203,7 +204,9 @@ class WidgetsTest {
             elapsedRealtimeMs = 10_000_000L,
         )
         val idleRoot = idleViews.apply(context, FrameLayout(context))
+        assertEquals(View.GONE, idleRoot.findViewById<View>(R.id.widget_timer_dot).visibility)
         assertEquals(View.GONE, idleRoot.findViewById<View>(R.id.widget_timer_chronometer).visibility)
+        assertEquals(View.GONE, idleRoot.findViewById<View>(R.id.widget_timer_label).visibility)
         assertEquals(View.VISIBLE, idleRoot.findViewById<View>(R.id.widget_btn_start).visibility)
         assertEquals(View.VISIBLE, idleRoot.findViewById<View>(R.id.widget_recents_row).visibility)
         assertEquals("Reading", idleRoot.findViewById<TextView>(R.id.widget_recent_0).text.toString())

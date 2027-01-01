@@ -101,39 +101,23 @@ struct StopwatchWidgetView: View {
     @ViewBuilder
     private func content(stopwatch: WidgetStopwatch) -> some View {
         let running = stopwatch.running
-        let todaySec = stopwatch.todayTotalSeconds(now: entry.date)
 
         VStack(alignment: .leading, spacing: 6) {
-            // Header row: status dot + Running/Idle + Today total badge
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(running != nil ? Color.green : Color.secondary.opacity(0.45))
-                    .frame(width: 8, height: 8)
-                Text(running != nil ? "Running" : "Idle")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(running != nil ? Color.green : .secondary)
-                Spacer(minLength: 4)
-                if todaySec > 0 {
-                    Text("Today \(WidgetFormat.compactDuration(seconds: todaySec))")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
-                        .lineLimit(1)
-                }
-            }
-
             Spacer(minLength: 2)
 
-            // Live ticking clock + active/last task details
+            // Live ticking clock + active task details
             if let running, let startDate = running.startDate {
-                Text(startDate, style: .timer)
-                    .font(.system(size: family == .systemSmall ? 26 : 32, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.accentColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 8, height: 8)
+                    Text(startDate, style: .timer)
+                        .font(.system(size: family == .systemSmall ? 26 : 32, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     if running.title.isEmpty && running.project.isEmpty {
@@ -148,12 +132,6 @@ struct StopwatchWidgetView: View {
                                 .frame(width: 7, height: 7)
                             Text(running.project)
                                 .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        if family != .systemSmall {
-                            Text("Tap to add title…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     } else {
@@ -187,16 +165,11 @@ struct StopwatchWidgetView: View {
                                 .fill(WidgetFormat.color(fromHex: latest.projectColor))
                                 .frame(width: 6, height: 6)
                         }
-                        Text("Last: \(latest.displayLabel)")
+                        Text(latest.displayLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                } else {
-                    Text("Tap to start & name…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
             }
 

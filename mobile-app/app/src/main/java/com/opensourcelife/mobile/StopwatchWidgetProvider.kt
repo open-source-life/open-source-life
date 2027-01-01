@@ -268,14 +268,12 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_stopwatch_root, openPending)
 
             if (!paired) {
-                views.setImageViewResource(R.id.widget_timer_dot, R.drawable.widget_status_idle)
-                views.setTextViewText(R.id.widget_timer_status, context.getString(R.string.widget_stopwatch_status_unpaired))
-                views.setViewVisibility(R.id.widget_timer_today, View.GONE)
+                views.setViewVisibility(R.id.widget_timer_dot, View.GONE)
                 views.setViewVisibility(R.id.widget_timer_chronometer, View.GONE)
                 views.setViewVisibility(R.id.widget_timer_idle_clock, View.VISIBLE)
-                views.setTextViewText(R.id.widget_timer_idle_clock, "0:00:00")
-                views.setTextViewText(R.id.widget_timer_title, context.getString(R.string.widget_stopwatch_name))
-                views.setTextViewText(R.id.widget_timer_subtitle, context.getString(R.string.widget_stopwatch_connect_hint))
+                views.setTextViewText(R.id.widget_timer_idle_clock, context.getString(R.string.widget_stopwatch_zero))
+                views.setTextViewText(R.id.widget_timer_label, context.getString(R.string.widget_stopwatch_connect_hint))
+                views.setViewVisibility(R.id.widget_timer_label, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_btn_stop, View.GONE)
                 views.setViewVisibility(R.id.widget_btn_start, View.GONE)
                 views.setViewVisibility(R.id.widget_btn_connect, View.VISIBLE)
@@ -284,60 +282,30 @@ class StopwatchWidgetProvider : AppWidgetProvider() {
                 return views
             }
 
-            val todayMs = state.todayTotalMs(nowMs)
-            if (todayMs > 0L) {
-                val formattedToday = WidgetStateStore.formatDurationCompact(todayMs)
-                views.setTextViewText(
-                    R.id.widget_timer_today,
-                    context.getString(R.string.widget_stopwatch_today, formattedToday),
-                )
-                views.setViewVisibility(R.id.widget_timer_today, View.VISIBLE)
-            } else {
-                views.setViewVisibility(R.id.widget_timer_today, View.GONE)
-            }
-
             val running = state.running
             if (running != null) {
                 val elapsedMs = maxOf(0L, nowMs - running.startEpochMs)
                 val base = elapsedRealtimeMs - elapsedMs
-                views.setImageViewResource(R.id.widget_timer_dot, R.drawable.widget_status_running)
-                views.setTextViewText(R.id.widget_timer_status, context.getString(R.string.widget_stopwatch_status_running))
+                views.setViewVisibility(R.id.widget_timer_dot, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_timer_chronometer, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_timer_idle_clock, View.GONE)
                 views.setChronometer(R.id.widget_timer_chronometer, base, "%s", true)
 
-                val title = when {
-                    running.title.isNotBlank() -> running.title
-                    running.project.isNotBlank() -> running.project
-                    else -> context.getString(R.string.timer_running)
-                }
-                val subtitle = when {
-                    running.title.isNotBlank() && running.project.isNotBlank() -> running.project
-                    running.title.isBlank() -> context.getString(R.string.timer_tap_to_name)
-                    else -> context.getString(R.string.timer_running_sub)
-                }
-                views.setTextViewText(R.id.widget_timer_title, title)
-                views.setTextViewText(R.id.widget_timer_subtitle, subtitle)
+                val label = running.displayLabel.ifBlank { context.getString(R.string.timer_tap_to_name) }
+                views.setTextViewText(R.id.widget_timer_label, label)
+                views.setViewVisibility(R.id.widget_timer_label, View.VISIBLE)
 
                 views.setViewVisibility(R.id.widget_btn_stop, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_btn_start, View.GONE)
                 views.setViewVisibility(R.id.widget_btn_connect, View.GONE)
                 views.setOnClickPendingIntent(R.id.widget_btn_stop, actionIntent(context, ACTION_STOP, 102))
             } else {
-                views.setImageViewResource(R.id.widget_timer_dot, R.drawable.widget_status_idle)
-                views.setTextViewText(R.id.widget_timer_status, context.getString(R.string.widget_stopwatch_status_idle))
+                views.setViewVisibility(R.id.widget_timer_dot, View.GONE)
                 views.setViewVisibility(R.id.widget_timer_chronometer, View.GONE)
                 views.setChronometer(R.id.widget_timer_chronometer, elapsedRealtimeMs, "%s", false)
                 views.setViewVisibility(R.id.widget_timer_idle_clock, View.VISIBLE)
-                views.setTextViewText(R.id.widget_timer_idle_clock, "0:00:00")
-
-                val lastLabel = state.latest?.displayLabel.orEmpty()
-                views.setTextViewText(R.id.widget_timer_title, context.getString(R.string.timer_idle))
-                views.setTextViewText(
-                    R.id.widget_timer_subtitle,
-                    if (lastLabel.isNotBlank()) context.getString(R.string.timer_last, lastLabel)
-                    else context.getString(R.string.timer_idle_sub),
-                )
+                views.setTextViewText(R.id.widget_timer_idle_clock, context.getString(R.string.widget_stopwatch_zero))
+                views.setViewVisibility(R.id.widget_timer_label, View.GONE)
 
                 views.setViewVisibility(R.id.widget_btn_stop, View.GONE)
                 views.setViewVisibility(R.id.widget_btn_start, View.VISIBLE)

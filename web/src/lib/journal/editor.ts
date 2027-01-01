@@ -547,11 +547,10 @@ export function parseMetricsDraft(
 		}
 
 		const out: WeekMetricInput = { key: draft.key };
-		if (name && name !== baseDef?.name) out.name = name;
-		if (!baseDef) out.name = name;
-		if (unit !== (baseDef?.unit ?? '')) out.unit = unit;
-		if (summary !== (baseDef?.summary ?? 'sum')) out.summary = summary;
-		if (chart !== (baseDef?.chart ?? (scope === 'weekly' ? 'none' : 'bar'))) out.chart = chart;
+		if (name) out.name = name;
+		if (unit) out.unit = unit;
+		out.summary = summary;
+		out.chart = chart;
 		if (scope === 'weekly') out.scope = 'weekly';
 		if (formula) out.formula = formula;
 		if (draft.stream && !formula) out.stream = draft.stream;
@@ -632,8 +631,7 @@ async function ensureJournalMeasuresConfigured(
 	const available = buildAvailableMeasures(data, streams);
 	const draftByKey = new Map(metrics.map((m) => [m.key, m]));
 	const allKeys = [...new Set([...metrics.map((m) => m.key), ...extraKeys].filter(Boolean))];
-	const uniqueMissing = allKeys.filter((k) => !data.measures[k]);
-	if (!uniqueMissing.length) return;
+	if (!allKeys.length) return;
 	try {
 		const prefs = await appStore.api.getPreferences();
 		const entry = prefs?.journal as { revision?: string; value?: Record<string, unknown> } | undefined;
@@ -645,7 +643,8 @@ async function ensureJournalMeasuresConfigured(
 				? (currentVal.measures as Record<string, MeasureDefinition>)
 				: {};
 		const nextMeasures: Record<string, MeasureDefinition> = { ...existingMeasures };
-		for (const key of uniqueMissing) {
+		let changed = false;
+		for (const key of allKeys) {
 			if (!nextMeasures[key]) {
 				const md = draftByKey.get(key);
 				nextMeasures[key] = md
@@ -661,8 +660,10 @@ async function ensureJournalMeasuresConfigured(
 							summary: 'sum',
 							chart: 'bar'
 						});
+				changed = true;
 			}
 		}
+		if (!changed) return;
 		await appStore.submitOperation({
 			kind: 'preferences.update',
 			item_id: 'journal',

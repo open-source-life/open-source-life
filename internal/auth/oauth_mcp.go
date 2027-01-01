@@ -369,6 +369,13 @@ func (m *Manager) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 				Checked:     streamsWrite,
 			},
 			{
+				Field:       "stream",
+				Value:       "mood",
+				Label:       "Log Mood Snapshots",
+				Description: "Record and update mood snapshots (1–5) with optional text notes.",
+				Checked:     streamsWrite,
+			},
+			{
 				Field:       "perm",
 				Value:       "item.delete",
 				Label:       "Delete stream items",
@@ -432,7 +439,7 @@ func (m *Manager) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 			actions = append(actions, perm)
 		}
 	}
-	allowedStreams := []string{"hypotheses", "time_entries"}
+	allowedStreams := []string{"hypotheses", "time_entries", "mood"}
 	var streams []string
 	for _, st := range r.Form["stream"] {
 		if slices.Contains(allowedStreams, st) && !slices.Contains(streams, st) {

@@ -305,6 +305,28 @@ export function recordPresentation(
 		if (parts.length > 0) secondary = parts.join(' · ');
 	}
 
+	if (record.stream_id === 'mood' && !rawPres.primary) {
+		const moodTitle = cleanText(payload.title ?? fields.title);
+		const emotionKey = cleanText(payload.emotion ?? fields.emotion);
+		const fallbackLabel = emotionKey
+			? emotionKey.charAt(0).toUpperCase() + emotionKey.slice(1)
+			: 'Mood';
+		primary = moodTitle || fallbackLabel;
+		const note = cleanText(payload.body);
+		if (note) {
+			secondary = note.slice(0, 140);
+		} else {
+			const core = cleanText(payload.core ?? fields.core);
+			const sec = cleanText(payload.secondary ?? fields.secondary);
+			const meta = [core, sec]
+				.filter((s): s is string => Boolean(s))
+				.map((s) => s.charAt(0).toUpperCase() + s.slice(1))
+				.filter((s) => s.toLowerCase() !== primary.toLowerCase())
+				.join(' › ');
+			if (meta) secondary = meta;
+		}
+	}
+
 	if (!primary) {
 		if (kind === 'location') {
 			const loc = cleanText(payload.location) || cleanText(payload.place);

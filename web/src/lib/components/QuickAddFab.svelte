@@ -51,6 +51,7 @@
 					stream.id !== TIME_STREAM_ID &&
 					stream.id !== 'hypotheses' &&
 					stream.id !== 'notes' &&
+					stream.id !== 'mood' &&
 					hasCapability(stream, 'create')
 			)
 			.toSorted(compareCollections)

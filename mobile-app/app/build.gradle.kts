@@ -2,7 +2,7 @@ plugins { id("com.android.application") }
 
 android {
     namespace = "com.opensourcelife.mobile"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
         applicationId = "com.opensourcelife.mobile"
         minSdk = 26
