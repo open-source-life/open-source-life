@@ -1711,6 +1711,9 @@
 
 	.peer-sub.is-error {
 		color: var(--tone-danger);
+		white-space: normal;
+		overflow-wrap: anywhere;
+		text-overflow: unset;
 	}
 
 	.peer-remove {

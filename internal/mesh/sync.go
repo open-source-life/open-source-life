@@ -79,6 +79,11 @@ func (n *Node) Start(ctx context.Context, seedPeers ...string) {
 	}
 	go n.livePushLoop(ctx)
 	go n.pushLoop(ctx)
+	// Pre-warm the incremental Merkle tree head cache asynchronously so the first
+	// /api/v1/mesh/info call after startup responds promptly without cold-scanning.
+	go func() {
+		_, _ = n.TreeHead(ctx)
+	}()
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
@@ -945,6 +950,10 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 		n.mu.Unlock()
 	}
 
+	// Clear any previous transient error as soon as /api/v1/mesh/info and head
+	// signature checks succeed so the UI immediately reflects active syncing.
+	n.updatePeerState(ctx, peerID, info.NodeID, nil, nil, "syncing", "")
+
 	// Priority #1: deliver and fetch all live non-archive ops (timers, items,
 	// identities, wiki, prefs) BEFORE touching historical archive backfill so
 	// running/stopped timers are always actual within <1s on every device.
@@ -1217,7 +1226,7 @@ func (n *Node) boundedHTTP() *http.Client {
 	c := *n.http
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if c.Timeout == 0 {
-		c.Timeout = 30 * time.Second
+		c.Timeout = 60 * time.Second
 	}
 	return &c
 }

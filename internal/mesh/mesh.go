@@ -211,10 +211,10 @@ func New(cfg Config) (*Node, error) {
 	client := cfg.HTTP
 	if client == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.DialContext = (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-		transport.TLSHandshakeTimeout = 8 * time.Second
-		transport.ResponseHeaderTimeout = 20 * time.Second
-		client = &http.Client{Timeout: 30 * time.Second, Transport: transport}
+		transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		transport.TLSHandshakeTimeout = 10 * time.Second
+		transport.ResponseHeaderTimeout = 45 * time.Second
+		client = &http.Client{Timeout: 60 * time.Second, Transport: transport}
 	}
 	nodeName := strings.TrimSpace(cfg.NodeName)
 	if nodeName == "" {

@@ -1621,3 +1621,29 @@ func TestPriorityLiveTimerSyncsInstantlyAheadOfArchiveBackfill(t *testing.T) {
 		t.Fatalf("merkle root mismatch after backfill convergence: laptop=(%d,%s) tablet=(%d,%s)", hL.TreeSize, hL.Root, hT.TreeSize, hT.Root)
 	}
 }
+
+func TestParseHLCAcceptsVariableFractionalPrecisionAndRejectsMalformed(t *testing.T) {
+	valid := []string{
+		"2026-12-30T13:21:35.000000000Z-000b-import",
+		"2026-11-26T06:52:19.071Z-02d4-import",
+		"2026-11-24T13:20:45.76Z-02d1-import",
+		"2026-11-24T13:20:45Z-0000-node1",
+	}
+	for _, s := range valid {
+		if ns, _, ok := parseHLC(s); !ok || ns <= 0 {
+			t.Fatalf("expected parseHLC(%q) to succeed", s)
+		}
+	}
+	invalid := []string{
+		"",
+		"not-a-timestamp",
+		"2026-11-26T06:52:19.071Z-02d-import",
+		"2026-11-26T06:52:19.071Z-zzzz-import",
+		"2026-11-26T06:52:19.071Z-02d4-",
+	}
+	for _, s := range invalid {
+		if _, _, ok := parseHLC(s); ok {
+			t.Fatalf("expected parseHLC(%q) to fail", s)
+		}
+	}
+}

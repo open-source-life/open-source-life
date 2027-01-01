@@ -75,21 +75,24 @@ func formatHLC(ns int64, counter uint16, nodeID string) string {
 }
 
 func parseHLC(s string) (int64, uint16, bool) {
-	if len(s) < len(hlcTimeFormat)+6 {
+	zIdx := strings.Index(s, "Z-")
+	if zIdx < 19 {
 		return 0, 0, false
 	}
-	t, err := time.Parse(hlcTimeFormat, s[:len(hlcTimeFormat)])
+	t, err := time.Parse(time.RFC3339Nano, s[:zIdx+1])
 	if err != nil {
 		return 0, 0, false
 	}
-	rest := s[len(hlcTimeFormat):]
-	if !strings.HasPrefix(rest, "-") {
+	rest := s[zIdx+2:]
+	dash := strings.IndexByte(rest, '-')
+	if dash != 4 || dash+1 >= len(rest) {
 		return 0, 0, false
 	}
-	rest = rest[1:]
-	dash := strings.IndexByte(rest, '-')
-	if dash != 4 {
-		return 0, 0, false
+	for i := 0; i < 4; i++ {
+		c := rest[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return 0, 0, false
+		}
 	}
 	var counter uint16
 	if _, err := fmt.Sscanf(rest[:4], "%04x", &counter); err != nil {
