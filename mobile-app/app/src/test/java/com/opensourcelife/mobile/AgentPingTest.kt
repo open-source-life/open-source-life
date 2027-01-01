@@ -212,8 +212,15 @@ class AgentPingTest {
         ).setup()
         val activity = controller.get()
 
-        val quote = activity.findViewById<TextView>(R.id.textQuote)
-        assertEquals("Should I merge the PR and deploy?", quote.text.toString())
+        val caller = activity.findViewById<TextView>(R.id.textCaller)
+        assertEquals("Claude", caller.text.toString())
+
+        val prompt = activity.findViewById<TextView>(R.id.textPrompt)
+        assertEquals("Should I merge the PR and deploy?", prompt.text.toString())
+
+        val progress = activity.findViewById<com.google.android.material.progressindicator.LinearProgressIndicator>(R.id.progressRemaining)
+        assertEquals(1_000, progress.max)
+        assertTrue("expected animated progress > 0, got ${progress.progress}", progress.progress > 0)
 
         val container = activity.findViewById<LinearLayout>(R.id.optionsContainer)
         assertEquals(3, container.childCount)

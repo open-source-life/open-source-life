@@ -164,9 +164,11 @@
 					<span>Alert sound</span>
 				</button>
 			{/if}
-			<button type="button" class="btn btn-sm" onclick={openAndroidConnection}>
-				<span>Connection</span>
-			</button>
+			{#if !platformState.localNode}
+				<button type="button" class="btn btn-sm" onclick={openAndroidConnection}>
+					<span>Connection</span>
+				</button>
+			{/if}
 			<button type="button" class="btn btn-sm" onclick={openAndroidAppSettings}>
 				<span>App settings</span>
 			</button>

@@ -1,15 +1,11 @@
 package com.opensourcelife.mobile
 
-import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
-import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import androidx.activity.enableEdgeToEdge
@@ -18,24 +14,22 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 import com.opensourcelife.mobile.databinding.ActivityAgentPingBinding
-import java.util.Locale
 
 /**
  * Minimal Material 3 Expressive incoming-call screen that wakes the lock screen,
- * shows only the agent's quote/question, and presents tappable answer options.
+ * shows the agent's message with an animated wavy progress indicator, and presents
+ * tappable answer options.
  */
 class AgentPingActivity : AppCompatActivity() {
     private lateinit var ui: ActivityAgentPingBinding
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activePingId: String = ""
-    private var activeCaller: String = ""
     private var renderedOptions: List<String> = emptyList()
-    private var dotPulse: ObjectAnimator? = null
 
-    private val countdownTick = object : Runnable {
+    private val progressTick = object : Runnable {
         override fun run() {
-            updateMeta()
-            mainHandler.postDelayed(this, 500L)
+            updateProgress(animated = true)
+            mainHandler.postDelayed(this, PROGRESS_TICK_MS)
         }
     }
 
@@ -97,53 +91,36 @@ class AgentPingActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         AgentPingController.addListener(pingListener)
-        mainHandler.removeCallbacks(countdownTick)
-        mainHandler.post(countdownTick)
-        startDotPulse()
+        updateProgress(animated = false)
+        mainHandler.removeCallbacks(progressTick)
+        mainHandler.postDelayed(progressTick, PROGRESS_TICK_MS)
     }
 
     override fun onStop() {
-        stopDotPulse()
         AgentPingController.removeListener(pingListener)
-        mainHandler.removeCallbacks(countdownTick)
+        mainHandler.removeCallbacks(progressTick)
         super.onStop()
-    }
-
-    private fun startDotPulse() {
-        stopDotPulse()
-        dotPulse = ObjectAnimator.ofFloat(ui.liveDot, View.ALPHA, 1f, 0.3f).apply {
-            duration = 1_200L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            start()
-        }
-    }
-
-    private fun stopDotPulse() {
-        dotPulse?.cancel()
-        dotPulse = null
-        ui.liveDot.alpha = 1f
     }
 
     private fun bindPing(ping: DevicePing) {
         activePingId = ping.id
-        activeCaller = ping.caller.ifBlank { getString(R.string.app_name) }
+        ui.textCaller.text = ping.caller.ifBlank { getString(R.string.app_name) }
 
-        val quote = ping.displayPrompt().ifBlank { getString(R.string.agent_ping_default_body) }
-        val textSizeSp = when {
-            quote.length <= 75 -> 28f
-            quote.length <= 150 -> 24f
-            else -> 20f
+        val prompt = ping.displayPrompt().ifBlank { getString(R.string.agent_ping_default_body) }
+        val textAppearance = when {
+            prompt.length <= 80 -> com.google.android.material.R.style.TextAppearance_Material3_HeadlineMedium_Emphasized
+            prompt.length <= 160 -> com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall_Emphasized
+            else -> com.google.android.material.R.style.TextAppearance_Material3_TitleLarge
         }
-        ui.textQuote.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
-        ui.textQuote.text = quote
+        ui.textPrompt.setTextAppearance(textAppearance)
+        ui.textPrompt.text = prompt
 
         val options = ping.resolvedOptions()
         if (options != renderedOptions) {
             renderedOptions = options
             renderOptions(options)
         }
-        updateMeta()
+        updateProgress(animated = false)
     }
 
     private fun renderOptions(options: List<String>) {
@@ -174,16 +151,21 @@ class AgentPingActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateMeta() {
-        val remainingMs = maxOf(0L, AgentPingController.stopDeadlineMs() - System.currentTimeMillis())
-        val secs = ((remainingMs + 999L) / 1_000L).toInt()
-        val mins = secs / 60
-        val rem = secs % 60
-        val timer = String.format(Locale.US, "%d:%02d", mins, rem)
-        ui.textMeta.text = getString(R.string.agent_ping_meta, activeCaller, timer)
+    private fun updateProgress(animated: Boolean) {
+        val totalMs = AgentPingController.activeDurationMs()
+        if (totalMs <= 0L) {
+            ui.progressRemaining.setProgressCompat(0, animated)
+            return
+        }
+        val remainingMs = (AgentPingController.stopDeadlineMs() - System.currentTimeMillis()).coerceIn(0L, totalMs)
+        val progress = ((remainingMs * PROGRESS_MAX) / totalMs).toInt().coerceIn(0, PROGRESS_MAX)
+        ui.progressRemaining.setProgressCompat(progress, animated)
     }
 
     companion object {
+        private const val PROGRESS_MAX = 1_000
+        private const val PROGRESS_TICK_MS = 100L
+
         fun createIntent(context: Context, pingId: String): Intent =
             Intent(context, AgentPingActivity::class.java).apply {
                 addFlags(

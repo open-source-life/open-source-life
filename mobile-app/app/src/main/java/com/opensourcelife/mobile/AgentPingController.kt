@@ -62,12 +62,14 @@ object AgentPingController {
     private val listeners = CopyOnWriteArraySet<(DevicePing?) -> Unit>()
 
     @Volatile private var activePing: DevicePing? = null
+    @Volatile private var activeDurationMs: Long = 0L
     @Volatile private var activeStopDeadlineMs: Long = 0L
     private var autoStopRunnable: Runnable? = null
 
     @Volatile internal var ringerPlayer: RingerPlayer = AndroidRingerPlayer()
 
     fun currentPing(): DevicePing? = activePing
+    fun activeDurationMs(): Long = activeDurationMs
     fun stopDeadlineMs(): Long = activeStopDeadlineMs
 
     fun addListener(listener: (DevicePing?) -> Unit) {
@@ -252,6 +254,7 @@ object AgentPingController {
             runCatching { ringerPlayer.stop() }
 
             activePing = ping
+            activeDurationMs = durationMs
             activeStopDeadlineMs = nowMs + durationMs
 
             val stopTask = Runnable {
@@ -273,6 +276,7 @@ object AgentPingController {
         synchronized(lock) {
             previous = activePing
             activePing = null
+            activeDurationMs = 0L
             activeStopDeadlineMs = 0L
             autoStopRunnable?.let { mainHandler.removeCallbacks(it) }
             autoStopRunnable = null

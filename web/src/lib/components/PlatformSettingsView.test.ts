@@ -86,20 +86,29 @@ describe('PlatformSettingsView', () => {
 		expect(agentPingsSwitch.checked).toBe(true);
 
 		// Action rows & buttons invoke corresponding AndroidBridge methods.
+		// Connection is hidden on local mesh nodes because Mesh settings above already manage peers.
 		const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'));
+		expect(buttons.find((b) => b.textContent?.includes('Connection'))).toBeUndefined();
 		buttons.find((b) => b.textContent?.includes('Live notifications'))!.click();
 		buttons.find((b) => b.textContent?.includes('Full-screen call alerts'))!.click();
 		buttons.find((b) => b.textContent?.includes('Test ping'))!.click();
 		buttons.find((b) => b.textContent?.includes('Alert sound'))!.click();
-		buttons.find((b) => b.textContent?.includes('Connection'))!.click();
 		buttons.find((b) => b.textContent?.includes('App settings'))!.click();
 
 		expect(bridge.openLiveNotificationSettings).toHaveBeenCalledTimes(1);
 		expect(bridge.openFullScreenIntentSettings).toHaveBeenCalledTimes(1);
 		expect(bridge.testAgentPing).toHaveBeenCalledTimes(1);
 		expect(bridge.openAgentPingSoundSettings).toHaveBeenCalledTimes(1);
-		expect(bridge.openConnectionSettings).toHaveBeenCalledTimes(1);
+		expect(bridge.openConnectionSettings).not.toHaveBeenCalled();
 		expect(bridge.openAppSettings).toHaveBeenCalledTimes(1);
+
+		// When running in remote-server mode (not localNode), Connection appears so the user can switch servers.
+		androidState = { ...androidState, localNode: false };
+		win.__oslPlatformStateChanged?.(androidState);
+		flushSync();
+		const remoteButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'));
+		remoteButtons.find((b) => b.textContent?.includes('Connection'))!.click();
+		expect(bridge.openConnectionSettings).toHaveBeenCalledTimes(1);
 
 		// When live notifications are allowed while timer notification is enabled, the status updates live.
 		androidState = {
