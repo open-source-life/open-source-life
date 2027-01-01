@@ -33,6 +33,7 @@
 
 	let quickAdd: QuickAddFab | undefined = $state();
 	let moodButton: MoodButton | undefined = $state();
+	let pendingOpenMood = $state(false);
 	let pagerEl: HTMLDivElement | undefined = $state();
 
 	let currentView = $derived<WorkspaceView>(appStore.preferences.view ?? 'main');
@@ -48,6 +49,13 @@
 		wiki: false,
 		columns: false,
 		timeline: false
+	});
+
+	$effect(() => {
+		if (!pendingOpenMood || !appStore.ready || !appStore.canEdit || !moodButton) return;
+		if (moodButton.openSheet()) {
+			pendingOpenMood = false;
+		}
 	});
 
 	$effect(() => {
@@ -169,6 +177,19 @@
 		};
 		desktop.oslPrepareClose = () => appStore.recorder.prepareToClose();
 		desktop.__oslNavigate = (path: string) => {
+			try {
+				const parsedUrl = new URL(path, window.location.origin);
+				if (parsedUrl.searchParams.get('mood') === '1') {
+					pendingOpenMood = true;
+					parsedUrl.searchParams.delete('mood');
+					const cleanPath = parsedUrl.pathname + (parsedUrl.search || '') + (parsedUrl.hash || '');
+					if (cleanPath && cleanPath !== '/') {
+						const handled = appStore.navigatePath(cleanPath);
+						if (handled) journalStore.syncPathFromLocation();
+					}
+					return true;
+				}
+			} catch {}
 			const handled = appStore.navigatePath(path);
 			if (handled) journalStore.syncPathFromLocation();
 			return handled;
@@ -186,6 +207,16 @@
 			}, 120);
 		} else if (window.location.search) {
 			const params = new URLSearchParams(window.location.search);
+			if (params.get('mood') === '1') {
+				pendingOpenMood = true;
+				params.delete('mood');
+				const nextSearch = params.toString();
+				window.history.replaceState(
+					window.history.state,
+					'',
+					window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash
+				);
+			}
 			if (params.get('view') === 'wiki') {
 				const wikiPath = params.get('path') || undefined;
 				appStore.openWiki({ path: wikiPath });

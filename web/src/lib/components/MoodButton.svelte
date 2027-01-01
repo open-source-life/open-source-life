@@ -12,6 +12,12 @@
 	let latest = $derived(appStore.latestMood);
 	let label = $derived(latest?.title || 'Mood');
 
+	export function openSheet(): boolean {
+		if (!visible) return false;
+		open = true;
+		return true;
+	}
+
 	export function dismissIfOpen(): boolean {
 		if (!open) return false;
 		open = false;
@@ -44,6 +50,8 @@
 <style>
 	.mood-btn-wrap {
 		position: relative;
+		display: inline-flex;
+		align-items: center;
 		flex-shrink: 0;
 		pointer-events: auto;
 	}
@@ -51,6 +59,7 @@
 	.mood-pill-btn {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
 		gap: 8px;
 		height: var(--btn-h-md);
 		max-width: 152px;
@@ -61,6 +70,7 @@
 		color: var(--text-primary);
 		font-size: 14px;
 		font-weight: 560;
+		line-height: 1;
 		cursor: pointer;
 		transition:
 			background var(--motion-effect-fast),

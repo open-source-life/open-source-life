@@ -14,9 +14,16 @@ func TestDevicePingLifecycleAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
 
+	// Missing options must be rejected.
+	if _, err := a.CreateDevicePing(ctx, CreateDevicePingInput{
+		Message: "No options",
+	}, t0); err == nil {
+		t.Fatal("expected error when options are missing")
+	}
+
 	ping, err := a.CreateDevicePing(ctx, CreateDevicePingInput{
-		Title:           "Deploy failed",
-		Message:         "Check production logs",
+		Message:         "Production deploy failed — roll back now?",
+		Options:         []string{"Roll back", "roll back", "Wait 10m"},
 		Caller:          "CI Agent",
 		Mode:            "ring",
 		Sound:           "alarm",
@@ -28,6 +35,9 @@ func TestDevicePingLifecycleAndExpiry(t *testing.T) {
 	}
 	if !ping.Active || ping.Status != DevicePingStatusRinging || !ping.Loud {
 		t.Fatalf("unexpected created ping: %+v", ping)
+	}
+	if len(ping.Options) != 2 || ping.Options[0] != "Roll back" || ping.Options[1] != "Wait 10m" {
+		t.Fatalf("expected deduplicated options, got %+v", ping.Options)
 	}
 	if len(ping.TargetDevices) != 2 {
 		t.Fatalf("expected deduplicated targets, got %+v", ping.TargetDevices)
@@ -44,11 +54,11 @@ func TestDevicePingLifecycleAndExpiry(t *testing.T) {
 		t.Fatalf("expected 0 active pings after expiry, got %+v err=%v", expired, err)
 	}
 
-	acked, err := a.UpdateDevicePingStatus(ctx, ping.ID, DevicePingStatusAcknowledged, "Pixel 9", "On it", t0.Add(10*time.Second))
+	acked, err := a.UpdateDevicePingStatus(ctx, ping.ID, DevicePingStatusAcknowledged, "Pixel 9", "Roll back", "On it", t0.Add(10*time.Second))
 	if err != nil {
 		t.Fatalf("UpdateDevicePingStatus: %v", err)
 	}
-	if acked.Active || acked.Status != DevicePingStatusAcknowledged || acked.HandledBy != "Pixel 9" || acked.Note != "On it" {
+	if acked.Active || acked.Status != DevicePingStatusAcknowledged || acked.HandledBy != "Pixel 9" || acked.SelectedOption != "Roll back" || acked.Note != "On it" {
 		t.Fatalf("unexpected acked ping: %+v", acked)
 	}
 
@@ -111,8 +121,8 @@ func TestDevicePingMeshSyncIsClusterPrivate(t *testing.T) {
 
 	t0 := time.Now().UTC()
 	ping, err := appA.CreateDevicePing(ctx, CreateDevicePingInput{
-		Title:   "Wake up",
-		Message: "Your agent needs input",
+		Message: "Your agent needs input — proceed with migration?",
+		Options: []string{"Proceed", "Hold off"},
 		Caller:  "Antigravity",
 	}, t0)
 	if err != nil {
@@ -131,7 +141,7 @@ func TestDevicePingMeshSyncIsClusterPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("appB.GetDevicePing: %v", err)
 	}
-	if gotB.Title != "Wake up" || gotB.Status != DevicePingStatusRinging || !gotB.Active {
+	if gotB.Message != "Your agent needs input — proceed with migration?" || len(gotB.Options) != 2 || gotB.Status != DevicePingStatusRinging || !gotB.Active {
 		t.Fatalf("unexpected synced ping on B: %+v", gotB)
 	}
 
@@ -146,8 +156,8 @@ func TestDevicePingMeshSyncIsClusterPrivate(t *testing.T) {
 		}
 	}
 
-	// Acknowledge on B and sync back to A.
-	if _, err := appB.UpdateDevicePingStatus(ctx, ping.ID, DevicePingStatusAcknowledged, "Pixel 9", "", t0.Add(2*time.Second)); err != nil {
+	// Acknowledge with chosen option on B and sync back to A.
+	if _, err := appB.UpdateDevicePingStatus(ctx, ping.ID, DevicePingStatusAcknowledged, "Pixel 9", "Proceed", "", t0.Add(2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	opsB, err := meshB.OpsAfter(ctx, 0, 100)
@@ -161,7 +171,7 @@ func TestDevicePingMeshSyncIsClusterPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotA.Status != DevicePingStatusAcknowledged || gotA.HandledBy != "Pixel 9" || gotA.Active {
+	if gotA.Status != DevicePingStatusAcknowledged || gotA.HandledBy != "Pixel 9" || gotA.SelectedOption != "Proceed" || gotA.Active {
 		t.Fatalf("expected acknowledged ping on A after sync, got %+v", gotA)
 	}
 }

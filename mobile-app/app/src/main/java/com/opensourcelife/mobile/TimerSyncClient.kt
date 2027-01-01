@@ -73,14 +73,15 @@ class TimerSyncClient(
         val first = items.optJSONObject(0) ?: return null
         val fields = first.optJSONObject("fields") ?: return null
         val emotion = fields.optString("emotion").trim().lowercase()
-        val spec = WillcoxWheelCatalog.byId[emotion]
+        val core = fields.optString("core").trim().lowercase()
+        val ring = fields.optInt("ring", 1).coerceIn(1, 3)
         val rawTitle = fields.optString("title").trim()
-        val title = rawTitle.ifBlank { spec?.label ?: emotion.replaceFirstChar { it.uppercase() } }
+        val title = rawTitle.ifBlank { emotion.replaceFirstChar { it.uppercase() } }
         if (title.isBlank()) return null
         return LatestMoodState(
             emotion = emotion,
             title = title,
-            colorInt = spec?.fillColor,
+            colorInt = moodColorFor(core, ring),
         )
     }
 
@@ -305,6 +306,19 @@ class TimerSyncClient(
             )
         }
 
+        fun moodColorFor(core: String, ring: Int = 1): Int? {
+            val palette = when (core.trim().lowercase()) {
+                "joyful" -> intArrayOf(0xFFB45309.toInt(), 0xFFD97706.toInt(), 0xFFFDE68A.toInt())
+                "powerful" -> intArrayOf(0xFF047857.toInt(), 0xFF10B981.toInt(), 0xFFA7F3D0.toInt())
+                "peaceful" -> intArrayOf(0xFF0F766E.toInt(), 0xFF14B8A6.toInt(), 0xFF99F6E4.toInt())
+                "sad" -> intArrayOf(0xFF1D4ED8.toInt(), 0xFF3B82F6.toInt(), 0xFFBFDBFE.toInt())
+                "mad" -> intArrayOf(0xFFB91C1C.toInt(), 0xFFEF4444.toInt(), 0xFFFECACA.toInt())
+                "scared" -> intArrayOf(0xFF6D28D9.toInt(), 0xFF8B5CF6.toInt(), 0xFFDDD6FE.toInt())
+                else -> return null
+            }
+            return palette[(ring - 1).coerceIn(0, 2)]
+        }
+
         fun isTimeEvent(rawData: String): Boolean {
             val obj = runCatching { JSONObject(rawData) }.getOrNull() ?: return false
             return obj.optString("stream_id") == STREAM_ID
@@ -323,7 +337,7 @@ class TimerSyncClient(
 
         fun isMoodEvent(rawData: String): Boolean {
             val obj = runCatching { JSONObject(rawData) }.getOrNull() ?: return false
-            return obj.optString("stream_id") == PendingMoodQueue.STREAM_ID
+            return obj.optString("stream_id") == "mood"
         }
     }
 }

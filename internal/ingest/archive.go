@@ -106,6 +106,9 @@ func metadataReader(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
 	return db, nil
 }
 
@@ -127,6 +130,8 @@ func openSource(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(6)
 	db.SetMaxIdleConns(6)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
 	if err = db.Ping(); err != nil {
 		db.Close()
 		return nil, err

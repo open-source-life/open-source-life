@@ -38,9 +38,11 @@ import kotlin.math.roundToInt
 object AgentPingController {
     const val CHANNEL_ID = "agent_loud_ping"
     const val NOTIFICATION_ID = 1002
+    const val ACTION_SELECT_OPTION = "com.opensourcelife.mobile.ping.SELECT_OPTION"
     const val ACTION_ACKNOWLEDGE = "com.opensourcelife.mobile.ping.ACKNOWLEDGE"
     const val ACTION_DISMISS = "com.opensourcelife.mobile.ping.DISMISS"
     const val EXTRA_PING_ID = "ping_id"
+    const val EXTRA_OPTION = "option"
 
     private const val PREFS_NAME = "agent_pings"
     private const val KEY_ENABLED = "enabled"
@@ -217,15 +219,19 @@ object AgentPingController {
             id = "test-${UUID.randomUUID()}",
             title = appContext.getString(R.string.agent_ping_test_title),
             message = appContext.getString(R.string.agent_ping_test_message),
+            options = listOf(
+                appContext.getString(R.string.agent_ping_test_option_good),
+                appContext.getString(R.string.agent_ping_test_option_later),
+            ),
             caller = appContext.getString(R.string.app_name),
             mode = DevicePing.MODE_RING,
             sound = DevicePing.SOUND_ALARM,
             loud = true,
-            durationSeconds = 15,
+            durationSeconds = 60,
             status = DevicePing.STATUS_RINGING,
             active = true,
             createdEpochMs = now,
-            expiresEpochMs = now + 20_000L,
+            expiresEpochMs = now + 65_000L,
             isTest = true,
         )
         startRinging(appContext, testPing, now)
@@ -283,7 +289,13 @@ object AgentPingController {
         }
     }
 
-    fun respond(context: Context, pingId: String, status: String, note: String = "") {
+    fun respond(
+        context: Context,
+        pingId: String,
+        status: String,
+        selectedOption: String = "",
+        note: String = "",
+    ) {
         val appContext = context.applicationContext
         val targetId = pingId.trim().ifEmpty { activePing?.id.orEmpty() }
         val isTest = activePing?.id == targetId && activePing?.isTest == true || targetId.startsWith("test-")
@@ -302,7 +314,7 @@ object AgentPingController {
             if (snap.token.isBlank()) return@execute
             val deviceLabel = (Build.MODEL ?: "Android").trim().ifEmpty { "Android" }
             runCatching {
-                AgentPingClient(snap.origin, snap.token).respond(targetId, status, deviceLabel, note)
+                AgentPingClient(snap.origin, snap.token).respond(targetId, status, deviceLabel, selectedOption, note)
             }
         }
     }
@@ -333,14 +345,10 @@ object AgentPingController {
             fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val ackPending = actionPendingIntent(context, ACTION_ACKNOWLEDGE, ping.id, 21)
         val dismissPending = actionPendingIntent(context, ACTION_DISMISS, ping.id, 22)
 
-        val contentText = when {
-            ping.message.isNotBlank() -> ping.message
-            ping.caller.isNotBlank() -> context.getString(R.string.agent_ping_from, ping.caller)
-            else -> context.getString(R.string.agent_ping_default_body)
-        }
+        val callerTitle = ping.caller.ifBlank { context.getString(R.string.app_name) }
+        val promptText = ping.displayPrompt().ifBlank { context.getString(R.string.agent_ping_default_body) }
         val category = if (ping.mode == DevicePing.MODE_PING) {
             NotificationCompat.CATEGORY_ALARM
         } else {
@@ -349,10 +357,9 @@ object AgentPingController {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_agent_call)
-            .setContentTitle(ping.title)
-            .setContentText(contentText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
-            .setSubText(ping.caller)
+            .setContentTitle(callerTitle)
+            .setContentText(promptText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(promptText))
             .setColor(context.getColor(R.color.timer_notification_accent))
             .setCategory(category)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -362,8 +369,11 @@ object AgentPingController {
             .setContentIntent(fullScreenPending)
             .setFullScreenIntent(fullScreenPending, true)
             .setDeleteIntent(dismissPending)
-            .addAction(0, context.getString(R.string.agent_ping_acknowledge), ackPending)
-            .addAction(0, context.getString(R.string.agent_ping_dismiss), dismissPending)
+
+        ping.resolvedOptions().take(3).forEachIndexed { index, option ->
+            val optionPending = selectOptionPendingIntent(context, ping.id, option, 30 + index)
+            builder.addAction(0, option, optionPending)
+        }
 
         return builder.build()
     }
@@ -374,6 +384,25 @@ object AgentPingController {
         runCatching {
             manager.notify(NOTIFICATION_ID, buildNotification(context, ping))
         }
+    }
+
+    private fun selectOptionPendingIntent(
+        context: Context,
+        pingId: String,
+        option: String,
+        requestCode: Int,
+    ): PendingIntent {
+        val intent = Intent(context, AgentPingActionReceiver::class.java)
+            .setAction(ACTION_SELECT_OPTION)
+            .setPackage(context.packageName)
+            .putExtra(EXTRA_PING_ID, pingId)
+            .putExtra(EXTRA_OPTION, option)
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun actionPendingIntent(context: Context, action: String, pingId: String, requestCode: Int): PendingIntent {
@@ -394,6 +423,15 @@ class AgentPingActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pingId = intent.getStringExtra(AgentPingController.EXTRA_PING_ID).orEmpty()
         when (intent.action) {
+            AgentPingController.ACTION_SELECT_OPTION -> {
+                val option = intent.getStringExtra(AgentPingController.EXTRA_OPTION).orEmpty()
+                AgentPingController.respond(
+                    context = context,
+                    pingId = pingId,
+                    status = DevicePing.STATUS_ACKNOWLEDGED,
+                    selectedOption = option,
+                )
+            }
             AgentPingController.ACTION_ACKNOWLEDGE ->
                 AgentPingController.respond(context, pingId, DevicePing.STATUS_ACKNOWLEDGED)
             AgentPingController.ACTION_DISMISS ->
@@ -542,14 +580,19 @@ private class AndroidRingerPlayer : AgentPingController.RingerPlayer {
         stopFlag.set(false)
         val stream = if (useAlarmStream) AudioManager.STREAM_ALARM else AudioManager.STREAM_NOTIFICATION
         val t = Thread({
-            var step = 1
+            try {
+                Thread.sleep(AgentPingTone.SILENT_LEAD_IN_MS)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            var step = 0
             while (!stopFlag.get()) {
-                val vol = minOf(100, step * 15)
+                val vol = minOf(100, 4 + step * 2)
                 val gen = runCatching { ToneGenerator(stream, vol) }.getOrNull() ?: break
                 try {
-                    runCatching { gen.startTone(ToneGenerator.TONE_PROP_BEEP2, 500) }
+                    runCatching { gen.startTone(ToneGenerator.TONE_PROP_BEEP2, 450) }
                     try {
-                        Thread.sleep(1_200L)
+                        Thread.sleep(AgentPingTone.LOOP_DURATION_MS)
                     } catch (_: InterruptedException) {
                         break
                     }
@@ -575,8 +618,8 @@ private class AndroidRingerPlayer : AgentPingController.RingerPlayer {
         } ?: return
         if (!vib.hasVibrator()) return
         vibrator = vib
-        // Begin vibrating softly after the initial silent/quiet breath (1.8s), matching the chime phrase.
-        val pattern = longArrayOf(1_800L, 450L, 350L, 450L, 1_150L)
+        // Stay completely still during the 3s silent lead-in, then pulse gently in sync with the 2.4s chime.
+        val pattern = longArrayOf(AgentPingTone.SILENT_LEAD_IN_MS, 250L, 2_150L)
         val effect = VibrationEffect.createWaveform(pattern, 1)
         runCatching {
             @Suppress("DEPRECATION")

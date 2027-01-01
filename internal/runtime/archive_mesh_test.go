@@ -342,3 +342,63 @@ func TestArchiveBridgeSyncPolicyLocalOnlyColumn(t *testing.T) {
 		t.Fatalf("expected private_screen=1 on B after re-enable, got %d", screenCount)
 	}
 }
+
+func TestArchiveBridgeBatchedApplyAndConcurrentReadsPreserveIntegrity(t *testing.T) {
+	ctx := context.Background()
+	key := mesh.GenerateKey()
+	appA, bridgeA, _, dbPathA := newArchiveMeshTestNode(t, "node-a", "NodeA", key)
+	appB, _, srvB, dbPathB := newArchiveMeshTestNode(t, "node-b", "NodeB", key)
+	t.Cleanup(func() { srvB.Close() })
+
+	rdbA, err := openRecordsSQLite(dbPathA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		k := "k-" + string(rune('a'+(i%26))) + "-" + time.Now().Format("150405") + "-" + string(rune('0'+(i/10))) + string(rune('0'+(i%10)))
+		if _, err := rdbA.ExecContext(ctx,
+			`INSERT INTO records(key,record,source,group_path,rid,month,fingerprint) VALUES(?,?,?,?,?,?,?)`,
+			k, `{"id":"`+k+`","title":"Entry"}`, "health", "workouts", k, "2027-01", "fp-"+k,
+		); err != nil {
+			rdbA.Close()
+			t.Fatal(err)
+		}
+		if _, err := rdbA.ExecContext(ctx,
+			`INSERT INTO timeline_index(key,fingerprint,version,data) VALUES(?,?,1,?)`,
+			k, "fp-"+k, `{"source":"health","title":"Entry"}`,
+		); err != nil {
+			rdbA.Close()
+			t.Fatal(err)
+		}
+	}
+	rdbA.Close()
+
+	published, err := bridgeA.PublishChanges(ctx)
+	if err != nil || published != 60 {
+		t.Fatalf("expected 60 ops published, got %d err=%v", published, err)
+	}
+
+	peerOnA, err := appA.Mesh.AddPeer(ctx, srvB.URL, "NodeB", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appA.Mesh.SyncPeerOnce(ctx, peerOnA.ID, srvB.URL); err != nil {
+		t.Fatalf("SyncPeerOnce failed: %v", err)
+	}
+
+	// Verify Records.sqlite on B passed integrity check and received all 60 rows.
+	rdbB, err := openRecordsSQLite(dbPathB, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rdbB.Close()
+	var qc string
+	if err := rdbB.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&qc); err != nil || qc != "ok" {
+		t.Fatalf("expected Records.sqlite quick_check=ok, got %q err=%v", qc, err)
+	}
+	var count int
+	if err := rdbB.QueryRowContext(ctx, "SELECT COUNT(*) FROM records").Scan(&count); err != nil || count != 60 {
+		t.Fatalf("expected 60 records on B, got %d err=%v", count, err)
+	}
+	_ = appB
+}

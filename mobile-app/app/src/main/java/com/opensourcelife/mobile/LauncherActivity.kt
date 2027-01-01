@@ -34,7 +34,6 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.opensourcelife.mobile.databinding.ActivityLauncherBinding
-import com.opensourcelife.mobile.databinding.DialogMoodWheelBinding
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -57,7 +56,6 @@ class LauncherActivity : AppCompatActivity() {
     private lateinit var adapter: FavoriteAppsAdapter
     private lateinit var mediaCapture: LauncherMediaCapture
     private lateinit var mediaQueue: PendingMediaQueue
-    private lateinit var moodQueue: PendingMoodQueue
     private var holdController: HoldToRecordController? = null
 
     private var allApps: List<LaunchableApp> = emptyList()
@@ -150,7 +148,6 @@ class LauncherActivity : AppCompatActivity() {
         store = WidgetStateStore(this)
         mediaCapture = LauncherMediaCapture(this)
         mediaQueue = PendingMediaQueue(this)
-        moodQueue = PendingMoodQueue(this)
         dualCameras = mediaCapture.hasDualCameras()
         repo.registerPackageWatcher()
 
@@ -475,7 +472,7 @@ class LauncherActivity : AppCompatActivity() {
                 openConnectionDialog()
             }
         }
-        ui.btnMood.setOnClickListener { showMoodWheelDialog() }
+        ui.btnMood.setOnClickListener { openStandaloneApp("/?mood=1") }
     }
 
     private fun setupHypothesisStrip() {
@@ -683,7 +680,7 @@ class LauncherActivity : AppCompatActivity() {
         val latest = latestMoodState
         if (latest != null && latest.title.isNotBlank()) {
             ui.moodBtnLabel.text = latest.title
-            val color = latest.colorInt ?: WillcoxWheelCatalog.byId[latest.emotion]?.fillColor
+            val color = latest.colorInt
             if (color != null) {
                 ui.moodBtnIcon.isVisible = false
                 ui.moodBtnDot.isVisible = true
@@ -700,53 +697,6 @@ class LauncherActivity : AppCompatActivity() {
             ui.moodBtnDot.isVisible = false
             ui.moodBtnIcon.isVisible = true
         }
-    }
-
-    private fun showMoodWheelDialog() {
-        val binding = DialogMoodWheelBinding.inflate(layoutInflater)
-        var picked: EmotionSelectionSummary? = null
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.launcher_mood_wheel_title)
-            .setView(binding.root)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.launcher_stopwatch_save) { _, _ ->
-                val summary = picked ?: return@setPositiveButton
-                val note = binding.dialogMoodNote.text?.toString().orEmpty()
-                submitMoodSnapshot(summary, note)
-            }
-            .create()
-        dialog.setOnShowListener {
-            val saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            saveBtn.isEnabled = false
-            binding.dialogMoodWheel.onSelectionChanged = { summary ->
-                picked = summary
-                saveBtn.isEnabled = summary != null
-                binding.dialogMoodSummary.isVisible = summary != null
-                binding.dialogMoodSummary.text = summary?.title.orEmpty()
-            }
-        }
-        activeDialog = dialog
-        dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
-        dialog.show()
-    }
-
-    private fun submitMoodSnapshot(summary: EmotionSelectionSummary, note: String) {
-        val queued = runCatching { moodQueue.enqueue(summary = summary, note = note) }
-        if (queued.isFailure) {
-            showRecordStatus(getString(R.string.launcher_mood_failed))
-            return
-        }
-        val nextMood = LatestMoodState(
-            emotion = summary.emotion,
-            title = summary.title,
-            colorInt = WillcoxWheelCatalog.byId[summary.emotion]?.fillColor,
-        )
-        latestMoodState = nextMood
-        store.saveLatestMood(nextMood)
-        LiveSyncBus.publishMood(nextMood)
-        renderMoodButton()
-        showRecordStatus(getString(R.string.launcher_record_saving), autoHide = false)
-        io.execute { flushPendingRecordingsSync(silent = false) }
     }
 
     private fun stopActiveCaptureAndResetPreview() {
@@ -776,12 +726,12 @@ class LauncherActivity : AppCompatActivity() {
     }
 
     private fun flushPendingRecordings(silent: Boolean) {
-        if (mediaQueue.pendingFiles().isEmpty() && moodQueue.pendingFiles().isEmpty()) return
+        if (mediaQueue.pendingFiles().isEmpty()) return
         io.execute { flushPendingRecordingsSync(silent = silent) }
     }
 
     private fun flushPendingRecordingsSync(silent: Boolean) {
-        if (mediaQueue.pendingFiles().isEmpty() && moodQueue.pendingFiles().isEmpty()) return
+        if (mediaQueue.pendingFiles().isEmpty()) return
         if (config.useLocalNode && LocalNodeManager.isAvailable(this)) {
             runCatching { LocalNodeManager.ensureRunning(this) }
         }
@@ -793,10 +743,9 @@ class LauncherActivity : AppCompatActivity() {
             return
         }
         val client = ServerClient(snap.origin, snap.token)
-        val mediaRes = mediaQueue.flush(client)
-        val moodRes = moodQueue.flush(client, config.deviceId)
-        val uploaded = mediaRes.uploaded + moodRes.uploaded
-        val remaining = mediaRes.remaining + moodRes.remaining
+        val res = mediaQueue.flush(client)
+        val uploaded = res.uploaded
+        val remaining = res.remaining
         if (!silent || uploaded > 0) {
             mainHandler.post {
                 if (isFinishing || isDestroyed) return@post

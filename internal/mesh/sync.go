@@ -288,6 +288,7 @@ func (n *Node) pushPeerOnce(ctx context.Context, peerID, peerURL string) error {
 		fromURL = ""
 	}
 	pushedAny := false
+	pushBatches := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			mu.Unlock()
@@ -328,6 +329,10 @@ func (n *Node) pushPeerOnce(ctx context.Context, peerID, peerURL string) error {
 		}
 		pushedSeq = nextSeq
 		pushedAny = true
+		pushBatches++
+		if pushBatches == 1 || pushBatches%10 == 0 {
+			n.updatePeerState(ctx, peerID, remoteNode, nil, &pushedSeq, "syncing", "")
+		}
 		if len(localOps) < syncBatchSize {
 			break
 		}
@@ -637,6 +642,7 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 	if isLoopbackURL(fromURL) && !isLoopbackURL(peerURL) {
 		fromURL = ""
 	}
+	pushBatches := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -663,6 +669,10 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 			return err
 		}
 		pushedSeq = nextSeq
+		pushBatches++
+		if pushBatches == 1 || pushBatches%10 == 0 {
+			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "syncing", "")
+		}
 		if len(localOps) < syncBatchSize {
 			break
 		}

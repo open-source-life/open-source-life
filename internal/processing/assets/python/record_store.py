@@ -76,8 +76,10 @@ class Store:
         self.root=Path(root); self.path=self.root/DATABASE
         self.root.mkdir(parents=True,exist_ok=True)
         with self.connect() as db:
+            mode = (db.execute('PRAGMA journal_mode').fetchone() or [''])[0]
+            if str(mode).lower() != 'wal':
+                db.execute('PRAGMA journal_mode=WAL')
             db.executescript('''
-              PRAGMA journal_mode=WAL;
               CREATE TABLE IF NOT EXISTS records(key TEXT PRIMARY KEY,record TEXT NOT NULL CHECK(json_valid(record)),
                 source TEXT NOT NULL,group_path TEXT NOT NULL,rid TEXT NOT NULL,month TEXT NOT NULL,
                 fingerprint TEXT NOT NULL,UNIQUE(source,group_path,rid));

@@ -1199,3 +1199,37 @@ func TestSyncPolicyLocalOnlyAndInboundFiltering(t *testing.T) {
 	}
 	stateB.mu.Unlock()
 }
+
+func TestReceiveUsesMeshOpsPrevPartialIndex(t *testing.T) {
+	ctx := context.Background()
+	store, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	// Regression test: SQLite ignores partial index mesh_ops_prev (WHERE prev != '')
+	// unless the query explicitly includes `prev != ''`, which caused O(N) full table
+	// scans on multi-million-row mesh_ops tables during Receive().
+	rows, err := store.DB.QueryContext(ctx,
+		"EXPLAIN QUERY PLAN SELECT id FROM mesh_ops WHERE prev=? AND prev != '' AND author=? AND kind IN "+publicKindsSQL+" LIMIT 1",
+		"sha256:parent", "sha256:author",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		details = append(details, detail)
+	}
+	plan := strings.Join(details, " | ")
+	if !strings.Contains(plan, "USING INDEX mesh_ops_prev") {
+		t.Fatalf("expected Receive equivocation check to use partial index mesh_ops_prev, got plan: %s", plan)
+	}
+}

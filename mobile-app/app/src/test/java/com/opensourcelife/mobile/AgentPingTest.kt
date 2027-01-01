@@ -5,13 +5,17 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
+import com.google.android.material.button.MaterialButton
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -67,13 +71,15 @@ class AgentPingTest {
         AgentPingController.ringerPlayer = originalPlayer
     }
 
-    @Test fun parsesDevicePingAndMatchesTargets() {
+    @Test fun parsesDevicePingOptionsAndMatchesTargets() {
         val now = Instant.parse("2026-12-29T18:00:00Z")
         val payload = JSONObject(
             """{
                 "id":"ping_1",
                 "title":"Production alert",
-                "message":"Database CPU at 99%",
+                "message":"Database CPU is at 99% — fail over now?",
+                "options":["Fail over","Wait 5m","Ignore"],
+                "selected_option":"",
                 "caller":"Monitor Agent",
                 "mode":"ring",
                 "sound":"alarm",
@@ -88,7 +94,8 @@ class AgentPingTest {
         )
         val ping = requireNotNull(DevicePing.parse(payload))
         assertEquals("ping_1", ping.id)
-        assertEquals("Production alert", ping.title)
+        assertEquals("Database CPU is at 99% — fail over now?", ping.displayPrompt())
+        assertEquals(listOf("Fail over", "Wait 5m", "Ignore"), ping.resolvedOptions())
         assertEquals("Monitor Agent", ping.caller)
         assertTrue(ping.loud)
         assertEquals(90_000L, ping.remainingDurationMs(now.toEpochMilli()))
@@ -114,21 +121,21 @@ class AgentPingTest {
         assertEquals(listOf(WatchEventKind.DEVICE_PINGS), seen)
     }
 
-    @Test fun syncStartsRingingPostsFullScreenNotificationAndStopsOnRemoteCancel() {
+    @Test fun syncStartsRingingPostsOptionActionsAndStopsOnRemoteCancel() {
         val now = System.currentTimeMillis()
         val ping = DevicePing(
             id = "ping_live_1",
-            title = "Wake up",
-            message = "Build needs approval",
+            message = "Build needs approval — deploy v2.4 now?",
+            options = listOf("Deploy now", "Wait 30m", "Cancel"),
             caller = "Claude",
             mode = DevicePing.MODE_RING,
             sound = DevicePing.SOUND_ALARM,
             loud = true,
-            durationSeconds = 60,
+            durationSeconds = 120,
             status = DevicePing.STATUS_RINGING,
             active = true,
             createdEpochMs = now,
-            expiresEpochMs = now + 120_000L,
+            expiresEpochMs = now + 180_000L,
         )
 
         AgentPingController.syncActivePings(context, listOf(ping), listOf("Pixel 9"), nowMs = now)
@@ -145,9 +152,12 @@ class AgentPingTest {
         assertNotNull(posted)
         assertEquals(Notification.CATEGORY_CALL, posted.category)
         assertNotNull(posted.fullScreenIntent)
-        assertEquals(2, posted.actions.size)
+        assertEquals(3, posted.actions.size)
+        assertEquals("Deploy now", posted.actions[0].title.toString())
+        assertEquals("Wait 30m", posted.actions[1].title.toString())
+        assertEquals("Cancel", posted.actions[2].title.toString())
 
-        // When another device dismisses or agent cancels (active list becomes empty), stop immediately.
+        // When another device answers or agent cancels (active list becomes empty), stop immediately.
         AgentPingController.syncActivePings(context, emptyList(), listOf("Pixel 9"), nowMs = now + 2_000L)
         assertNull(AgentPingController.currentPing())
         assertNull(shadowOf(nm).getNotification(AgentPingController.NOTIFICATION_ID))
@@ -158,11 +168,12 @@ class AgentPingTest {
         assertEquals(1, fakePlayer.started.size)
     }
 
-    @Test fun actionReceiverStopsRingingImmediately() {
+    @Test fun actionReceiverSelectOptionStopsRingingImmediately() {
         val now = System.currentTimeMillis()
         val ping = DevicePing(
             id = "test-local-1",
-            title = "Test",
+            message = "Ready to ship?",
+            options = listOf("Ship", "Hold"),
             status = DevicePing.STATUS_RINGING,
             active = true,
             createdEpochMs = now,
@@ -172,19 +183,56 @@ class AgentPingTest {
         AgentPingController.startRinging(context, ping, now)
         assertNotNull(AgentPingController.currentPing())
 
-        val intent = Intent(AgentPingController.ACTION_DISMISS)
+        val intent = Intent(AgentPingController.ACTION_SELECT_OPTION)
             .putExtra(AgentPingController.EXTRA_PING_ID, "test-local-1")
+            .putExtra(AgentPingController.EXTRA_OPTION, "Ship")
         AgentPingActionReceiver().onReceive(context, intent)
         assertNull(AgentPingController.currentPing())
     }
 
-    @Test fun clientFetchesActivePingsAndPostsResponse() {
+    @Test fun activityShowsOnlyAgentQuoteAndTappableAnswerOptions() {
+        val now = System.currentTimeMillis()
+        val ping = DevicePing(
+            id = "test-ui-1",
+            title = "Redundant headline",
+            message = "Should I merge the PR and deploy?",
+            options = listOf("Merge & deploy", "Wait for review", "Skip"),
+            caller = "Claude",
+            status = DevicePing.STATUS_RINGING,
+            active = true,
+            createdEpochMs = now,
+            expiresEpochMs = now + 60_000L,
+            isTest = true,
+        )
+        AgentPingController.startRinging(context, ping, now)
+
+        val controller = Robolectric.buildActivity(
+            AgentPingActivity::class.java,
+            AgentPingActivity.createIntent(context, ping.id),
+        ).setup()
+        val activity = controller.get()
+
+        val quote = activity.findViewById<TextView>(R.id.textQuote)
+        assertEquals("Should I merge the PR and deploy?", quote.text.toString())
+
+        val container = activity.findViewById<LinearLayout>(R.id.optionsContainer)
+        assertEquals(3, container.childCount)
+        val labels = (0 until container.childCount).map { (container.getChildAt(it) as MaterialButton).text.toString() }
+        assertEquals(listOf("Merge & deploy", "Wait for review", "Skip"), labels)
+
+        // Tapping an option stops ringing and finishes the call screen.
+        container.getChildAt(1).performClick()
+        assertNull(AgentPingController.currentPing())
+        assertTrue(activity.isFinishing)
+    }
+
+    @Test fun clientFetchesActivePingsAndPostsSelectedOption() {
         val calls = mutableListOf<Pair<String, MockConnection>>()
         val client = AgentPingClient("https://example.test", "secret-token") { url ->
             val payload = if (url.path == "/api/v1/pings") {
-                """{"items":[{"id":"ping_9","title":"Check in","status":"ringing","active":true,"duration_seconds":30}],"node_id":"n1","node_name":"Pixel 9"}"""
+                """{"items":[{"id":"ping_9","message":"Run backup now?","options":["Run now","Later"],"status":"ringing","active":true,"duration_seconds":30}],"node_id":"n1","node_name":"Pixel 9"}"""
             } else {
-                """{"id":"ping_9","title":"Check in","status":"acknowledged","active":false}"""
+                """{"id":"ping_9","message":"Run backup now?","options":["Run now","Later"],"selected_option":"Run now","status":"acknowledged","active":false}"""
             }
             MockConnection(url, 200, payload.toByteArray()).also { calls.add(url.path to it) }
         }
@@ -192,12 +240,15 @@ class AgentPingTest {
         val fetched = client.fetchActivePings()
         assertEquals(1, fetched.items.size)
         assertEquals("ping_9", fetched.items.single().id)
+        assertEquals(listOf("Run now", "Later"), fetched.items.single().options)
         assertEquals("Pixel 9", fetched.nodeName)
 
-        val responded = client.respond("ping_9", DevicePing.STATUS_ACKNOWLEDGED, "Pixel 9")
+        val responded = client.respond("ping_9", DevicePing.STATUS_ACKNOWLEDGED, "Pixel 9", selectedOption = "Run now")
         assertEquals(DevicePing.STATUS_ACKNOWLEDGED, responded?.status)
+        assertEquals("Run now", responded?.selectedOption)
         val reqBody = JSONObject(calls.last().second.body.toString("UTF-8"))
         assertEquals("acknowledged", reqBody.getString("status"))
         assertEquals("Pixel 9", reqBody.getString("device"))
+        assertEquals("Run now", reqBody.getString("selected_option"))
     }
 }

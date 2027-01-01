@@ -22,7 +22,7 @@ func TestMCPDevicePingToolsPermissionsAndWait(t *testing.T) {
 			t.Fatal("restricted agent should not see ping_devices")
 		}
 	}
-	deniedRes, rpcErr := srv.callTool(ctx, restricted, "ping_devices", json.RawMessage(`{"title":"Hey"}`))
+	deniedRes, rpcErr := srv.callTool(ctx, restricted, "ping_devices", json.RawMessage(`{"message":"Hey?","options":["Yes","No"]}`))
 	if rpcErr != nil {
 		t.Fatalf("unexpected rpc error: %+v", rpcErr)
 	}
@@ -42,7 +42,16 @@ func TestMCPDevicePingToolsPermissionsAndWait(t *testing.T) {
 		t.Fatal("permitted agent missing ping_devices tool")
 	}
 
-	raw, err := srv.HandleRaw(ctx, permitted, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping_devices","arguments":{"title":"Need approval","message":"Migration ready","mode":"ring","sound":"alarm","loud":true,"duration_seconds":90}}}`))
+	// Calling ping_devices without options must be rejected.
+	noOptsRes, rpcErr := srv.callTool(ctx, permitted, "ping_devices", json.RawMessage(`{"message":"Migration ready?"}`))
+	if rpcErr != nil {
+		t.Fatalf("unexpected rpc error: %+v", rpcErr)
+	}
+	if !noOptsRes.(CallToolResult).IsError {
+		t.Fatal("expected error when options are omitted")
+	}
+
+	raw, err := srv.HandleRaw(ctx, permitted, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping_devices","arguments":{"message":"Migration is ready — apply it now?","options":["Apply now","Wait 30m","Cancel"],"mode":"ring","sound":"alarm","loud":true,"duration_seconds":90}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +70,7 @@ func TestMCPDevicePingToolsPermissionsAndWait(t *testing.T) {
 		t.Fatalf("ping_devices failed: %s", raw)
 	}
 	ping := createResp.Result.StructuredContent.Ping
-	if ping.ID == "" || ping.Title != "Need approval" || ping.Caller != "Claude" || !ping.Loud || !ping.Active {
+	if ping.ID == "" || ping.Message != "Migration is ready — apply it now?" || len(ping.Options) != 3 || ping.Caller != "Claude" || !ping.Loud || !ping.Active {
 		t.Fatalf("unexpected ping payload: %+v", ping)
 	}
 
@@ -91,8 +100,8 @@ func TestMCPDevicePingToolsPermissionsAndWait(t *testing.T) {
 		for time.Now().Before(deadline) {
 			items, _ := a.ListDevicePings(ctx, true, 5, time.Now())
 			for _, item := range items {
-				if item.Title == "Wait test" {
-					_, _ = a.UpdateDevicePingStatus(ctx, item.ID, app.DevicePingStatusAcknowledged, "Pixel 9", "", time.Now())
+				if item.Message == "Ship release now?" {
+					_, _ = a.UpdateDevicePingStatus(ctx, item.ID, app.DevicePingStatusAcknowledged, "Pixel 9", "Ship now", "", time.Now())
 					return
 				}
 			}
@@ -101,7 +110,7 @@ func TestMCPDevicePingToolsPermissionsAndWait(t *testing.T) {
 	}()
 
 	start := time.Now()
-	waitRaw, err := srv.HandleRaw(ctx, Principal{Owner: true}, []byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ping_devices","arguments":{"title":"Wait test","wait_seconds":5}}}`))
+	waitRaw, err := srv.HandleRaw(ctx, Principal{Owner: true}, []byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ping_devices","arguments":{"message":"Ship release now?","options":["Ship now","Wait"],"wait_seconds":5}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +118,7 @@ func TestMCPDevicePingToolsPermissionsAndWait(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("wait_seconds did not wake immediately on acknowledgement (took %v)", time.Since(start))
 	}
-	if !strings.Contains(string(waitRaw), `"status":"acknowledged"`) || !strings.Contains(string(waitRaw), `"handled_by":"Pixel 9"`) {
-		t.Fatalf("expected acknowledged response from wait_seconds, got: %s", waitRaw)
+	if !strings.Contains(string(waitRaw), `"status":"acknowledged"`) || !strings.Contains(string(waitRaw), `"handled_by":"Pixel 9"`) || !strings.Contains(string(waitRaw), `"selected_option":"Ship now"`) {
+		t.Fatalf("expected acknowledged response with selected_option from wait_seconds, got: %s", waitRaw)
 	}
 }

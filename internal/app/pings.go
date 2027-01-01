@@ -32,6 +32,8 @@ type DevicePing struct {
 	ID              string   `json:"id"`
 	Title           string   `json:"title"`
 	Message         string   `json:"message,omitempty"`
+	Options         []string `json:"options,omitempty"`
+	SelectedOption  string   `json:"selected_option,omitempty"`
 	Caller          string   `json:"caller,omitempty"`
 	Mode            string   `json:"mode"`
 	Sound           string   `json:"sound"`
@@ -53,8 +55,9 @@ type DevicePing struct {
 // CreateDevicePingInput configures a new device call/ping.
 type CreateDevicePingInput struct {
 	ID              string   `json:"id,omitempty"`
-	Title           string   `json:"title"`
-	Message         string   `json:"message,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Message         string   `json:"message"`
+	Options         []string `json:"options"`
 	Caller          string   `json:"caller,omitempty"`
 	Mode            string   `json:"mode,omitempty"`
 	Sound           string   `json:"sound,omitempty"`
@@ -103,22 +106,65 @@ func normalizeTargetDevices(in []string) []string {
 	return out
 }
 
+func normalizePingOptions(in []string) ([]string, error) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if len([]rune(trimmed)) > 60 {
+			trimmed = string([]rune(trimmed)[:60])
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) < 2 || len(out) > 6 {
+		return nil, fault("invalid_request", "options must contain between 2 and 6 distinct answer choices")
+	}
+	return out, nil
+}
+
+func derivePingTitle(message string) string {
+	line := strings.TrimSpace(strings.Split(message, "\n")[0])
+	runes := []rune(line)
+	if len(runes) > 80 {
+		return string(runes[:79]) + "…"
+	}
+	return line
+}
+
 func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, now time.Time) (DevicePing, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
 	nowUTC := now.UTC()
 
+	message := strings.TrimSpace(in.Message)
 	title := strings.TrimSpace(in.Title)
+	if message == "" && title != "" {
+		message = title
+	}
+	if message == "" {
+		return DevicePing{}, fault("invalid_request", "message is required")
+	}
+	if len([]rune(message)) > 500 {
+		message = string([]rune(message)[:500])
+	}
 	if title == "" {
-		title = "AI Agent Call"
+		title = derivePingTitle(message)
 	}
 	if len([]rune(title)) > 120 {
 		title = string([]rune(title)[:120])
 	}
-	message := strings.TrimSpace(in.Message)
-	if len([]rune(message)) > 500 {
-		message = string([]rune(message)[:500])
+	options, err := normalizePingOptions(in.Options)
+	if err != nil {
+		return DevicePing{}, err
 	}
 	caller := strings.TrimSpace(in.Caller)
 	if caller == "" {
@@ -154,9 +200,9 @@ func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, no
 	duration := in.DurationSeconds
 	if duration <= 0 {
 		if mode == DevicePingModePing {
-			duration = 10
+			duration = 30
 		} else {
-			duration = 60
+			duration = 120
 		}
 	}
 	if mode == DevicePingModePing {
@@ -205,6 +251,7 @@ func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, no
 		ID:              id,
 		Title:           title,
 		Message:         message,
+		Options:         options,
 		Caller:          caller,
 		Mode:            mode,
 		Sound:           sound,
@@ -220,7 +267,7 @@ func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, no
 		OriginNodeName:  originNodeName,
 	}
 
-	err := a.commitEdit(ctx, func(tx *sql.Tx) ([]mesh.LocalOp, error) {
+	err = a.commitEdit(ctx, func(tx *sql.Tx) ([]mesh.LocalOp, error) {
 		hlc := a.nextHLC()
 		stored := ping
 		stored.Active = false // Computed dynamically on read.
@@ -260,7 +307,7 @@ func (a *App) CreateDevicePing(ctx context.Context, in CreateDevicePingInput, no
 	return ping, nil
 }
 
-func (a *App) UpdateDevicePingStatus(ctx context.Context, id, status, handledBy, note string, now time.Time) (DevicePing, error) {
+func (a *App) UpdateDevicePingStatus(ctx context.Context, id, status, handledBy, selectedOption, note string, now time.Time) (DevicePing, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -278,6 +325,10 @@ func (a *App) UpdateDevicePingStatus(ctx context.Context, id, status, handledBy,
 	handledBy = strings.TrimSpace(handledBy)
 	if len([]rune(handledBy)) > 120 {
 		handledBy = string([]rune(handledBy)[:120])
+	}
+	selectedOption = strings.TrimSpace(selectedOption)
+	if len([]rune(selectedOption)) > 120 {
+		selectedOption = string([]rune(selectedOption)[:120])
 	}
 	note = strings.TrimSpace(note)
 	if len([]rune(note)) > 300 {
@@ -303,6 +354,9 @@ func (a *App) UpdateDevicePingStatus(ctx context.Context, id, status, handledBy,
 		updated.HandledAt = ts
 		if handledBy != "" {
 			updated.HandledBy = handledBy
+		}
+		if selectedOption != "" {
+			updated.SelectedOption = selectedOption
 		}
 		if note != "" {
 			updated.Note = note

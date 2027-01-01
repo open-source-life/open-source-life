@@ -69,10 +69,6 @@
     <string name="launcher_record_video">Video</string>
     <string name="launcher_record_note">Note</string>
     <string name="launcher_record_mood">Mood</string>
-    <string name="launcher_mood_wheel_title">Feeling Wheel</string>
-    <string name="launcher_mood_note_hint">Note</string>
-    <string name="launcher_mood_save">Save emotion</string>
-    <string name="launcher_mood_failed">Couldn’t save emotion</string>
     <string name="launcher_record_flip">Flip camera</string>
     <string name="launcher_record_hold">Hold to record</string>
     <string name="launcher_note_hint">Write a note…</string>
@@ -132,13 +128,10 @@
     <string name="vault_picker_unavailable">Couldn’t open folder picker.</string>
     <string name="agent_ping_channel_name">AI Agent Calls &amp; Pings</string>
     <string name="agent_ping_channel_desc">Loud alerts and calls from authorized AI agents</string>
-    <string name="agent_ping_badge_call">AI Agent Call</string>
-    <string name="agent_ping_badge_ping">AI Agent Ping</string>
-    <string name="agent_ping_from">From %1$s</string>
+    <string name="agent_ping_meta">%1$s · %2$s</string>
     <string name="agent_ping_default_body">An AI agent is calling your device.</string>
-    <string name="agent_ping_acknowledge">I’m here</string>
-    <string name="agent_ping_dismiss">Dismiss</string>
-    <string name="agent_ping_ringing_countdown">Ringing · %1$s</string>
-    <string name="agent_ping_test_title">Test loud ping</string>
-    <string name="agent_ping_test_message">Your Android device is ready to receive loud calls and pings from authorized AI agents.</string>
+    <string name="agent_ping_test_title">Test call</string>
+    <string name="agent_ping_test_message">Ready for agent calls? Pick an option to stop ringing.</string>
+    <string name="agent_ping_test_option_good">Sounds good</string>
+    <string name="agent_ping_test_option_later">Not now</string>
 </resources>

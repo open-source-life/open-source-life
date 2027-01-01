@@ -2269,7 +2269,8 @@ export interface operations {
                 "application/json": {
                     id?: string;
                     title?: string;
-                    message?: string;
+                    message: string;
+                    options: string[];
                     caller?: string;
                     /** @enum {string} */
                     mode?: "ring" | "ping";
@@ -2334,6 +2335,7 @@ export interface operations {
                     /** @enum {string} */
                     status: "acknowledged" | "dismissed" | "cancelled";
                     device?: string;
+                    selected_option?: string;
                     note?: string;
                 };
             };

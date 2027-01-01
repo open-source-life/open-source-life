@@ -81,9 +81,10 @@ func (a *API) registerPings(m *http.ServeMux) {
 			return
 		}
 		var body struct {
-			Status string `json:"status"`
-			Device string `json:"device"`
-			Note   string `json:"note"`
+			Status         string `json:"status"`
+			Device         string `json:"device"`
+			SelectedOption string `json:"selected_option"`
+			Note           string `json:"note"`
 		}
 		if err := decode(w, r, &body); err != nil {
 			write(w, nil, err)
@@ -98,7 +99,7 @@ func (a *API) registerPings(m *http.ServeMux) {
 		if handledBy == "" && ag != nil {
 			handledBy = ag.Name
 		}
-		ping, err := a.App.UpdateDevicePingStatus(r.Context(), r.PathValue("id"), status, handledBy, body.Note, time.Now())
+		ping, err := a.App.UpdateDevicePingStatus(r.Context(), r.PathValue("id"), status, handledBy, body.SelectedOption, body.Note, time.Now())
 		write(w, ping, err)
 	})
 }

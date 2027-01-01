@@ -17,17 +17,24 @@ func pingTools(p Principal) []Tool {
 	return []Tool{
 		{
 			Name:        "ping_devices",
-			Description: "Call or ping the user's Android devices with a simple harmonic chime ringtone whose volume smoothly increases from 0 up to loud alarm volume, plus vibration and a full-screen alert synced in real time across mesh nodes. Use when the user asks to be called, woken up, or urgently notified.",
+			Description: "Call or ping the user's Android devices with a quote/question and tappable answer options. Audio begins completely silent for 3 seconds, then softly introduces a simple harmonic chime that grows very slowly up to loud alarm volume, synced in real time across mesh nodes. Always provide the question in 'message' and 2–6 concise answer choices in 'options'; the user's tapped choice is returned in 'selected_option'.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"title": map[string]any{
-						"type":        "string",
-						"description": "Short alert headline shown on the incoming call/ping screen (e.g. 'Build finished', 'Urgent check-in').",
-					},
 					"message": map[string]any{
 						"type":        "string",
-						"description": "Optional detailed message shown on the alert screen.",
+						"description": "Required quote or question from the agent shown prominently on the call screen (e.g. 'Production deploy is ready — ship it now?').",
+					},
+					"options": map[string]any{
+						"type":        "array",
+						"minItems":    2,
+						"maxItems":    6,
+						"items":       map[string]any{"type": "string"},
+						"description": "Required list of 2–6 concise answer options shown as tappable buttons on the call screen (e.g. ['Ship now', 'Wait 30 min', 'Cancel']).",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional short headline for logs/notifications (defaults from message if omitted).",
 					},
 					"caller": map[string]any{
 						"type":        "string",
@@ -36,7 +43,7 @@ func pingTools(p Principal) []Tool {
 					"mode": map[string]any{
 						"type":        "string",
 						"enum":        []string{"ring", "ping"},
-						"description": "'ring' (default): loud continuous call/alarm until acknowledged, dismissed, or duration expires. 'ping': shorter loud alert burst.",
+						"description": "'ring' (default): continuous call/alarm until answered or duration expires. 'ping': shorter alert burst.",
 					},
 					"sound": map[string]any{
 						"type":        "string",
@@ -45,13 +52,13 @@ func pingTools(p Principal) []Tool {
 					},
 					"loud": map[string]any{
 						"type":        "boolean",
-						"description": "Play loudly on the alarm audio stream and temporarily boost volume (default true). Set false for a normal-volume alert.",
+						"description": "Play loudly on the alarm audio stream with a slow crescendo from silence (default true). Set false for a normal-volume alert.",
 					},
 					"duration_seconds": map[string]any{
 						"type":        "integer",
 						"minimum":     3,
 						"maximum":     300,
-						"description": "How long to ring before auto-stopping (default 60s for 'ring', 10s for 'ping').",
+						"description": "How long to ring before auto-stopping (default 120s for 'ring', 30s for 'ping').",
 					},
 					"target_devices": map[string]any{
 						"type":        "array",
@@ -62,10 +69,10 @@ func pingTools(p Principal) []Tool {
 						"type":        "integer",
 						"minimum":     0,
 						"maximum":     30,
-						"description": "Optional seconds (0–30) to wait for the user to acknowledge or dismiss the alert before returning.",
+						"description": "Optional seconds (0–30) to wait for the user to pick an answer option before returning.",
 					},
 				},
-				"required":             []string{"title"},
+				"required":             []string{"message", "options"},
 				"additionalProperties": false,
 			},
 			Annotations: writeAnnot("Call / Ping Android Devices"),
@@ -128,6 +135,7 @@ func (s *Server) toolPingDevices(ctx context.Context, principal Principal, rawAr
 	var in struct {
 		Title           string   `json:"title"`
 		Message         string   `json:"message"`
+		Options         []string `json:"options"`
 		Caller          string   `json:"caller"`
 		Mode            string   `json:"mode"`
 		Sound           string   `json:"sound"`
@@ -139,8 +147,11 @@ func (s *Server) toolPingDevices(ctx context.Context, principal Principal, rawAr
 	if err := decodeArgs(rawArgs, &in); err != nil {
 		return errorResult(err)
 	}
-	if strings.TrimSpace(in.Title) == "" {
-		return errorResult(&model.Error{Code: "invalid_request", Message: "title is required"})
+	if strings.TrimSpace(in.Message) == "" {
+		return errorResult(&model.Error{Code: "invalid_request", Message: "message is required"})
+	}
+	if len(in.Options) < 2 {
+		return errorResult(&model.Error{Code: "invalid_request", Message: "options must contain between 2 and 6 distinct answer choices"})
 	}
 	if in.WaitSeconds < 0 {
 		in.WaitSeconds = 0
@@ -161,6 +172,7 @@ func (s *Server) toolPingDevices(ctx context.Context, principal Principal, rawAr
 	ping, err := s.app.CreateDevicePing(ctx, app.CreateDevicePingInput{
 		Title:           in.Title,
 		Message:         in.Message,
+		Options:         in.Options,
 		Caller:          caller,
 		Mode:            in.Mode,
 		Sound:           in.Sound,
@@ -261,7 +273,7 @@ func (s *Server) toolCancelDevicePing(ctx context.Context, principal Principal, 
 	} else if principal.IsOwner() {
 		handledBy = "Owner"
 	}
-	ping, err := s.app.UpdateDevicePingStatus(ctx, in.ID, app.DevicePingStatusCancelled, handledBy, in.Note, time.Now())
+	ping, err := s.app.UpdateDevicePingStatus(ctx, in.ID, app.DevicePingStatusCancelled, handledBy, "", in.Note, time.Now())
 	if err != nil {
 		return errorResult(err)
 	}

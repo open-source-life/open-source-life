@@ -1,32 +1,40 @@
 package com.opensourcelife.mobile
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
+import android.view.View
 import android.view.WindowManager
+import android.widget.LinearLayout
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.isVisible
+import com.google.android.material.button.MaterialButton
 import com.opensourcelife.mobile.databinding.ActivityAgentPingBinding
 import java.util.Locale
 
 /**
- * Full-screen Material 3 Expressive incoming-call / loud-ping screen that wakes the lock screen
- * when an AI agent rings this Android device.
+ * Minimal Material 3 Expressive incoming-call screen that wakes the lock screen,
+ * shows only the agent's quote/question, and presents tappable answer options.
  */
 class AgentPingActivity : AppCompatActivity() {
     private lateinit var ui: ActivityAgentPingBinding
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activePingId: String = ""
+    private var activeCaller: String = ""
+    private var renderedOptions: List<String> = emptyList()
+    private var dotPulse: ObjectAnimator? = null
 
     private val countdownTick = object : Runnable {
         override fun run() {
-            updateCountdown()
+            updateMeta()
             mainHandler.postDelayed(this, 500L)
         }
     }
@@ -57,7 +65,7 @@ class AgentPingActivity : AppCompatActivity() {
         ui = ActivityAgentPingBinding.inflate(layoutInflater)
         setContentView(ui.root)
 
-        ViewCompat.setOnApplyWindowInsetsListener(ui.root) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(ui.scrollRoot) { view, insets ->
             val area = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
@@ -65,16 +73,7 @@ class AgentPingActivity : AppCompatActivity() {
             WindowInsetsCompat.CONSUMED
         }
 
-        ui.btnAcknowledge.setOnClickListener {
-            val id = activePingId.ifEmpty { AgentPingController.currentPing()?.id.orEmpty() }
-            AgentPingController.respond(this, id, DevicePing.STATUS_ACKNOWLEDGED)
-            finish()
-        }
-        ui.btnDismiss.setOnClickListener {
-            val id = activePingId.ifEmpty { AgentPingController.currentPing()?.id.orEmpty() }
-            AgentPingController.respond(this, id, DevicePing.STATUS_DISMISSED)
-            finish()
-        }
+        bindReadableColumns(ui.viewport, maxWidthDp = 480, ui.contentColumn)
 
         val current = AgentPingController.currentPing()
         if (current == null) {
@@ -100,37 +99,88 @@ class AgentPingActivity : AppCompatActivity() {
         AgentPingController.addListener(pingListener)
         mainHandler.removeCallbacks(countdownTick)
         mainHandler.post(countdownTick)
+        startDotPulse()
     }
 
     override fun onStop() {
+        stopDotPulse()
         AgentPingController.removeListener(pingListener)
         mainHandler.removeCallbacks(countdownTick)
         super.onStop()
     }
 
-    private fun bindPing(ping: DevicePing) {
-        activePingId = ping.id
-        ui.textCaller.text = ping.caller.ifBlank { getString(R.string.app_name) }
-        ui.textTitle.text = ping.title
-        ui.textMessage.text = ping.message
-        ui.textMessage.isVisible = ping.message.isNotBlank()
-        ui.textModeBadge.text = if (ping.mode == DevicePing.MODE_PING) {
-            getString(R.string.agent_ping_badge_ping)
-        } else {
-            getString(R.string.agent_ping_badge_call)
+    private fun startDotPulse() {
+        stopDotPulse()
+        dotPulse = ObjectAnimator.ofFloat(ui.liveDot, View.ALPHA, 1f, 0.3f).apply {
+            duration = 1_200L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            start()
         }
-        updateCountdown()
     }
 
-    private fun updateCountdown() {
+    private fun stopDotPulse() {
+        dotPulse?.cancel()
+        dotPulse = null
+        ui.liveDot.alpha = 1f
+    }
+
+    private fun bindPing(ping: DevicePing) {
+        activePingId = ping.id
+        activeCaller = ping.caller.ifBlank { getString(R.string.app_name) }
+
+        val quote = ping.displayPrompt().ifBlank { getString(R.string.agent_ping_default_body) }
+        val textSizeSp = when {
+            quote.length <= 75 -> 28f
+            quote.length <= 150 -> 24f
+            else -> 20f
+        }
+        ui.textQuote.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+        ui.textQuote.text = quote
+
+        val options = ping.resolvedOptions()
+        if (options != renderedOptions) {
+            renderedOptions = options
+            renderOptions(options)
+        }
+        updateMeta()
+    }
+
+    private fun renderOptions(options: List<String>) {
+        ui.optionsContainer.removeAllViews()
+        val gapPx = dpToPx(10)
+        options.forEachIndexed { index, option ->
+            val layoutRes = if (index == 0) {
+                R.layout.button_agent_ping_primary
+            } else {
+                R.layout.button_agent_ping_tonal
+            }
+            val button = layoutInflater.inflate(layoutRes, ui.optionsContainer, false) as MaterialButton
+            button.text = option
+            val lp = button.layoutParams as LinearLayout.LayoutParams
+            lp.topMargin = if (index == 0) 0 else gapPx
+            button.layoutParams = lp
+            button.setOnClickListener {
+                val id = activePingId.ifEmpty { AgentPingController.currentPing()?.id.orEmpty() }
+                AgentPingController.respond(
+                    context = this,
+                    pingId = id,
+                    status = DevicePing.STATUS_ACKNOWLEDGED,
+                    selectedOption = option,
+                )
+                finish()
+            }
+            ui.optionsContainer.addView(button)
+        }
+    }
+
+    private fun updateMeta() {
         val remainingMs = maxOf(0L, AgentPingController.stopDeadlineMs() - System.currentTimeMillis())
         val secs = ((remainingMs + 999L) / 1_000L).toInt()
         val mins = secs / 60
         val rem = secs % 60
-        ui.textCountdown.text = getString(
-            R.string.agent_ping_ringing_countdown,
-            String.format(Locale.US, "%d:%02d", mins, rem),
-        )
+        val timer = String.format(Locale.US, "%d:%02d", mins, rem)
+        ui.textMeta.text = getString(R.string.agent_ping_meta, activeCaller, timer)
     }
 
     companion object {
