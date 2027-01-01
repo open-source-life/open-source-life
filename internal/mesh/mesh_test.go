@@ -1,10 +1,13 @@
 package mesh
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1231,5 +1234,195 @@ func TestReceiveUsesMeshOpsPrevPartialIndex(t *testing.T) {
 	plan := strings.Join(details, " | ")
 	if !strings.Contains(plan, "USING INDEX mesh_ops_prev") {
 		t.Fatalf("expected Receive equivocation check to use partial index mesh_ops_prev, got plan: %s", plan)
+	}
+}
+
+func TestMerklePeaksMatchRecursiveRoot(t *testing.T) {
+	sizes := make([]int, 0, 270)
+	for n := 0; n <= 257; n++ {
+		sizes = append(sizes, n)
+	}
+	sizes = append(sizes, 511, 512, 513, 1024)
+	for _, n := range sizes {
+		ids := make([]string, n)
+		var peaks []merklePeak
+		for i := 0; i < n; i++ {
+			ids[i] = fmt.Sprintf("sha256:%064x", i+1)
+			peaks = pushMerklePeak(peaks, hashLeaf(ids[i]))
+		}
+		got := formatDigest(rootFromMerklePeaks(peaks))
+		want := MerkleRoot(ids)
+		if got != want {
+			t.Fatalf("n=%d: peak root %s != recursive root %s", n, got, want)
+		}
+	}
+}
+
+func TestIncrementalTreeHeadMatchesFullRecompute(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+	node, _, _ := newTestNode(t, "node-inc", key)
+
+	verifyMatchesFull := func(step string) {
+		t.Helper()
+		head, err := node.TreeHead(ctx)
+		if err != nil {
+			t.Fatalf("%s: TreeHead: %v", step, err)
+		}
+		ops, err := node.AllPublicOps(ctx)
+		if err != nil {
+			t.Fatalf("%s: AllPublicOps: %v", step, err)
+		}
+		ids := make([]string, len(ops))
+		for i, op := range ops {
+			ids[i] = op.ID
+		}
+		wantRoot := MerkleRoot(ids)
+		if head.TreeSize != int64(len(ids)) || head.Root != wantRoot {
+			t.Fatalf("%s: got (%d, %s), want (%d, %s)", step, head.TreeSize, head.Root, len(ids), wantRoot)
+		}
+	}
+
+	verifyMatchesFull("genesis")
+
+	// Append in-order public ops (fast O(delta) path).
+	for i := 0; i < 15; i++ {
+		if _, err := node.RecordLocal(ctx, KindItemPut, fmt.Sprintf("item-%d", i), map[string]int{"i": i}); err != nil {
+			t.Fatal(err)
+		}
+		if i%3 == 0 {
+			verifyMatchesFull(fmt.Sprintf("inorder-%d", i))
+		}
+	}
+
+	// Mix in private operational ops (must not alter tree_size or root).
+	if _, err := node.RecordLocal(ctx, KindPrefPut, "preferences", map[string]any{"theme": "dark"}); err != nil {
+		t.Fatal(err)
+	}
+	verifyMatchesFull("after-private-op")
+
+	// Insert out-of-order historical HLCs (merge path during archive backfill).
+	for i := 0; i < 5; i++ {
+		oldHLC := fmt.Sprintf("2020-01-01T00:00:0%d.000000000Z-0000-node-inc", i)
+		if _, err := node.RecordLocalWithHLC(ctx, oldHLC, KindArchivePut, fmt.Sprintf("arch-%d", i), map[string]int{"a": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verifyMatchesFull("after-out-of-order-hlc")
+
+	// Invalidate cache via ObserveDB and confirm full reload matches.
+	node.ObserveDB(ctx)
+	verifyMatchesFull("after-observe-db")
+}
+
+func TestSyncPeerOnceInterleavesPushDuringLargePull(t *testing.T) {
+	ctx := context.Background()
+	key := GenerateKey()
+
+	nodeServer, _, stateServer := newTestNode(t, "node-server", key)
+	// Seed > 2 pull batches (1,200 archive ops) on the server to simulate a large backfill.
+	batch := make([]LocalOp, 1200)
+	for i := range batch {
+		batch[i] = LocalOp{
+			Kind:     KindArchivePut,
+			EntityID: fmt.Sprintf("arch-%04d", i),
+			Payload:  map[string]int{"i": i},
+		}
+	}
+	if _, err := nodeServer.RecordLocalBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrap server HTTP handler to record the exact sequence of GET/POST /api/v1/mesh/ops.
+	mux := http.NewServeMux()
+	nodeServer.RegisterHTTP(mux, func(r *http.Request) bool { return true })
+	var mu sync.Mutex
+	var events []string
+	var pushedOpsTotal int
+	wrapped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/mesh/ops" {
+			mu.Lock()
+			events = append(events, r.Method)
+			mu.Unlock()
+			if r.Method == http.MethodPost {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				raw := body
+				if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
+					if gr, err := gzip.NewReader(bytes.NewReader(body)); err == nil {
+						raw, _ = io.ReadAll(gr)
+						gr.Close()
+					}
+				}
+				var req struct {
+					Ops []Op `json:"ops"`
+				}
+				if json.Unmarshal(raw, &req) == nil {
+					mu.Lock()
+					pushedOpsTotal += len(req.Ops)
+					mu.Unlock()
+				}
+			}
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(wrapped.Close)
+
+	// Client (e.g. Android) has a local running timer and starts from last_seq=0.
+	nodeClient, _, _ := newTestNode(t, "node-phone", key)
+	if _, err := nodeClient.RecordLocal(ctx, KindItemPut, "timer-live-1", map[string]string{"body": "running-timer"}); err != nil {
+		t.Fatal(err)
+	}
+
+	peer, err := nodeClient.AddPeer(ctx, wrapped.URL, "Server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeClient.SyncPeerOnce(ctx, peer.ID, peer.URL); err != nil {
+		t.Fatalf("SyncPeerOnce: %v", err)
+	}
+
+	// Verify server received the phone's live timer.
+	stateServer.mu.Lock()
+	gotTimer := stateServer.items["timer-live-1"].body
+	stateServer.mu.Unlock()
+	if gotTimer != "running-timer" {
+		t.Fatalf("server missing live timer: got %q", gotTimer)
+	}
+
+	// Verify the client pushed its timer BEFORE finishing all 3 GET pull batches
+	// and did NOT echo the 1,200 pulled archive ops back to the server.
+	mu.Lock()
+	evCopy := append([]string(nil), events...)
+	pushed := pushedOpsTotal
+	mu.Unlock()
+	firstPost := -1
+	lastGet := -1
+	for i, m := range evCopy {
+		if m == http.MethodPost && firstPost == -1 {
+			firstPost = i
+		}
+		if m == http.MethodGet {
+			lastGet = i
+		}
+	}
+	if firstPost == -1 || lastGet == -1 || firstPost >= lastGet {
+		t.Fatalf("expected live timer POST to interleave before final GET pull; sequence=%v", evCopy)
+	}
+	if pushed > 50 {
+		t.Fatalf("expected client not to echo pulled ops back to server; pushed=%d ops (sequence=%v)", pushed, evCopy)
+	}
+
+	// Verify both nodes converged to the exact same Merkle root.
+	hServer, err := nodeServer.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hClient, err := nodeClient.TreeHead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hServer.TreeSize != hClient.TreeSize || hServer.Root != hClient.Root {
+		t.Fatalf("tree head mismatch after interleaved sync: server=(%d,%s) client=(%d,%s)", hServer.TreeSize, hServer.Root, hClient.TreeSize, hClient.Root)
 	}
 }

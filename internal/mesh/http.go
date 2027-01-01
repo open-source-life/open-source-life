@@ -227,12 +227,13 @@ func (n *Node) RegisterHTTP(mux *http.ServeMux, isOwner func(*http.Request) bool
 		}
 		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		ops, _, err := n.SyncOpsAfter(r.Context(), after, limit)
+		excludeNode := strings.TrimSpace(r.URL.Query().Get("exclude_node"))
+		ops, nextSeq, err := n.SyncOpsAfterExcluding(r.Context(), after, limit, excludeNode)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "mesh_error", err.Error())
 			return
 		}
-		writeJSON(w, r, http.StatusOK, map[string]any{"ops": ops})
+		writeJSON(w, r, http.StatusOK, map[string]any{"ops": ops, "next_seq": nextSeq})
 	})
 	mux.HandleFunc("POST /api/v1/mesh/ops", func(w http.ResponseWriter, r *http.Request) {
 		if !requirePeer(w, r) {

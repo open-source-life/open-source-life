@@ -27,9 +27,57 @@ func (n *Node) witnessesFor(ctx context.Context, root string, treeSize int64) []
 	return out
 }
 
+type treeLeaf struct {
+	hlc  string
+	id   string
+	hash [32]byte
+}
+
+func treeLeafLess(a, b treeLeaf) bool {
+	if a.hlc != b.hlc {
+		return a.hlc < b.hlc
+	}
+	return a.id < b.id
+}
+
+func mergeSortedTreeLeaves(existing, delta []treeLeaf) []treeLeaf {
+	merged := make([]treeLeaf, 0, len(existing)+len(delta))
+	i, j := 0, 0
+	for i < len(existing) && j < len(delta) {
+		if existing[i].id == delta[j].id {
+			merged = append(merged, existing[i])
+			i++
+			j++
+		} else if treeLeafLess(existing[i], delta[j]) {
+			merged = append(merged, existing[i])
+			i++
+		} else {
+			merged = append(merged, delta[j])
+			j++
+		}
+	}
+	merged = append(merged, existing[i:]...)
+	merged = append(merged, delta[j:]...)
+	return merged
+}
+
+func (n *Node) invalidateTreeCache() {
+	n.treeMu.Lock()
+	n.treeLeaves = nil
+	n.treePeaks = nil
+	n.mu.Lock()
+	n.treeCacheValid = false
+	n.treeCacheHeadSeq = 0
+	n.treeCacheRoot = ""
+	n.treeCacheSize = 0
+	n.mu.Unlock()
+	n.treeMu.Unlock()
+}
+
 // TreeHead computes and signs the current RFC 6962 Merkle tree head over all
-// public entries, caching the computed (root, tree_size) in memory by head seq
-// so /api/v1/mesh/info, /api/v1/mesh/status, and /api/v1/log/head stay O(1).
+// public entries, incrementally updating the cached Merkle peaks by head seq
+// under treeMu so /api/v1/mesh/info, /api/v1/mesh/status, and /api/v1/log/head
+// stay fast and never stampede or lock SQLite during large backfills.
 func (n *Node) TreeHead(ctx context.Context) (TreeHead, error) {
 	var headSeq int64
 	if err := n.db.QueryRowContext(ctx, "SELECT coalesce(max(seq), 0) FROM mesh_ops").Scan(&headSeq); err != nil {
@@ -43,26 +91,91 @@ func (n *Node) TreeHead(ctx context.Context) (TreeHead, error) {
 	}
 	n.mu.RUnlock()
 
-	rows, err := n.db.QueryContext(ctx,
-		"SELECT id FROM mesh_ops WHERE kind IN "+publicKindsSQL+" ORDER BY hlc ASC, id ASC",
-	)
-	if err != nil {
+	n.treeMu.Lock()
+	defer n.treeMu.Unlock()
+
+	// Re-check after acquiring treeMu in case another caller just updated the cache.
+	if err := n.db.QueryRowContext(ctx, "SELECT coalesce(max(seq), 0) FROM mesh_ops").Scan(&headSeq); err != nil {
 		return TreeHead{}, err
 	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+	n.mu.RLock()
+	valid := n.treeCacheValid
+	cachedSeq := n.treeCacheHeadSeq
+	cachedRoot := n.treeCacheRoot
+	cachedSize := n.treeCacheSize
+	n.mu.RUnlock()
+	if valid && cachedSeq == headSeq {
+		return n.signCurrentHead(ctx, cachedRoot, cachedSize), nil
+	}
+
+	if !valid || headSeq < cachedSeq {
+		rows, err := n.db.QueryContext(ctx,
+			"SELECT hlc, id FROM mesh_ops WHERE seq <= ? AND kind IN "+publicKindsSQL+" ORDER BY hlc ASC, id ASC",
+			headSeq,
+		)
+		if err != nil {
 			return TreeHead{}, err
 		}
-		ids = append(ids, id)
+		leaves := make([]treeLeaf, 0, 256)
+		peaks := make([]merklePeak, 0, 32)
+		for rows.Next() {
+			var hlc, id string
+			if err := rows.Scan(&hlc, &id); err != nil {
+				rows.Close()
+				return TreeHead{}, err
+			}
+			h := hashLeaf(id)
+			leaves = append(leaves, treeLeaf{hlc: hlc, id: id, hash: h})
+			peaks = pushMerklePeak(peaks, h)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return TreeHead{}, err
+		}
+		n.treeLeaves = leaves
+		n.treePeaks = peaks
+	} else {
+		rows, err := n.db.QueryContext(ctx,
+			"SELECT hlc, id FROM mesh_ops WHERE seq > ? AND seq <= ? AND kind IN "+publicKindsSQL+" ORDER BY hlc ASC, id ASC",
+			cachedSeq, headSeq,
+		)
+		if err != nil {
+			return TreeHead{}, err
+		}
+		delta := make([]treeLeaf, 0, 64)
+		for rows.Next() {
+			var hlc, id string
+			if err := rows.Scan(&hlc, &id); err != nil {
+				rows.Close()
+				return TreeHead{}, err
+			}
+			delta = append(delta, treeLeaf{hlc: hlc, id: id, hash: hashLeaf(id)})
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return TreeHead{}, err
+		}
+		if len(delta) > 0 {
+			if len(n.treeLeaves) == 0 || treeLeafLess(n.treeLeaves[len(n.treeLeaves)-1], delta[0]) {
+				n.treeLeaves = append(n.treeLeaves, delta...)
+				for _, d := range delta {
+					n.treePeaks = pushMerklePeak(n.treePeaks, d.hash)
+				}
+			} else {
+				n.treeLeaves = mergeSortedTreeLeaves(n.treeLeaves, delta)
+				peaks := make([]merklePeak, 0, 32)
+				for _, leaf := range n.treeLeaves {
+					peaks = pushMerklePeak(peaks, leaf.hash)
+				}
+				n.treePeaks = peaks
+			}
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return TreeHead{}, err
-	}
-	root := MerkleRoot(ids)
-	size := int64(len(ids))
+
+	root := formatDigest(rootFromMerklePeaks(n.treePeaks))
+	size := int64(len(n.treeLeaves))
 
 	n.mu.Lock()
 	n.treeCacheValid = true
@@ -74,9 +187,9 @@ func (n *Node) TreeHead(ctx context.Context) (TreeHead, error) {
 }
 
 func (n *Node) signCurrentHead(ctx context.Context, root string, size int64) TreeHead {
-	n.writeMu.Lock()
+	n.mu.RLock()
 	pub, priv, author := n.pubKey, n.privKey, n.authorID
-	n.writeMu.Unlock()
+	n.mu.RUnlock()
 	return SignTreeHead(priv, TreeHead{
 		TreeSize:  size,
 		Root:      root,

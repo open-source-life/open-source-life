@@ -11,9 +11,7 @@ func (n *Node) NextHLC() string { return n.clock.Next() }
 
 // ObserveDB advances the local HLC past any newly imported mesh_ops and schedules peer push.
 func (n *Node) ObserveDB(ctx context.Context) {
-	n.mu.Lock()
-	n.treeCacheValid = false
-	n.mu.Unlock()
+	n.invalidateTreeCache()
 	var maxHLC string
 	_ = n.db.QueryRowContext(ctx, "SELECT coalesce(max(hlc), '') FROM mesh_ops").Scan(&maxHLC)
 	if maxHLC != "" {

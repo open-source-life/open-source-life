@@ -122,8 +122,10 @@ func (n *Node) RebindIdentity(ctx context.Context) (Op, error) {
 			return Op{}, err
 		}
 	}
+	n.mu.Lock()
 	n.pubKey = newPub
 	n.privKey = newPriv
+	n.mu.Unlock()
 	n.headPublicOpID = op.ID
 	n.notifySubscribers()
 	n.triggerPush()
@@ -156,7 +158,12 @@ func (n *Node) nodeIsPublic() bool {
 	return n.isPublic()
 }
 func (n *Node) AuthorID() string  { return n.authorID }
-func (n *Node) PublicKey() string { return FormatPublicKey(n.pubKey) }
+func (n *Node) PublicKey() string {
+	n.mu.RLock()
+	pub := n.pubKey
+	n.mu.RUnlock()
+	return FormatPublicKey(pub)
+}
 
 func (n *Node) CheckClusterKey(candidate string) bool {
 	key := n.ClusterKey()

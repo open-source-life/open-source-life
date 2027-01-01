@@ -262,12 +262,21 @@ func (n *Node) promoteHeldOps(ctx context.Context) (int, error) {
 // filtering out excluded unchained operational ops while preserving chained public
 // ops (whose hash chain must remain unbroken). Also returns the highest scanned seq.
 func (n *Node) SyncOpsAfter(ctx context.Context, afterSeq int64, limit int) ([]Op, int64, error) {
+	return n.SyncOpsAfterExcluding(ctx, afterSeq, limit, "")
+}
+
+// SyncOpsAfterExcluding behaves like SyncOpsAfter, optionally skipping ops
+// originated by excludeNodeID (used during mid-push periodic pulls so a peer
+// skips ops it just uploaded and receives live ops from other peers promptly).
+func (n *Node) SyncOpsAfterExcluding(ctx context.Context, afterSeq int64, limit int, excludeNodeID string) ([]Op, int64, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
+	const maxScanned = 10000
 	out := make([]Op, 0, limit)
 	cursor := afterSeq
-	for len(out) < limit {
+	scanned := 0
+	for len(out) < limit && scanned < maxScanned {
 		batch, err := n.OpsAfter(ctx, cursor, limit)
 		if err != nil {
 			return nil, cursor, err
@@ -276,8 +285,12 @@ func (n *Node) SyncOpsAfter(ctx context.Context, afterSeq int64, limit int) ([]O
 			break
 		}
 		for _, op := range batch {
+			scanned++
 			if op.Seq > cursor {
 				cursor = op.Seq
+			}
+			if excludeNodeID != "" && op.NodeID == excludeNodeID {
+				continue
 			}
 			if !IsPublicKind(op.Kind) && !n.AllowsOp(op.Kind, op.EntityID, op.Payload) {
 				continue

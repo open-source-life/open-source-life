@@ -129,7 +129,10 @@ type Node struct {
 	peerCancel       map[string]context.CancelFunc
 	peerSyncMu       map[string]*sync.Mutex
 	runCtx           context.Context
-	pushWake         chan struct{}
+	pushWake          chan struct{}
+	treeMu            sync.Mutex
+	treeLeaves        []treeLeaf
+	treePeaks         []merklePeak
 	treeCacheValid    bool
 	treeCacheHeadSeq  int64
 	treeCacheRoot     string

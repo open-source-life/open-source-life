@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -589,93 +590,154 @@ func (n *Node) SyncPeerOnce(ctx context.Context, peerID, peerURL string) error {
 	}
 
 	const syncBatchSize = 500
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var resp struct {
-			Ops []Op `json:"ops"`
-		}
-		if err := n.doJSON(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/mesh/ops?after=%d&limit=%d", peerURL, lastSeq, syncBatchSize), nil, &resp); err != nil {
-			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, peerFailureStatus(err), err.Error())
-			return err
-		}
-		if len(resp.Ops) == 0 {
-			break
-		}
-		if _, err := n.Receive(ctx, resp.Ops, peerURL); err != nil {
-			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
-			return err
-		}
-		for _, op := range resp.Ops {
-			if op.Seq > lastSeq {
-				lastSeq = op.Seq
-			}
-		}
-		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "syncing", "")
-		if len(resp.Ops) < syncBatchSize {
-			break
-		}
-	}
-
-	// Post-pull zero-trust identity pin check: the peer's advertised author & public key
-	// must now match its cryptographically verified genesis/rebind chain in our local log.
-	verifiedPub, err := n.authorPublicKey(ctx, info.AuthorID)
-	if err != nil {
-		err = fmt.Errorf("peer failed to provide verifiable genesis identity %s: %w", info.AuthorID, err)
-		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
-		return err
-	}
-	if FormatPublicKey(verifiedPub) != info.PublicKey {
-		err = fmt.Errorf("peer public key mismatch after sync for author %s", info.AuthorID)
-		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
-		return err
-	}
-	if err := VerifyTreeHead(*info.Head, verifiedPub); err != nil {
-		err = fmt.Errorf("peer info head failed pinned key verification: %w", err)
-		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, nil, "error", err.Error())
-		return err
-	}
-
-	// Push only new local ops since pushedSeq in bounded batches.
+	const pullEveryNPushBatches = 5
 	fromURL := n.selfURL
 	if isLoopbackURL(fromURL) && !isLoopbackURL(peerURL) {
 		fromURL = ""
 	}
+
+	verifyPinnedIdentity := func() error {
+		verifiedPub, err := n.authorPublicKey(ctx, info.AuthorID)
+		if err != nil {
+			return fmt.Errorf("peer failed to provide verifiable genesis identity %s: %w", info.AuthorID, err)
+		}
+		if FormatPublicKey(verifiedPub) != info.PublicKey {
+			return fmt.Errorf("peer public key mismatch after sync for author %s", info.AuthorID)
+		}
+		if err := VerifyTreeHead(*info.Head, verifiedPub); err != nil {
+			return fmt.Errorf("peer info head failed pinned key verification: %w", err)
+		}
+		return nil
+	}
+
+	// Interleave bounded pull and push batches so live operations (e.g. running
+	// timers or edits) propagate within seconds in both directions even during
+	// multi-hundred-thousand-op historical archive backfills.
+	identityVerified := verifyPinnedIdentity() == nil
+	initialPullDone := false
+	pullDone := false
+	pushDone := false
 	pushBatches := 0
-	for {
+	batchesSincePull := 0
+	var recentPulled map[string]struct{}
+
+	for !pullDone || !pushDone {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		localOps, nextSeq, err := n.SyncOpsAfter(ctx, pushedSeq, syncBatchSize)
-		if err != nil {
-			return err
-		}
-		if len(localOps) == 0 {
-			if nextSeq > pushedSeq {
-				pushedSeq = nextSeq
+
+		if !pullDone || batchesSincePull >= pullEveryNPushBatches {
+			pullURL := fmt.Sprintf("%s/api/v1/mesh/ops?after=%d&limit=%d", peerURL, lastSeq, syncBatchSize)
+			skipSelf := initialPullDone && batchesSincePull >= pullEveryNPushBatches
+			if skipSelf {
+				pullURL += "&exclude_node=" + url.QueryEscape(n.nodeID)
 			}
+			var resp struct {
+				Ops     []Op  `json:"ops"`
+				NextSeq int64 `json:"next_seq"`
+			}
+			prevLastSeq := lastSeq
+			if err := n.doJSON(ctx, http.MethodGet, pullURL, nil, &resp); err != nil {
+				n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
+				return err
+			}
+			batchesSincePull = 0
+			if len(resp.Ops) > 0 {
+				if _, err := n.Receive(ctx, resp.Ops, peerURL); err != nil {
+					n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "error", err.Error())
+					return err
+				}
+				recentPulled = make(map[string]struct{}, len(resp.Ops))
+				for _, op := range resp.Ops {
+					recentPulled[op.ID] = struct{}{}
+					if op.Seq > lastSeq {
+						lastSeq = op.Seq
+					}
+				}
+				if resp.NextSeq > lastSeq {
+					lastSeq = resp.NextSeq
+				}
+				n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "syncing", "")
+			} else if resp.NextSeq > lastSeq {
+				lastSeq = resp.NextSeq
+				n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "syncing", "")
+			}
+			scannedCapHit := skipSelf && len(resp.Ops) == 0 && (resp.NextSeq-prevLastSeq) >= 10000
+			if len(resp.Ops) < syncBatchSize && !scannedCapHit {
+				pullDone = true
+				initialPullDone = true
+			} else {
+				pullDone = false
+			}
+			if !identityVerified && verifyPinnedIdentity() == nil {
+				identityVerified = true
+			}
+		}
+
+		if identityVerified {
+			// Drain past ops we just pulled from this exact peer without echoing
+			// them back over HTTP, while immediately pushing any local ops.
+			var toPush []Op
+			hitEOF := false
+			for len(toPush) == 0 {
+				localOps, nextSeq, err := n.SyncOpsAfter(ctx, pushedSeq, syncBatchSize)
+				if err != nil {
+					return err
+				}
+				if len(localOps) == 0 {
+					if nextSeq > pushedSeq {
+						pushedSeq = nextSeq
+					}
+					hitEOF = true
+					break
+				}
+				for _, op := range localOps {
+					if _, echoed := recentPulled[op.ID]; echoed {
+						continue
+					}
+					toPush = append(toPush, op)
+				}
+				if len(toPush) == 0 {
+					pushedSeq = nextSeq
+					if len(localOps) < syncBatchSize {
+						hitEOF = true
+						break
+					}
+					continue
+				}
+				if err := n.pushMissingBlobs(ctx, peerURL, toPush); err != nil {
+					n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
+					return err
+				}
+				var ack struct {
+					Applied int `json:"applied"`
+				}
+				if err := n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/ops", map[string]any{"ops": toPush, "from_url": fromURL}, &ack); err != nil {
+					n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
+					return err
+				}
+				pushedSeq = nextSeq
+				pushBatches++
+				batchesSincePull++
+				if pushBatches == 1 || pushBatches%10 == 0 {
+					n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "syncing", "")
+				}
+				if len(localOps) < syncBatchSize {
+					hitEOF = true
+				}
+				break
+			}
+			pushDone = hitEOF
+		} else if pullDone {
 			break
 		}
-		if err := n.pushMissingBlobs(ctx, peerURL, localOps); err != nil {
-			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
-			return err
-		}
-		var ack struct {
-			Applied int `json:"applied"`
-		}
-		if err := n.doJSON(ctx, http.MethodPost, peerURL+"/api/v1/mesh/ops", map[string]any{"ops": localOps, "from_url": fromURL}, &ack); err != nil {
-			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, peerFailureStatus(err), err.Error())
-			return err
-		}
-		pushedSeq = nextSeq
-		pushBatches++
-		if pushBatches == 1 || pushBatches%10 == 0 {
-			n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "syncing", "")
-		}
-		if len(localOps) < syncBatchSize {
-			break
-		}
+	}
+
+	// Post-sync zero-trust identity pin check: the peer's advertised author & public key
+	// must match its cryptographically verified genesis/rebind chain in our local log.
+	if err := verifyPinnedIdentity(); err != nil {
+		n.updatePeerState(ctx, peerID, info.NodeID, &lastSeq, &pushedSeq, "error", err.Error())
+		return err
 	}
 
 	// Zero-trust convergence & witness check against peer's current /api/v1/log/head.

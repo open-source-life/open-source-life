@@ -36,22 +36,50 @@ type TreeHead struct {
 }
 
 func hashLeaf(entryID string) [32]byte {
-	h := sha256.New()
-	h.Write([]byte{0x00})
-	h.Write([]byte(entryID))
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+	var buf [128]byte
+	if len(entryID) < len(buf) {
+		buf[0] = 0x00
+		n := 1 + copy(buf[1:], entryID)
+		return sha256.Sum256(buf[:n])
+	}
+	b := make([]byte, 1+len(entryID))
+	b[0] = 0x00
+	copy(b[1:], entryID)
+	return sha256.Sum256(b)
 }
 
 func hashNode(left, right [32]byte) [32]byte {
-	h := sha256.New()
-	h.Write([]byte{0x01})
-	h.Write(left[:])
-	h.Write(right[:])
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+	var buf [65]byte
+	buf[0] = 0x01
+	copy(buf[1:33], left[:])
+	copy(buf[33:65], right[:])
+	return sha256.Sum256(buf[:])
+}
+
+type merklePeak struct {
+	size int
+	hash [32]byte
+}
+
+func pushMerklePeak(peaks []merklePeak, leaf [32]byte) []merklePeak {
+	cur := merklePeak{size: 1, hash: leaf}
+	for len(peaks) > 0 && peaks[len(peaks)-1].size == cur.size {
+		left := peaks[len(peaks)-1]
+		peaks = peaks[:len(peaks)-1]
+		cur = merklePeak{size: cur.size << 1, hash: hashNode(left.hash, cur.hash)}
+	}
+	return append(peaks, cur)
+}
+
+func rootFromMerklePeaks(peaks []merklePeak) [32]byte {
+	if len(peaks) == 0 {
+		return sha256.Sum256(nil)
+	}
+	acc := peaks[len(peaks)-1].hash
+	for i := len(peaks) - 2; i >= 0; i-- {
+		acc = hashNode(peaks[i].hash, acc)
+	}
+	return acc
 }
 
 func formatDigest(d [32]byte) string {
