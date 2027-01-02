@@ -127,8 +127,8 @@
     <string name="launcher_dash">—</string>
     <string name="vault_folder_unsupported">Choose a folder on device storage (not a cloud provider).</string>
     <string name="vault_picker_unavailable">Couldn’t open folder picker.</string>
-    <string name="agent_ping_channel_name">AI Agent Calls &amp; Pings</string>
-    <string name="agent_ping_channel_desc">Loud alerts and calls from authorized AI agents</string>
+    <string name="agent_ping_channel_name">Calls &amp; Timers</string>
+    <string name="agent_ping_channel_desc">Alerts and calls from interval timers and AI agents</string>
     <string name="agent_ping_default_body">An AI agent is calling your device.</string>
     <string name="agent_ping_test_title">Test call</string>
     <string name="agent_ping_test_message">Ready for agent calls? Pick an option to stop ringing.</string>

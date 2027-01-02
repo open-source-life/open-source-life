@@ -183,4 +183,72 @@ describe('IntervalTimerPanel & DevicePingDialog', () => {
 		);
 		expect(onActionPath).toHaveBeenCalledWith('/?capture=audio,mood');
 	});
+
+	it('requests browser notification permission on interval start and posts/closes notification for pings', async () => {
+		const requestPermission = vi.fn().mockResolvedValue('granted');
+		const created: Array<{ title: string; options?: NotificationOptions; close: ReturnType<typeof vi.fn> }> = [];
+		class MockNotification {
+			static permission: NotificationPermission = 'default';
+			static requestPermission = requestPermission;
+			onclick: (() => void) | null = null;
+			close = vi.fn();
+			constructor(title: string, options?: NotificationOptions) {
+				created.push({ title, options, close: this.close });
+			}
+		}
+		vi.stubGlobal('Notification', MockNotification);
+
+		mounted.push(mount(IntervalTimerPanel, { target: document.body }));
+		flushSync();
+
+		const startBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === 'Start'
+		)!;
+		startBtn.click();
+		await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1));
+
+		// Simulate granted permission and an incoming calling/timer ping.
+		MockNotification.permission = 'granted';
+		const ping: DevicePing = {
+			id: 'interval_it_2_1',
+			title: 'Audio · Mood',
+			message: 'Audio · Mood',
+			options: ['Start', 'Skip', 'Stop timer'],
+			caller: 'Every 5 min',
+			action_path: '/?capture=audio,mood',
+			timer_id: 'it_2',
+			status: 'ringing',
+			active: true,
+			duration_seconds: 90,
+			created_at: new Date().toISOString(),
+			updated_at: new Date().toISOString(),
+			expires_at: new Date(Date.now() + 90_000).toISOString()
+		};
+		vi.spyOn(appStore.api, 'getActivePings').mockResolvedValue({ items: [ping] });
+		vi.spyOn(appStore.api, 'respondDevicePing').mockResolvedValue({
+			...ping,
+			status: 'acknowledged',
+			active: false,
+			selected_option: 'Skip'
+		});
+
+		mounted.push(mount(DevicePingDialog, { target: document.body }));
+		flushSync();
+
+		await vi.waitFor(() => expect(created).toHaveLength(1));
+		expect(created[0].title).toBe('Every 5 min');
+		expect(created[0].options).toEqual(
+			expect.objectContaining({
+				body: 'Audio · Mood',
+				tag: 'interval_it_2_1',
+				requireInteraction: true
+			})
+		);
+
+		const skipBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.ping-option-btn')).find(
+			(b) => b.textContent?.trim() === 'Skip'
+		)!;
+		skipBtn.click();
+		await vi.waitFor(() => expect(created[0].close).toHaveBeenCalledTimes(1));
+	});
 });

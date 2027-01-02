@@ -1,4 +1,4 @@
-import { createStableItemId, type OslApiClient } from '../api/client';
+import { createOperationId, createStableItemId, type OslApiClient } from '../api/client';
 import type { AuthoredItem, MutationOperation, OperationResult, SSEInvalidation, StreamDefinition } from '../api/types';
 import {
 	clampIntervalMinutes,
@@ -34,6 +34,7 @@ interface TrackerHost {
 	readonly isOwner: boolean;
 	readonly streamsById: Map<string, StreamDefinition>;
 	submitOperation(params: {
+		id?: string;
 		kind: MutationOperation['kind'];
 		item_id: string;
 		base_revision: string;
@@ -43,7 +44,7 @@ interface TrackerHost {
 	}): Promise<OperationResult>;
 	notify(message: string, tone?: 'neutral' | 'success' | 'warning' | 'error'): void;
 	describeError(err: unknown): string;
-	onTimeMutation(): void;
+	onTimeMutation(revisions?: string[]): void;
 }
 
 export interface StartTimerInput {
@@ -68,7 +69,14 @@ export interface ManualEntryInput extends StartTimerInput {
 	endISO: string;
 }
 
+interface QueuedFieldUpdate {
+	patch: UpdateEntryInput;
+	seq: number;
+	promise: Promise<TimeEntry | null>;
+}
+
 const PAGE_LIMIT = 200;
+const DRAFT_SAVE_DEBOUNCE_MS = 450;
 
 export class TimeTrackerStore {
 	private readonly host: TrackerHost;
@@ -80,8 +88,18 @@ export class TimeTrackerStore {
 	private nextCursor = $state<string | null>(null);
 	private defaultDocumentTitle = '';
 	private activeWrites = 0;
-	private pendingRemoteRefresh = false;
+	private writeEpoch = 0;
+	private writeQueue: Promise<void> = Promise.resolve();
+	private committedEntries = new Map<string, TimeEntry>();
+	private entryMutationSeq = new Map<string, number>();
+	private queuedFieldUpdates = new Map<string, QueuedFieldUpdate>();
+	private localRevisions = new Set<string>();
+	private pendingRemoteRevisions = new Set<string>();
+	private pendingRemoteUnknown = false;
+	private pendingRemoteOnlyProjects = true;
+	private activeDraftTimer: ReturnType<typeof setTimeout> | null = null;
 
+	activeDraft = $state<{ id: string; text: string } | null>(null);
 	entries = $state<TimeEntry[]>([]);
 	savedProjects = $state<TimeProject[]>([]);
 	intervalTimer = $state<IntervalTimerConfig>(defaultIntervalTimer());
@@ -122,6 +140,14 @@ export class TimeTrackerStore {
 	runningEntries = $derived(this.entries.filter((e) => e.endMs === null));
 	isRunning = $derived(this.runningEntries.length > 0);
 	activeEntry = $derived<TimeEntry | null>(this.runningEntries[0] ?? null);
+	activeDisplayDescription = $derived.by(() => {
+		const active = this.activeEntry;
+		if (!active) return '';
+		if (this.activeDraft && this.activeDraft.id === active.id) {
+			return this.activeDraft.text.trim();
+		}
+		return active.description;
+	});
 	extraRunningEntries = $derived<TimeEntry[]>(this.runningEntries.slice(1));
 	elapsedMs = $derived(this.activeEntry ? entryDurationMs(this.activeEntry, this.nowMs) : 0);
 	projects = $derived(mergeProjects(this.savedProjects, this.entries));
@@ -148,6 +174,113 @@ export class TimeTrackerStore {
 		this.host = host;
 	}
 
+	private rememberLocalRevision(revision: string | undefined) {
+		if (!revision || revision === 'pending') return;
+		this.localRevisions.add(revision);
+		if (this.localRevisions.size > 200) {
+			const oldest = this.localRevisions.values().next().value;
+			if (oldest) this.localRevisions.delete(oldest);
+		}
+	}
+
+	private bumpEntrySeq(id: string): number {
+		const next = (this.entryMutationSeq.get(id) ?? 0) + 1;
+		this.entryMutationSeq.set(id, next);
+		return next;
+	}
+
+	private findEntry(id: string): TimeEntry | undefined {
+		return this.entries.find((e) => e.id === id);
+	}
+
+	private latestRevisionFor(id: string, fallback = ''): string {
+		const committed = this.committedEntries.get(id)?.revision;
+		if (committed && committed !== 'pending') return committed;
+		const current = this.findEntry(id)?.revision;
+		if (current && current !== 'pending') return current;
+		return fallback === 'pending' ? '' : fallback;
+	}
+
+	private commitServerEntry(committed: TimeEntry, mutationSeq?: number) {
+		this.rememberLocalRevision(committed.revision);
+		this.committedEntries.set(committed.id, committed);
+		const latestSeq = this.entryMutationSeq.get(committed.id) ?? 0;
+		if (mutationSeq !== undefined && latestSeq > mutationSeq) {
+			// A newer local optimistic edit is already queued for this entry; only
+			// refresh its server revision so the queued write uses the right base revision
+			// without clobbering the user's newer optimistic fields.
+			const existing = this.findEntry(committed.id);
+			if (existing) {
+				this.upsertEntry({
+					...existing,
+					revision: committed.revision,
+					item: { ...existing.item, revision: committed.revision }
+				});
+			}
+			return;
+		}
+		this.upsertEntry(committed);
+	}
+
+	private rollbackEntry(id: string, mutationSeq: number) {
+		if ((this.entryMutationSeq.get(id) ?? 0) !== mutationSeq) return;
+		const prev = this.committedEntries.get(id);
+		if (prev) {
+			this.upsertEntry(prev);
+		} else {
+			this.entries = this.entries.filter((e) => e.id !== id);
+			this.syncTickerAndTitle();
+		}
+	}
+
+	private clearActiveDraftTimer() {
+		if (this.activeDraftTimer) {
+			clearTimeout(this.activeDraftTimer);
+			this.activeDraftTimer = null;
+		}
+	}
+
+	hasPendingDraftFor(entryId: string): boolean {
+		return this.activeDraft?.id === entryId;
+	}
+
+	setActiveDescriptionDraft(entryId: string, rawDescription: string) {
+		if (!this.host.canEdit || !entryId) return;
+		this.activeDraft = { id: entryId, text: rawDescription };
+		this.updateDocumentTitle();
+		this.clearActiveDraftTimer();
+		this.activeDraftTimer = setTimeout(() => {
+			this.activeDraftTimer = null;
+			void this.flushActiveDescription(entryId);
+		}, DRAFT_SAVE_DEBOUNCE_MS);
+	}
+
+	clearActiveDescriptionDraft(entryId?: string) {
+		if (entryId && this.activeDraft && this.activeDraft.id !== entryId) return;
+		this.clearActiveDraftTimer();
+		this.activeDraft = null;
+		this.updateDocumentTitle();
+	}
+
+	flushActiveDescription(entryId?: string): Promise<TimeEntry | null> {
+		const draft = this.activeDraft;
+		if (!draft) return Promise.resolve(null);
+		if (entryId && draft.id !== entryId) return Promise.resolve(null);
+		this.clearActiveDraftTimer();
+		this.activeDraft = null;
+		const live = this.findEntry(draft.id);
+		if (!live || live.endMs !== null || !this.host.canEdit) {
+			this.updateDocumentTitle();
+			return Promise.resolve(null);
+		}
+		const clean = draft.text.trim();
+		if (clean === live.description) {
+			this.updateDocumentTitle();
+			return Promise.resolve(live);
+		}
+		return this.updateEntry(live, { description: clean });
+	}
+
 	private syncTickerAndTitle() {
 		const running = this.runningEntries.length > 0 || this.intervalRunning;
 		if (running && !this.tickTimer) {
@@ -171,7 +304,7 @@ export class TimeTrackerStore {
 		const active = this.activeEntry;
 		if (active) {
 			const clock = formatTimerClock(entryDurationMs(active, this.nowMs));
-			const label = active.description || active.project || 'Timer';
+			const label = this.activeDisplayDescription || active.project || 'Timer';
 			document.title = `${clock} · ${label} — ${this.defaultDocumentTitle}`;
 		} else if (document.title !== this.defaultDocumentTitle) {
 			document.title = this.defaultDocumentTitle;
@@ -184,7 +317,7 @@ export class TimeTrackerStore {
 			if (typeof document !== 'undefined' && document.hidden) return;
 			this.nowMs = Date.now();
 			this.updateDocumentTitle();
-			if (this.loaded) void this.refresh({ silent: true });
+			if (this.loaded && this.activeWrites === 0) void this.refresh({ silent: true });
 		};
 		document.addEventListener('visibilitychange', onWake);
 		window.addEventListener('focus', onWake);
@@ -207,15 +340,18 @@ export class TimeTrackerStore {
 			ev.kind === 'preferences.update' &&
 			(ev.item_id === TIME_PROJECTS_PREF_KEY || ev.item_id === INTERVAL_TIMER_PREF_KEY);
 		if (!isTimeEvent && !isPrefEvent) return;
+		if (ev.revision && this.localRevisions.has(ev.revision)) return;
 		if (this.activeWrites > 0) {
-			this.pendingRemoteRefresh = true;
+			if (isTimeEvent) this.pendingRemoteOnlyProjects = false;
+			if (ev.revision) this.pendingRemoteRevisions.add(ev.revision);
+			else this.pendingRemoteUnknown = true;
 			return;
 		}
 		void this.refresh({ silent: true, onlyProjects: isPrefEvent && !isTimeEvent });
 	}
 
 	handleReconnect() {
-		if (this.loaded) {
+		if (this.loaded && this.activeWrites === 0) {
 			void this.refresh({ silent: true });
 		}
 	}
@@ -228,6 +364,7 @@ export class TimeTrackerStore {
 		if (!options.onlyProjects) this.loadAbort = ctrl;
 		if (!options.silent && !this.loaded) this.loading = true;
 		this.error = null;
+		const startEpoch = this.writeEpoch;
 
 		try {
 			const tasks: Promise<void>[] = [];
@@ -237,10 +374,13 @@ export class TimeTrackerStore {
 						.getCollectionItems(TIME_STREAM_ID, { limit: PAGE_LIMIT }, ctrl.signal)
 						.then((page) => {
 							if (ctrl.signal.aborted) return;
+							// Never let an older refresh overwrite newer local optimistic writes.
+							if (this.activeWrites > 0 || this.writeEpoch !== startEpoch) return;
 							const parsed = (page.items || [])
 								.map(parseTimeEntry)
 								.filter((e): e is TimeEntry => e !== null)
 								.sort((a, b) => b.startMs - a.startMs || a.id.localeCompare(b.id));
+							this.committedEntries = new Map(parsed.map((e) => [e.id, e]));
 							this.entries = parsed;
 							this.nextCursor = page.next_cursor ?? null;
 							this.loaded = true;
@@ -288,8 +428,15 @@ export class TimeTrackerStore {
 			const incoming = (page.items || [])
 				.map(parseTimeEntry)
 				.filter((e): e is TimeEntry => e !== null);
+			for (const entry of incoming) {
+				if (!this.committedEntries.has(entry.id)) {
+					this.committedEntries.set(entry.id, entry);
+				}
+			}
 			const byId = new Map(this.entries.map((e) => [e.id, e]));
-			for (const entry of incoming) byId.set(entry.id, entry);
+			for (const entry of incoming) {
+				if (!byId.has(entry.id)) byId.set(entry.id, entry);
+			}
 			this.entries = [...byId.values()].sort((a, b) => b.startMs - a.startMs || a.id.localeCompare(b.id));
 			this.nextCursor = page.next_cursor ?? null;
 			this.syncTickerAndTitle();
@@ -332,19 +479,32 @@ export class TimeTrackerStore {
 		this.syncTickerAndTitle();
 	}
 
-	private async runWrite<T>(fn: () => Promise<T>): Promise<T> {
+	private enqueueWrite<T>(fn: () => Promise<T>): Promise<T> {
 		this.activeWrites++;
+		this.writeEpoch++;
 		this.busy = true;
-		try {
-			return await fn();
-		} finally {
+		const run = this.writeQueue.then(fn, fn);
+		this.writeQueue = run.then(
+			() => undefined,
+			() => undefined
+		);
+		return run.finally(() => {
+			this.writeEpoch++;
 			this.activeWrites = Math.max(0, this.activeWrites - 1);
 			this.busy = this.activeWrites > 0;
-			if (this.activeWrites === 0 && this.pendingRemoteRefresh) {
-				this.pendingRemoteRefresh = false;
-				void this.refresh({ silent: true });
+			if (this.activeWrites === 0) {
+				for (const rev of this.localRevisions) {
+					this.pendingRemoteRevisions.delete(rev);
+				}
+				if (this.pendingRemoteUnknown || this.pendingRemoteRevisions.size > 0) {
+					const onlyProjects = this.pendingRemoteOnlyProjects;
+					this.pendingRemoteUnknown = false;
+					this.pendingRemoteRevisions.clear();
+					this.pendingRemoteOnlyProjects = true;
+					void this.refresh({ silent: true, onlyProjects });
+				}
 			}
-		}
+		});
 	}
 
 	async startTimer(input: StartTimerInput = {}): Promise<TimeEntry | null> {
@@ -352,106 +512,204 @@ export class TimeTrackerStore {
 		const def = this.host.streamsById.get(TIME_STREAM_ID);
 		if (!def) return null;
 
-		return this.runWrite(async () => {
-			const nowISO = new Date().toISOString();
-			const startISO = input.startISO || nowISO;
-			const startMs = Date.parse(startISO);
-			if (!Number.isFinite(startMs)) throw new Error('Invalid start time');
+		// Flush any unsaved active title onto the write queue BEFORE stopping the running entry.
+		if (this.activeDraft) {
+			void this.flushActiveDescription().catch(() => {});
+		}
 
-			const description = (input.description ?? '').trim();
-			const project = (input.project ?? '').trim();
-			const projectColor = this.resolveProjectColor(project, input.projectColor);
-			const body = input.body ?? '';
+		const nowISO = new Date().toISOString();
+		const startISO = input.startISO || nowISO;
+		const startMs = Date.parse(startISO);
+		if (!Number.isFinite(startMs)) throw new Error('Invalid start time');
 
-			// Stop any running timers first (Toggl behavior: one active timer at a time)
-			const toStop = [...this.runningEntries];
-			const snapshot = [...this.entries];
+		const description = (input.description ?? '').trim();
+		const project = (input.project ?? '').trim();
+		const projectColor = this.resolveProjectColor(project, input.projectColor);
+		const body = input.body ?? '';
 
-			const newId = createStableItemId(TIME_STREAM_ID);
-			const optimisticItem: AuthoredItem = {
-				id: newId,
-				stream_id: TIME_STREAM_ID,
-				definition_version: def.definition_version,
-				definition_revision: def.revision,
-				revision: 'pending',
-				fields: this.buildFields({
-					description,
-					startISO,
-					endISO: null,
-					project,
-					projectColor
-				}),
-				body,
-				created_at: nowISO,
-				updated_at: nowISO,
-				deleted: false,
-				sync_status: 'saved-locally',
-				source_owned: false,
-				protected: false
-			};
-			const optimisticEntry = parseTimeEntry(optimisticItem)!;
+		// Stop any running timers first (Toggl behavior: one active timer at a time)
+		const toStop = [...this.runningEntries];
+		const toStopSeqs = new Map<string, number>();
+		for (const r of toStop) {
+			this.queuedFieldUpdates.delete(r.id);
+			toStopSeqs.set(r.id, this.bumpEntrySeq(r.id));
+		}
 
-			// Optimistically update running state immediately (0ms UI latency)
-			const stopMs = startMs;
+		const newId = createStableItemId(TIME_STREAM_ID);
+		const newSeq = this.bumpEntrySeq(newId);
+		const optimisticItem: AuthoredItem = {
+			id: newId,
+			stream_id: TIME_STREAM_ID,
+			definition_version: def.definition_version,
+			definition_revision: def.revision,
+			revision: 'pending',
+			fields: this.buildFields({
+				description,
+				startISO,
+				endISO: null,
+				project,
+				projectColor
+			}),
+			body,
+			created_at: nowISO,
+			updated_at: nowISO,
+			deleted: false,
+			sync_status: 'saved-locally',
+			source_owned: false,
+			protected: false
+		};
+		const optimisticEntry = parseTimeEntry(optimisticItem)!;
 
-			this.entries = [
-				optimisticEntry,
-				...this.entries.map((entry) => {
-					if (!toStop.some((r) => r.id === entry.id)) return entry;
-					const clampedEnd = Math.max(entry.startMs, stopMs);
-					const clampedISO = new Date(clampedEnd).toISOString();
-					return { ...entry, endMs: clampedEnd, endISO: clampedISO };
-				})
-			].sort((a, b) => b.startMs - a.startMs || a.id.localeCompare(b.id));
-			this.nowMs = Date.now();
-			this.syncTickerAndTitle();
+		// Optimistically update running state immediately (0ms UI latency)
+		const stopMs = startMs;
+		this.entries = [
+			optimisticEntry,
+			...this.entries.map((entry) => {
+				if (!toStopSeqs.has(entry.id)) return entry;
+				const clampedEnd = Math.max(entry.startMs, stopMs);
+				const clampedISO = new Date(clampedEnd).toISOString();
+				return { ...entry, endMs: clampedEnd, endISO: clampedISO };
+			})
+		].sort((a, b) => b.startMs - a.startMs || a.id.localeCompare(b.id));
+		this.nowMs = Date.now();
+		this.syncTickerAndTitle();
 
+		return this.enqueueWrite(async () => {
 			try {
 				const { items } = await this.host.api.timer('start', {
-					id: newId, title: description, project, project_color: projectColor, start_time: startISO, body
+					id: newId,
+					title: description,
+					project,
+					project_color: projectColor,
+					start_time: startISO,
+					body
 				});
 				let committed: TimeEntry | null = null;
+				const revisions: string[] = [];
 				for (const item of items) {
+					if (item.revision) {
+						this.rememberLocalRevision(item.revision);
+						revisions.push(item.revision);
+					}
 					const entry = parseTimeEntry(item);
-					if (entry) this.upsertEntry(entry);
+					if (entry) {
+						const seq = item.id === newId ? newSeq : toStopSeqs.get(item.id);
+						this.commitServerEntry(entry, seq);
+					}
 					if (item.id === newId) committed = entry;
 				}
 				if (!committed) throw new Error('Could not start timer');
-				this.host.onTimeMutation();
+				this.host.onTimeMutation(revisions);
 				return committed;
 			} catch (err) {
-				this.entries = snapshot;
-				this.syncTickerAndTitle();
+				this.rollbackEntry(newId, newSeq);
+				for (const [stopId, stopSeq] of toStopSeqs) {
+					this.rollbackEntry(stopId, stopSeq);
+				}
 				this.host.notify(this.host.describeError(err), 'error');
 				throw err;
 			}
 		});
 	}
 
-	async stopTimer(target?: TimeEntry, explicitEndISO?: string): Promise<TimeEntry | null> {
-		const entry = target ?? this.activeEntry;
-		if (!entry || !this.host.canEdit) return null;
+	async stopTimer(
+		target?: TimeEntry,
+		explicitEndISO?: string,
+		overrides?: { description?: string }
+	): Promise<TimeEntry | null> {
+		const rawEntry = target ?? this.activeEntry;
+		if (!rawEntry || !this.host.canEdit) return null;
+		const entry = this.findEntry(rawEntry.id) ?? rawEntry;
+		if (entry.endMs !== null) return entry;
 
-		return this.runWrite(async () => {
-			const parsedExplicit = explicitEndISO ? Date.parse(explicitEndISO) : NaN;
-			const endMs = Math.max(
-				entry.startMs,
-				Number.isFinite(parsedExplicit) ? parsedExplicit : Date.now()
-			);
-			const endISO = new Date(endMs).toISOString();
-			const snapshot = [...this.entries];
+		// Consume any pending unsaved title draft for this running entry atomically.
+		let explicitDescription = overrides?.description;
+		if (this.activeDraft?.id === entry.id) {
+			if (explicitDescription === undefined) {
+				explicitDescription = this.activeDraft.text;
+			}
+			this.clearActiveDescriptionDraft(entry.id);
+		}
+		const nextDescription =
+			explicitDescription !== undefined ? explicitDescription.trim() : entry.description;
+		const titleChanged = nextDescription !== entry.description;
 
-			this.upsertEntry({ ...entry, endMs, endISO });
+		const parsedExplicit = explicitEndISO ? Date.parse(explicitEndISO) : NaN;
+		const endMs = Math.max(
+			entry.startMs,
+			Number.isFinite(parsedExplicit) ? parsedExplicit : Date.now()
+		);
+		const endISO = new Date(endMs).toISOString();
+
+		this.queuedFieldUpdates.delete(entry.id);
+		const mySeq = this.bumpEntrySeq(entry.id);
+		this.upsertEntry({
+			...entry,
+			description: nextDescription,
+			endMs,
+			endISO
+		});
+
+		return this.enqueueWrite(async () => {
 			try {
+				let rev = this.latestRevisionFor(entry.id, entry.revision);
+				const revisions: string[] = [];
+
+				// POST /api/v1/timer/stop omits empty cmd.title so widgets don't clear titles.
+				// Only when the user explicitly cleared a non-empty title right before stopping
+				// do we clear it first; every other stop (including new/edited names) is 1 atomic call!
+				const committedDesc = this.committedEntries.get(entry.id)?.description ?? entry.description;
+				const needsTitleClear = nextDescription === '' && committedDesc !== '';
+				const sendTitleOnStop = nextDescription !== '' && (titleChanged || nextDescription !== committedDesc);
+
+				if (needsTitleClear) {
+					const base = this.committedEntries.get(entry.id) ?? entry;
+					const clearOpId = createOperationId();
+					this.rememberLocalRevision(clearOpId);
+					const clearRes = await this.host.submitOperation({
+						id: clearOpId,
+						kind: 'item.update',
+						item_id: entry.id,
+						base_revision: rev,
+						silent: true,
+						payload: {
+							fields: this.buildFields({
+								description: '',
+								startISO: base.startISO,
+								endISO: null,
+								project: base.project,
+								projectColor: base.projectColor
+							}),
+							body: base.body
+						}
+					});
+					if (clearRes.revision) {
+						rev = clearRes.revision;
+						this.rememberLocalRevision(rev);
+						revisions.push(rev);
+					}
+					if (clearRes.item) {
+						const parsedCleared = parseTimeEntry(clearRes.item);
+						if (parsedCleared) this.committedEntries.set(parsedCleared.id, parsedCleared);
+					}
+				}
+
 				const { items } = await this.host.api.timer('stop', {
-					id: entry.id, revision: entry.revision, end_time: endISO
+					id: entry.id,
+					revision: rev,
+					end_time: endISO,
+					...(sendTitleOnStop ? { title: nextDescription } : {})
 				});
 				const [item] = items;
 				if (item) {
+					if (item.revision) {
+						this.rememberLocalRevision(item.revision);
+						revisions.push(item.revision);
+					}
 					const committed = parseTimeEntry(item);
 					if (committed) {
-						this.upsertEntry(committed);
-						this.host.onTimeMutation();
+						this.commitServerEntry(committed, mySeq);
+						this.host.onTimeMutation(revisions);
 						if (explicitEndISO) {
 							this.host.notify(`Stopped at ${formatTimeOfDay(committed.endMs ?? endMs)}`, 'neutral');
 						}
@@ -460,8 +718,7 @@ export class TimeTrackerStore {
 				}
 				return null;
 			} catch (err) {
-				this.entries = snapshot;
-				this.syncTickerAndTitle();
+				this.rollbackEntry(entry.id, mySeq);
 				this.host.notify(this.host.describeError(err), 'error');
 				throw err;
 			}
@@ -480,70 +737,129 @@ export class TimeTrackerStore {
 	async updateEntry(entry: TimeEntry, patch: UpdateEntryInput): Promise<TimeEntry | null> {
 		if (!this.host.canEdit) return null;
 
-		return this.runWrite(async () => {
-			const description = patch.description !== undefined ? patch.description.trim() : entry.description;
-			const project = patch.project !== undefined ? patch.project.trim() : entry.project;
-			const projectColor = project
-				? this.resolveProjectColor(project, patch.projectColor ?? (project === entry.project ? entry.projectColor : undefined))
-				: '';
-			const startISO = patch.startISO !== undefined ? patch.startISO : entry.startISO;
-			const endISO = patch.endISO !== undefined ? patch.endISO : entry.endISO;
-			const body = patch.body !== undefined ? patch.body : entry.body;
+		const current = this.findEntry(entry.id) ?? entry;
+		if (patch.description !== undefined && this.activeDraft?.id === entry.id) {
+			this.clearActiveDescriptionDraft(entry.id);
+		}
 
-			const startMs = Date.parse(startISO);
-			const endMs = endISO ? Date.parse(endISO) : null;
-			if (!Number.isFinite(startMs)) throw new Error('Invalid start time');
-			if (endMs !== null && (!Number.isFinite(endMs) || endMs < startMs)) {
-				throw new Error('End time must follow start time');
+		const description = patch.description !== undefined ? patch.description.trim() : current.description;
+		const project = patch.project !== undefined ? patch.project.trim() : current.project;
+		const projectColor = project
+			? this.resolveProjectColor(
+					project,
+					patch.projectColor ?? (project === current.project ? current.projectColor : undefined)
+				)
+			: '';
+		const startISO = patch.startISO !== undefined ? patch.startISO : current.startISO;
+		const endISO = patch.endISO !== undefined ? patch.endISO : current.endISO;
+		const body = patch.body !== undefined ? patch.body : current.body;
+
+		const startMs = Date.parse(startISO);
+		const endMs = endISO ? Date.parse(endISO) : null;
+		if (!Number.isFinite(startMs)) throw new Error('Invalid start time');
+		if (endMs !== null && (!Number.isFinite(endMs) || endMs < startMs)) {
+			throw new Error('End time must follow start time');
+		}
+
+		const mySeq = this.bumpEntrySeq(current.id);
+		const optimistic: TimeEntry = {
+			...current,
+			description,
+			project,
+			projectColor,
+			startISO,
+			startMs,
+			endISO,
+			endMs,
+			body
+		};
+		this.upsertEntry(optimistic);
+
+		// Coalesce rapid unstarted updates for the same entry into one network request.
+		const existingQueued = this.queuedFieldUpdates.get(current.id);
+		if (existingQueued) {
+			existingQueued.patch = { ...existingQueued.patch, ...patch };
+			existingQueued.seq = mySeq;
+			return existingQueued.promise;
+		}
+
+		const queued: QueuedFieldUpdate = {
+			patch: { ...patch },
+			seq: mySeq,
+			promise: Promise.resolve(null)
+		};
+		this.queuedFieldUpdates.set(current.id, queued);
+
+		queued.promise = this.enqueueWrite(async () => {
+			if (this.queuedFieldUpdates.get(current.id) === queued) {
+				this.queuedFieldUpdates.delete(current.id);
 			}
+			const mergedPatch = queued.patch;
+			const finalSeq = queued.seq;
 
-			const snapshot = [...this.entries];
-			const optimistic: TimeEntry = {
-				...entry,
-				description,
-				project,
-				projectColor,
-				startISO,
-				startMs,
-				endISO,
-				endMs,
-				body
-			};
-			this.upsertEntry(optimistic);
+			// If this entry was already deleted optimistically while queued, skip the stale update.
+			if (!this.findEntry(current.id)) return null;
+
+			// Merge onto the latest server-committed state (not later optimistic mutations
+			// such as a queued stopTimer's end_time) so each queued step stays conflict-free.
+			const base = this.committedEntries.get(current.id) ?? current;
+
+			const finalDesc =
+				mergedPatch.description !== undefined ? mergedPatch.description.trim() : base.description;
+			const finalProj =
+				mergedPatch.project !== undefined ? mergedPatch.project.trim() : base.project;
+			const finalColor = finalProj
+				? this.resolveProjectColor(
+						finalProj,
+						mergedPatch.projectColor ??
+							(finalProj === base.project ? base.projectColor : undefined)
+					)
+				: '';
+			const finalStartISO =
+				mergedPatch.startISO !== undefined ? mergedPatch.startISO : base.startISO;
+			const finalEndISO =
+				mergedPatch.endISO !== undefined ? mergedPatch.endISO : base.endISO;
+			const finalBody = mergedPatch.body !== undefined ? mergedPatch.body : base.body;
+
+			const baseRev = this.latestRevisionFor(current.id, base.revision);
+			const opId = createOperationId();
+			this.rememberLocalRevision(opId);
 
 			try {
 				const res = await this.host.submitOperation({
+					id: opId,
 					kind: 'item.update',
-					item_id: entry.id,
-					base_revision: entry.revision,
+					item_id: current.id,
+					base_revision: baseRev,
 					silent: true,
 					payload: {
 						fields: this.buildFields({
-							description,
-							startISO,
-							endISO,
-							project,
-							projectColor
+							description: finalDesc,
+							startISO: finalStartISO,
+							endISO: finalEndISO,
+							project: finalProj,
+							projectColor: finalColor
 						}),
-						body
+						body: finalBody
 					}
 				});
 				if (res.item) {
 					const committed = parseTimeEntry(res.item);
 					if (committed) {
-						this.upsertEntry(committed);
-						this.host.onTimeMutation();
+						this.commitServerEntry(committed, finalSeq);
+						this.host.onTimeMutation([committed.revision]);
 						return committed;
 					}
 				}
 				return null;
 			} catch (err) {
-				this.entries = snapshot;
-				this.syncTickerAndTitle();
+				this.rollbackEntry(current.id, finalSeq);
 				this.host.notify(this.host.describeError(err), 'error');
 				throw err;
 			}
 		});
+
+		return queued.promise;
 	}
 
 	async addManualEntry(input: ManualEntryInput): Promise<TimeEntry | null> {
@@ -557,67 +873,103 @@ export class TimeTrackerStore {
 			throw new Error('End time must follow start time');
 		}
 
-		return this.runWrite(async () => {
-			const nowISO = new Date().toISOString();
-			const description = (input.description ?? '').trim();
-			const project = (input.project ?? '').trim();
-			const projectColor = this.resolveProjectColor(project, input.projectColor);
-			const body = input.body ?? '';
-			const newId = createStableItemId(TIME_STREAM_ID);
+		const nowISO = new Date().toISOString();
+		const description = (input.description ?? '').trim();
+		const project = (input.project ?? '').trim();
+		const projectColor = this.resolveProjectColor(project, input.projectColor);
+		const body = input.body ?? '';
+		const newId = createStableItemId(TIME_STREAM_ID);
+		const mySeq = this.bumpEntrySeq(newId);
 
-			const fields = this.buildFields({
-				description,
-				startISO: input.startISO,
-				endISO: input.endISO,
-				project,
-				projectColor
-			});
+		const fields = this.buildFields({
+			description,
+			startISO: input.startISO,
+			endISO: input.endISO,
+			project,
+			projectColor
+		});
 
-			const res = await this.host.submitOperation({
-				kind: 'item.create',
-				item_id: newId,
-				base_revision: '',
-				silent: true,
-				edited_at: nowISO,
-				payload: {
-					stream_id: TIME_STREAM_ID,
-					definition_version: def.definition_version,
-					...(def.revision ? { definition_revision: def.revision } : {}),
-					fields,
-					body
+		const optimisticItem: AuthoredItem = {
+			id: newId,
+			stream_id: TIME_STREAM_ID,
+			definition_version: def.definition_version,
+			definition_revision: def.revision,
+			revision: 'pending',
+			fields,
+			body,
+			created_at: nowISO,
+			updated_at: nowISO,
+			deleted: false,
+			sync_status: 'saved-locally',
+			source_owned: false,
+			protected: false
+		};
+		const optimisticEntry = parseTimeEntry(optimisticItem)!;
+		this.upsertEntry(optimisticEntry);
+
+		return this.enqueueWrite(async () => {
+			const opId = createOperationId();
+			this.rememberLocalRevision(opId);
+			try {
+				const res = await this.host.submitOperation({
+					id: opId,
+					kind: 'item.create',
+					item_id: newId,
+					base_revision: '',
+					silent: true,
+					edited_at: nowISO,
+					payload: {
+						stream_id: TIME_STREAM_ID,
+						definition_version: def.definition_version,
+						...(def.revision ? { definition_revision: def.revision } : {}),
+						fields,
+						body
+					}
+				});
+				if (!res.item) throw new Error('Could not add time entry');
+				const committed = parseTimeEntry(res.item);
+				if (committed) {
+					this.commitServerEntry(committed, mySeq);
+					this.host.onTimeMutation([committed.revision]);
+					this.host.notify('Time entry added', 'success');
+					return committed;
 				}
-			});
-			if (!res.item) throw new Error('Could not add time entry');
-			const committed = parseTimeEntry(res.item);
-			if (committed) {
-				this.upsertEntry(committed);
-				this.host.onTimeMutation();
-				this.host.notify('Time entry added', 'success');
-				return committed;
+				return null;
+			} catch (err) {
+				this.rollbackEntry(newId, mySeq);
+				this.host.notify(this.host.describeError(err), 'error');
+				throw err;
 			}
-			return null;
 		});
 	}
 
 	async deleteEntry(entry: TimeEntry): Promise<void> {
 		if (!this.host.canEdit) return;
-		return this.runWrite(async () => {
-			const snapshot = [...this.entries];
-			this.entries = this.entries.filter((e) => e.id !== entry.id);
-			this.syncTickerAndTitle();
+		if (this.activeDraft?.id === entry.id) {
+			this.clearActiveDescriptionDraft(entry.id);
+		}
+		this.queuedFieldUpdates.delete(entry.id);
+		const mySeq = this.bumpEntrySeq(entry.id);
+		this.entries = this.entries.filter((e) => e.id !== entry.id);
+		this.syncTickerAndTitle();
 
+		return this.enqueueWrite(async () => {
+			const baseRev = this.latestRevisionFor(entry.id, entry.revision);
+			const opId = createOperationId();
+			this.rememberLocalRevision(opId);
 			try {
 				await this.host.submitOperation({
+					id: opId,
 					kind: 'item.delete',
 					item_id: entry.id,
-					base_revision: entry.revision,
+					base_revision: baseRev,
 					silent: true,
 					payload: { confirmed: true }
 				});
-				this.host.onTimeMutation();
+				this.committedEntries.delete(entry.id);
+				this.host.onTimeMutation([opId]);
 			} catch (err) {
-				this.entries = snapshot;
-				this.syncTickerAndTitle();
+				this.rollbackEntry(entry.id, mySeq);
 				this.host.notify(this.host.describeError(err), 'error');
 				throw err;
 			}
@@ -642,18 +994,24 @@ export class TimeTrackerStore {
 	}
 
 	private async persistProjects(projects: TimeProject[]) {
-		return this.runWrite(async () => {
-			const previous = this.savedProjects;
-			this.savedProjects = projects;
+		const previous = this.savedProjects;
+		this.savedProjects = projects;
+		return this.enqueueWrite(async () => {
+			const opId = createOperationId();
+			this.rememberLocalRevision(opId);
 			try {
 				const res = await this.host.submitOperation({
+					id: opId,
 					kind: 'preferences.update',
 					item_id: TIME_PROJECTS_PREF_KEY,
 					base_revision: this.savedProjectsRevision,
 					silent: true,
 					payload: { projects }
 				});
-				if (res.revision) this.savedProjectsRevision = res.revision;
+				if (res.revision) {
+					this.savedProjectsRevision = res.revision;
+					this.rememberLocalRevision(res.revision);
+				}
 			} catch (err) {
 				this.savedProjects = previous;
 				this.host.notify(this.host.describeError(err), 'error');
@@ -685,13 +1043,16 @@ export class TimeTrackerStore {
 		};
 
 		this.intervalBusy = true;
+		this.intervalTimer = next;
+		this.nowMs = Date.now();
+		this.syncTickerAndTitle();
 		try {
-			await this.runWrite(async () => {
-				this.intervalTimer = next;
-				this.nowMs = Date.now();
-				this.syncTickerAndTitle();
+			await this.enqueueWrite(async () => {
+				const opId = createOperationId();
+				this.rememberLocalRevision(opId);
 				try {
 					const res = await this.host.submitOperation({
+						id: opId,
 						kind: 'preferences.update',
 						item_id: INTERVAL_TIMER_PREF_KEY,
 						base_revision: this.intervalTimerRevision,
@@ -704,7 +1065,10 @@ export class TimeTrackerStore {
 							started_at: next.startedAt
 						}
 					});
-					if (res.revision) this.intervalTimerRevision = res.revision;
+					if (res.revision) {
+						this.intervalTimerRevision = res.revision;
+						this.rememberLocalRevision(res.revision);
+					}
 				} catch (err) {
 					this.intervalTimer = prev;
 					this.syncTickerAndTitle();
@@ -728,11 +1092,20 @@ export class TimeTrackerStore {
 	reset() {
 		this.loadAbort?.abort();
 		this.loadAbort = null;
+		this.clearActiveDraftTimer();
+		this.activeDraft = null;
 		if (this.tickTimer) {
 			clearInterval(this.tickTimer);
 			this.tickTimer = null;
 		}
 		this.entries = [];
+		this.committedEntries.clear();
+		this.entryMutationSeq.clear();
+		this.queuedFieldUpdates.clear();
+		this.localRevisions.clear();
+		this.pendingRemoteRevisions.clear();
+		this.pendingRemoteUnknown = false;
+		this.pendingRemoteOnlyProjects = true;
 		this.savedProjects = [];
 		this.savedProjectsRevision = '';
 		this.intervalTimer = defaultIntervalTimer();
@@ -743,7 +1116,6 @@ export class TimeTrackerStore {
 		this.loading = false;
 		this.loadingMore = false;
 		this.error = null;
-		this.pendingRemoteRefresh = false;
 		this.updateDocumentTitle();
 	}
 
@@ -754,6 +1126,7 @@ export class TimeTrackerStore {
 	destroy() {
 		this.loadAbort?.abort();
 		this.loadAbort = null;
+		this.clearActiveDraftTimer();
 		if (this.tickTimer) {
 			clearInterval(this.tickTimer);
 			this.tickTimer = null;

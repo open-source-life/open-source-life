@@ -18,6 +18,7 @@
 	let inputEl: HTMLInputElement | undefined = $state();
 
 	const activeTimer = $derived(appStore.timeTracker.activeEntry);
+	const activeTitle = $derived(appStore.timeTracker.activeDisplayDescription);
 	const intervalRunning = $derived(appStore.timeTracker.intervalRunning);
 	const canStart = $derived(appStore.canEdit && appStore.streamsById.has(TIME_STREAM_ID));
 	const visible = $derived(Boolean(activeTimer) || canStart);
@@ -42,7 +43,7 @@
 	}
 
 	async function startStopwatch(startISO?: string) {
-		if (!canStart || appStore.timeTracker.busy) return;
+		if (!canStart) return;
 		const nextDescription = description.trim();
 		description = '';
 		inputFocused = false;
@@ -56,7 +57,7 @@
 	}
 
 	async function applySuggestion(entry: TimeEntry) {
-		if (!canStart || appStore.timeTracker.busy) return;
+		if (!canStart) return;
 		description = '';
 		inputFocused = false;
 		suggestionsDismissed = true;
@@ -91,8 +92,8 @@
 				<button
 					type="button"
 					class="timer-active-open"
-					aria-label={`Active timer: ${activeTimer.description || activeTimer.project || 'Timer'} ${formatTimerClock(appStore.timeTracker.elapsedMs)}`}
-					title={`${activeTimer.description || activeTimer.project || 'Active timer'} — click to open and edit title`}
+					aria-label={`Active timer: ${activeTitle || activeTimer.project || 'Timer'} ${formatTimerClock(appStore.timeTracker.elapsedMs)}`}
+					title={`${activeTitle || activeTimer.project || 'Active timer'} — click to open and edit title`}
 					onclick={openTimeTracker}
 				>
 					<span
@@ -101,10 +102,10 @@
 						aria-hidden="true"
 					></span>
 					<span class="timer-active-meta">
-						<span class="timer-active-title" class:is-untitled={!activeTimer.description && !activeTimer.project}>
-							{activeTimer.description || activeTimer.project || 'Tap to name…'}
+						<span class="timer-active-title" class:is-untitled={!activeTitle && !activeTimer.project}>
+							{activeTitle || activeTimer.project || 'Tap to name…'}
 						</span>
-						{#if activeTimer.description && activeTimer.project}
+						{#if activeTitle && activeTimer.project}
 							<span class="timer-active-project">{activeTimer.project}</span>
 						{/if}
 					</span>
@@ -115,7 +116,6 @@
 						mode="stop"
 						entry={activeTimer}
 						nowMs={appStore.timeTracker.nowMs}
-						disabled={appStore.timeTracker.busy}
 						ariaLabel="Stop active timer"
 						onCommit={(endISO) => void appStore.timeTracker.stopTimer(activeTimer, endISO)}
 					>
@@ -186,7 +186,6 @@
 					placeholder="Start stopwatch…"
 					autocomplete="off"
 					enterkeyhint="go"
-					disabled={appStore.timeTracker.busy}
 					oninput={() => {
 						suggestionsDismissed = false;
 						selectedIdx = -1;
@@ -197,17 +196,14 @@
 						suggestionsDismissed = false;
 					}}
 					onblur={() => {
-						setTimeout(() => {
-							inputFocused = false;
-							selectedIdx = -1;
-						}, 140);
+						inputFocused = false;
+						selectedIdx = -1;
 					}}
 				/>
 				<TimerTimeAction
 					mode="start"
 					nowMs={appStore.timeTracker.nowMs}
 					lastEndMs={appStore.timeTracker.lastEntryEndMs}
-					disabled={appStore.timeTracker.busy}
 					buttonClass="timer-action-btn"
 					ariaLabel="Start stopwatch"
 					title="Start stopwatch — hold for earlier start time"

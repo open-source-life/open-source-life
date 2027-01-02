@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick, type Snippet } from 'svelte';
+	import { onDestroy, tick, type Snippet } from 'svelte';
 	import { canHandleKey, consumeKey, popoverKeyboard } from '../keyboard';
 	import { springIn } from '../motion';
 	import { popoverLifecycle } from '../popover-lifecycle';
@@ -15,6 +15,7 @@
 		type TimeEntry
 	} from '../time-tracking';
 	import Icon from './Icon.svelte';
+	import TimePicker from './TimePicker.svelte';
 
 	interface Props {
 		mode: 'start' | 'stop';
@@ -62,7 +63,6 @@
 	let anchorEl: HTMLDivElement | undefined = $state();
 	let buttonEl: HTMLButtonElement | undefined = $state();
 	let popoverEl: HTMLDivElement | undefined = $state();
-	let customInputEl: HTMLInputElement | undefined = $state();
 
 	let holdCueTimer: ReturnType<typeof setTimeout> | null = null;
 	let holdOpenTimer: ReturnType<typeof setTimeout> | null = null;
@@ -72,32 +72,35 @@
 	let cleanupDrag: (() => void) | null = null;
 
 	const isStop = $derived(mode === 'stop');
-	const effectiveNowMs = $derived(isStop && entry ? Math.max(nowMs, entry.startMs) : nowMs);
+	const effectiveNowMs = $derived(open ? (isStop && entry ? Math.max(nowMs, entry.startMs) : nowMs) : 0);
 	const validLastEndMs = $derived(
-		!isStop && lastEndMs !== null && lastEndMs < effectiveNowMs ? lastEndMs : null
+		open && !isStop && lastEndMs !== null && lastEndMs < effectiveNowMs ? lastEndMs : null
 	);
 
 	const offsetOptions = $derived(
-		TIMER_TIME_OFFSETS_MIN.map((minutes) => {
-			const timeMs = isStop
-				? entry
-					? computeOffsetEndMs(entry.startMs, effectiveNowMs, minutes)
-					: null
-				: computeOffsetStartMs(effectiveNowMs, minutes);
-			return {
-				id: String(minutes),
-				minutes,
-				label: formatStopOffsetLabel(minutes),
-				timeMs,
-				timeText: timeMs !== null ? formatTimeOfDay(timeMs) : '—',
-				disabled: timeMs === null
-			};
-		})
+		open
+			? TIMER_TIME_OFFSETS_MIN.map((minutes) => {
+					const timeMs = isStop
+						? entry
+							? computeOffsetEndMs(entry.startMs, effectiveNowMs, minutes)
+							: null
+						: computeOffsetStartMs(effectiveNowMs, minutes);
+					return {
+						id: String(minutes),
+						minutes,
+						label: formatStopOffsetLabel(minutes),
+						timeMs,
+						timeText: timeMs !== null ? formatTimeOfDay(timeMs) : '—',
+						disabled: timeMs === null
+					};
+				})
+			: []
 	);
 
 	const previewId = $derived(holdDragging ? dragHoverId : pointerHoverId);
 
 	const headerPreview = $derived.by(() => {
+		if (!open) return '';
 		if (isStop && entry) {
 			if (previewId === 'now') {
 				return `Now · ${formatCompactDuration(Math.max(0, effectiveNowMs - entry.startMs))}`;
@@ -244,17 +247,17 @@
 	}
 
 	async function openCustomRow() {
+		customInput = formatTimeOfDay(effectiveNowMs || Date.now());
 		customOpen = true;
 		customError = '';
 		await tick();
 		updatePosition();
-		customInputEl?.focus({ preventScroll: true });
 	}
 
-	function submitCustom() {
+	function submitCustom(explicitValue?: string) {
 		if (disabled) return;
 		const resolved = resolveTimerClockInput(
-			customInput,
+			explicitValue ?? customInput,
 			Date.now(),
 			isStop && entry ? { minMs: entry.startMs, minError: 'Before timer start.' } : {}
 		);
@@ -352,15 +355,16 @@
 		}
 	}
 
-	onMount(() =>
-		popoverLifecycle({
+	$effect(() => {
+		if (!open) return;
+		return popoverLifecycle({
 			isOpen: () => open,
 			anchor: () => anchorEl,
 			popover: () => popoverEl,
 			dismiss: closePopover,
 			reposition: updatePosition
-		})
-	);
+		});
+	});
 
 	onDestroy(() => {
 		cancelPreHold();
@@ -493,17 +497,18 @@
 						submitCustom();
 					}}
 				>
-					<input
-						bind:this={customInputEl}
-						type="text"
-						class="input time-custom-input tabular"
-						aria-label={isStop ? 'Custom finish time or offset' : 'Custom start time or offset'}
-						placeholder="HH:MM or -12m"
-						autocomplete="off"
+					<TimePicker
 						bind:value={customInput}
-						oninput={() => {
+						size="sm"
+						{align}
+						autoOpen={true}
+						ariaLabel={isStop ? 'Custom finish time' : 'Custom start time'}
+						placeholder="HH:MM"
+						{disabled}
+						onchange={() => {
 							if (customError) customError = '';
 						}}
+						oncommit={(val) => submitCustom(val)}
 					/>
 					<button type="submit" class="btn btn-sm btn-primary time-custom-submit" {disabled}>
 						Set
@@ -787,16 +792,9 @@
 		gap: 6px;
 	}
 
-	.time-custom-input {
+	.time-custom-form :global(.tp-anchor) {
 		flex: 1;
 		min-width: 0;
-		height: 38px;
-		min-height: 38px;
-		padding: 0 10px;
-		background: var(--bg-card);
-		font-size: 14px;
-		user-select: text;
-		-webkit-user-select: text;
 	}
 
 	.time-custom-submit {

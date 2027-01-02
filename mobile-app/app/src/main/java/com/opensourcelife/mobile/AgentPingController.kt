@@ -36,7 +36,8 @@ import kotlin.math.roundToInt
  * user acknowledgement/dismissal.
  */
 object AgentPingController {
-    const val CHANNEL_ID = "agent_loud_ping"
+    const val CHANNEL_ID = "agent_ping_alerts"
+    private const val LEGACY_CHANNEL_ID = "agent_loud_ping"
     const val NOTIFICATION_ID = 1002
     const val ACTION_SELECT_OPTION = "com.opensourcelife.mobile.ping.SELECT_OPTION"
     const val ACTION_ACKNOWLEDGE = "com.opensourcelife.mobile.ping.ACKNOWLEDGE"
@@ -123,6 +124,9 @@ object AgentPingController {
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        // Replace legacy silent channel (sound=null, vibration=false) which Android/One UI
+        // classified as Silent and wearable bridges like Mi Fitness could suppress.
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
         val channel = NotificationChannel(
             CHANNEL_ID,
             context.getString(R.string.agent_ping_channel_name),
@@ -131,11 +135,14 @@ object AgentPingController {
             description = context.getString(R.string.agent_ping_channel_desc)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             setBypassDnd(true)
-            // Audio and vibration are driven directly via USAGE_ALARM so loud alerts cut through
-            // silent/vibrate mode and stop instantaneously on dismiss or cross-device cancel.
+            // Keep channel audio silent so our USAGE_ALARM crescendo preserves its 3s silent
+            // lead-in, while enabling a short channel vibration so Android/One UI classify the
+            // channel as alerting (not Silent) and wearable bridges like Mi Fitness forward it.
             setSound(null, null)
-            enableVibration(false)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 120L)
             enableLights(true)
+            setShowBadge(true)
         }
         manager.createNotificationChannel(channel)
     }
@@ -266,7 +273,7 @@ object AgentPingController {
         }
 
         ensureChannel(appContext)
-        postNotification(appContext, ping)
+        postNotification(appContext, ping, nowMs)
         notifyListeners(ping)
     }
 
@@ -341,7 +348,11 @@ object AgentPingController {
         }
     }
 
-    fun buildNotification(context: Context, ping: DevicePing): Notification {
+    fun buildNotification(
+        context: Context,
+        ping: DevicePing,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Notification {
         val fullScreenIntent = AgentPingActivity.createIntent(context, ping.id)
         val fullScreenPending = PendingIntent.getActivity(
             context,
@@ -353,23 +364,27 @@ object AgentPingController {
 
         val callerTitle = ping.caller.ifBlank { context.getString(R.string.app_name) }
         val promptText = ping.displayPrompt().ifBlank { context.getString(R.string.agent_ping_default_body) }
-        val category = if (ping.mode == DevicePing.MODE_PING) {
-            NotificationCompat.CATEGORY_ALARM
-        } else {
-            NotificationCompat.CATEGORY_CALL
-        }
+        val ticker = "$callerTitle — $promptText"
 
+        // Keep calling/timer alerts non-ongoing, non-local, and categorized as reminders so
+        // smartwatch & fitness band companion apps (e.g. Mi Fitness) forward every alert
+        // reliably instead of dropping FLAG_ONGOING_EVENT or non-telephony CATEGORY_CALL items.
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_agent_call)
             .setContentTitle(callerTitle)
             .setContentText(promptText)
+            .setTicker(ticker)
             .setStyle(NotificationCompat.BigTextStyle().bigText(promptText))
             .setColor(context.getColor(R.color.timer_notification_accent))
-            .setCategory(category)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true)
+            .setOngoing(false)
             .setAutoCancel(false)
+            .setLocalOnly(false)
+            .setOnlyAlertOnce(false)
+            .setShowWhen(true)
+            .setWhen(nowMs)
             .setContentIntent(fullScreenPending)
             .setFullScreenIntent(fullScreenPending, true)
             .setDeleteIntent(dismissPending)
@@ -392,11 +407,14 @@ object AgentPingController {
         return builder.build()
     }
 
-    private fun postNotification(context: Context, ping: DevicePing) {
+    private fun postNotification(context: Context, ping: DevicePing, nowMs: Long) {
         if (!canPostAlertNotifications(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         runCatching {
-            manager.notify(NOTIFICATION_ID, buildNotification(context, ping))
+            // Cancel first so Android always emits a fresh onNotificationPosted event to
+            // companion listeners (e.g. Mi Fitness) across repeated interval timer cycles.
+            manager.cancel(NOTIFICATION_ID)
+            manager.notify(NOTIFICATION_ID, buildNotification(context, ping, nowMs))
         }
     }
 
@@ -456,10 +474,12 @@ class AgentPingActionReceiver : BroadcastReceiver() {
 
 private class AndroidRingerPlayer : AgentPingController.RingerPlayer {
     private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var audioTrack: AudioTrack? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var vibrator: Vibrator? = null
+    private var delayedVibration: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var previousAlarmVolume: Int? = null
     private val stopFlag = AtomicBoolean(false)
@@ -632,13 +652,21 @@ private class AndroidRingerPlayer : AgentPingController.RingerPlayer {
         } ?: return
         if (!vib.hasVibrator()) return
         vibrator = vib
-        // Stay completely still during the 3s silent lead-in, then pulse gently in sync with the 2.4s chime.
-        val pattern = longArrayOf(AgentPingTone.SILENT_LEAD_IN_MS, 250L, 2_150L)
-        val effect = VibrationEffect.createWaveform(pattern, 1)
-        runCatching {
-            @Suppress("DEPRECATION")
-            vib.vibrate(effect, attrs)
+        // Delay repeating alarm vibration until the 3s silent lead-in finishes so it never
+        // collides with the initial notification channel vibration and stays in sync with the chime.
+        val task = Runnable {
+            synchronized(lock) {
+                if (stopFlag.get() || vibrator !== vib) return@synchronized
+                val pattern = longArrayOf(0L, 250L, 2_150L)
+                val effect = VibrationEffect.createWaveform(pattern, 0)
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(effect, attrs)
+                }
+            }
         }
+        delayedVibration = task
+        mainHandler.postDelayed(task, AgentPingTone.SILENT_LEAD_IN_MS)
     }
 
     private fun acquireWakeLockLocked(context: Context, timeoutMs: Long) {
@@ -662,6 +690,8 @@ private class AndroidRingerPlayer : AgentPingController.RingerPlayer {
         playbackThread?.interrupt()
         playbackThread = null
 
+        delayedVibration?.let { mainHandler.removeCallbacks(it) }
+        delayedVibration = null
         vibrator?.let { v -> runCatching { v.cancel() } }
         vibrator = null
 

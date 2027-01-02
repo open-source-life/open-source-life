@@ -194,6 +194,7 @@ export class AppStore {
 	drafts = $state<Record<string, ActiveDraft>>({});
 	private draftWarningRevisions = new Map<string, string>();
 	private localOperationIds = new Set<string>();
+	private handledTimeRevisions = new Set<string>();
 
 	// Sync, SSE, Notices
 	toasts = $state<ToastNotice[]>([]);
@@ -278,7 +279,7 @@ export class AppStore {
 			submitOperation: (params) => this.submitOperation(params),
 			notify: (msg, tone) => this.notify(msg, tone),
 			describeError: (err) => this.describeError(err),
-			onTimeMutation: () => this.refreshAfterMutation()
+			onTimeMutation: (revisions) => this.handleLocalTimeMutation(revisions)
 		});
 	}
 
@@ -586,6 +587,10 @@ export class AppStore {
 				this.timeTracker.handleSSEInvalidation(ev);
 				if (ev.stream_id === 'mood') void this.refreshLatestMood();
 				if (ev.kind === 'device.ping') this.pingRefreshSignal += 1;
+				if (ev.stream_id === 'time_entries' && ev.revision && this.handledTimeRevisions.delete(ev.revision)) {
+					void this.checkDraftUpdate(ev);
+					return;
+				}
 				this.scheduleInvalidation(ev.kind, ev.item_id, ev.stream_id);
 				void this.checkDraftUpdate(ev);
 			},
@@ -708,6 +713,7 @@ export class AppStore {
 		this.historicalDefs.clear();
 		this.draftWarningRevisions.clear();
 		this.localOperationIds.clear();
+		this.handledTimeRevisions.clear();
 		this.drafts = {};
 		this.timeTracker.resetOnSignOut();
 		if (this.bootstrap) {
@@ -1366,6 +1372,19 @@ export class AppStore {
 		}
 
 		return result;
+	}
+
+	private handleLocalTimeMutation(revisions: string[] = []) {
+		for (const rev of revisions) {
+			if (!rev) continue;
+			this.localOperationIds.add(rev);
+			this.handledTimeRevisions.add(rev);
+			if (this.handledTimeRevisions.size > 200) {
+				const oldest = this.handledTimeRevisions.values().next().value;
+				if (oldest) this.handledTimeRevisions.delete(oldest);
+			}
+		}
+		this.scheduleInvalidation('item.update', undefined, 'time_entries');
 	}
 
 	private refreshAfterMutation() {

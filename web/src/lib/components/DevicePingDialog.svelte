@@ -26,6 +26,45 @@
 	let chimeTimer: ReturnType<typeof setInterval> | null = null;
 	let audioCtx: AudioContext | null = null;
 	let chimeStartedAt = 0;
+	let browserNotification: Notification | null = null;
+
+	function closeBrowserNotification() {
+		if (!browserNotification) return;
+		try {
+			browserNotification.close();
+		} catch {
+			// Ignore close errors in restricted environments.
+		}
+		browserNotification = null;
+	}
+
+	function postBrowserNotification(ping: DevicePing) {
+		closeBrowserNotification();
+		if (isAndroidShell || typeof window === 'undefined' || typeof window.Notification !== 'function') {
+			return;
+		}
+		if (window.Notification.permission !== 'granted') return;
+		const title = ping.caller?.trim() || 'Open Source Life';
+		const body = ping.message?.trim() || ping.title?.trim() || 'Check-in';
+		try {
+			const notif = new window.Notification(title, {
+				body,
+				tag: ping.id,
+				requireInteraction: true
+			});
+			notif.onclick = () => {
+				try {
+					window.focus();
+				} catch {
+					// Ignore focus errors when blocked by browser.
+				}
+				notif.close();
+			};
+			browserNotification = notif;
+		} catch {
+			// Ignore environments where Notification constructor is unsupported (e.g. Android WebView/SW-only).
+		}
+	}
 
 	function stopAudioAndTimers() {
 		if (progressTimer) {
@@ -88,6 +127,7 @@
 		deadlineMs = 0;
 		totalDurationMs = 0;
 		remainingPct = 0;
+		closeBrowserNotification();
 		stopAudioAndTimers();
 	}
 
@@ -110,6 +150,7 @@
 		deadlineMs = nowMs + durMs;
 		remainingPct = 100;
 		chimeStartedAt = nowMs;
+		postBrowserNotification(ping);
 
 		progressTimer = setInterval(() => {
 			const left = deadlineMs - Date.now();
@@ -188,6 +229,7 @@
 
 	onDestroy(() => {
 		syncAbort?.abort();
+		closeBrowserNotification();
 		stopAudioAndTimers();
 	});
 

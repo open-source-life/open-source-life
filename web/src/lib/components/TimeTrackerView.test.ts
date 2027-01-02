@@ -106,16 +106,44 @@ beforeEach(() => {
 		}
 	});
 
+	let revCounter = 1;
 	vi.spyOn(appStore.api, 'timer').mockImplementation(async (action, cmd) => {
 		const items: AuthoredItem[] = [];
 		storedItems = storedItems.map(item => {
 			if (item.fields.end_time || (action === 'stop' && cmd.id !== item.id)) return item;
-			const stopped = {...item, fields: {...item.fields, end_time: cmd.end_time ?? cmd.start_time}};
+			if (action === 'stop' && cmd.revision && cmd.revision !== item.revision) {
+				throw new Error('Timer changed');
+			}
+			const nextFields: Record<string, unknown> = {
+				...item.fields,
+				end_time: cmd.end_time ?? cmd.start_time
+			};
+			if (action === 'stop' && cmd.title?.trim()) {
+				nextFields.title = cmd.title.trim();
+			}
+			if (action === 'stop' && cmd.project?.trim()) {
+				nextFields.project = cmd.project.trim();
+			}
+			if (action === 'stop' && cmd.project_color?.trim()) {
+				nextFields.project_color = cmd.project_color.trim();
+			}
+			const stopped = { ...item, revision: `rev-timer-${++revCounter}`, fields: nextFields };
 			items.push(stopped);
 			return stopped;
 		});
 		if (action === 'start') {
-			const started = makeItem(cmd.id!, {...cmd, end_time: null}, cmd.body ?? '');
+			const started = makeItem(
+				cmd.id!,
+				{
+					title: cmd.title ?? '',
+					project: cmd.project ?? '',
+					project_color: cmd.project_color ?? '',
+					start_time: cmd.start_time ?? new Date().toISOString(),
+					end_time: null
+				},
+				cmd.body ?? ''
+			);
+			started.revision = `rev-timer-${++revCounter}`;
 			storedItems.unshift(started);
 			items.push(started);
 		}
@@ -135,6 +163,9 @@ beforeEach(() => {
 		}
 		if (op.kind === 'item.update') {
 			const existing = storedItems.find((i) => i.id === op.item_id)!;
+			if (op.base_revision && op.base_revision !== existing.revision) {
+				throw new Error('Item was modified; reload the latest revision before editing');
+			}
 			const updated: AuthoredItem = {
 				...existing,
 				revision: op.id,
@@ -495,7 +526,7 @@ describe('TimeTrackerView & TimerBar live stopwatch UX', () => {
 		const slideStopped = appStore.timeTracker.entries.find((e) => e.description === 'Slide finish')!;
 		expect(Math.abs(slideStopped.endMs! - (beforeSlideMs - 10 * 60_000))).toBeLessThan(3000);
 
-		// In TimeTrackerView, right-clicking Stop opens the menu, custom offset works, and unsaved description is flushed first.
+		// In TimeTrackerView, right-clicking Stop opens the menu, custom time uses TimePicker, and unsaved description is flushed atomically.
 		const start3Ms = Date.now() - 30 * 60_000;
 		await appStore.timeTracker.startTimer({ description: 'Old title', startISO: new Date(start3Ms).toISOString() });
 		flushSync();
@@ -518,20 +549,38 @@ describe('TimeTrackerView & TimerBar live stopwatch UX', () => {
 		customBtn.click();
 		flushSync();
 
-		const customInput = viewMenu.querySelector<HTMLInputElement>('[aria-label="Custom finish time or offset"]')!;
-		customInput.value = '-12m';
-		customInput.dispatchEvent(new Event('input', { bubbles: true }));
+		// Clicking "Custom time…" opens the shared M3 Expressive TimePicker (dial + keyboard mode).
+		const customDialog = await vi.waitFor(() => {
+			const d = viewMenu.querySelector<HTMLElement>('[role="dialog"][aria-label="Custom finish time"]');
+			expect(d).toBeTruthy();
+			return d!;
+		});
+		const toggleKb = customDialog.querySelector<HTMLButtonElement>('[aria-label="Switch to keyboard input"]')!;
+		toggleKb.click();
 		flushSync();
 
-		const beforeCustomMs = Date.now();
-		viewMenu.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+		const targetFinish = new Date(Date.now() - 12 * 60_000);
+		const targetH = String(targetFinish.getHours()).padStart(2, '0');
+		const targetM = String(targetFinish.getMinutes()).padStart(2, '0');
+		const hourInput = customDialog.querySelector<HTMLInputElement>('[aria-label="Hour"]')!;
+		const minInput = customDialog.querySelector<HTMLInputElement>('[aria-label="Minute"]')!;
+		hourInput.value = targetH;
+		hourInput.dispatchEvent(new Event('input', { bubbles: true }));
+		minInput.value = targetM;
+		minInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		const doneBtn = Array.from(customDialog.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === 'Done'
+		)!;
+		doneBtn.click();
 		await vi.waitFor(() => {
 			expect(appStore.timeTracker.activeEntry).toBeNull();
 			expect(appStore.timeTracker.busy).toBe(false);
 		});
 		const customStopped = appStore.timeTracker.entries.find((e) => e.description === 'Updated before finish')!;
 		expect(customStopped).toBeTruthy();
-		expect(Math.abs(customStopped.endMs! - (beforeCustomMs - 12 * 60_000))).toBeLessThan(3000);
+		expect(Math.abs(customStopped.endMs! - targetFinish.getTime())).toBeLessThan(65_000);
 	});
 
 	it('shows recent activity quick-launch buttons (with hold -5m / Last end) and one-tap Last end when editing timers', async () => {
@@ -595,9 +644,11 @@ describe('TimeTrackerView & TimerBar live stopwatch UX', () => {
 		expect(Math.abs(appStore.timeTracker.activeEntry!.startMs - (beforeStartMs - 5 * 60_000))).toBeLessThan(3000);
 		flushSync();
 
-		// Editing the current running timer exposes one-tap Last end (workEnd) to snap start time.
+		// Editing the current running timer exposes TimePicker + one-tap Last end (workEnd) to snap start time.
 		viewHost.querySelector<HTMLButtonElement>('.timer-clock')!.click();
 		flushSync();
+		expect(viewHost.querySelector('.start-adjust-popover [aria-haspopup="dialog"][aria-label="Start time"]')).toBeTruthy();
+		expect(viewHost.querySelector('.start-adjust-popover input[type="text"]')).toBeNull();
 		const snapRunningBtn = viewHost.querySelector<HTMLButtonElement>('.start-adjust-popover [aria-label^="Set start to last entry end"]')!;
 		expect(snapRunningBtn).toBeTruthy();
 		snapRunningBtn.click();
@@ -622,5 +673,101 @@ describe('TimeTrackerView & TimerBar live stopwatch UX', () => {
 			expect(updated?.startMs).toBe(sleepEnd);
 			expect(appStore.timeTracker.busy).toBe(false);
 		});
+	});
+
+	it('serializes rapid start -> rename -> stop without 409 conflicts, preserves full names on unmount, and ignores self SSE echoes', async () => {
+		const viewHost = document.createElement('div');
+		const dockHost = document.createElement('div');
+		document.body.append(dockHost, viewHost);
+
+		let releaseStart!: () => void;
+		const startGate = new Promise<void>((resolve) => {
+			releaseStart = resolve;
+		});
+		const origTimer = appStore.api.timer.bind(appStore.api);
+		let slowNextStart = true;
+		vi.spyOn(appStore.api, 'timer').mockImplementation(async (action, cmd) => {
+			if (action === 'start' && slowNextStart) {
+				slowNextStart = false;
+				await startGate;
+			}
+			const res = await origTimer(action, cmd);
+			// Simulate immediate SSE echo arriving for this local mutation.
+			for (const item of res.items) {
+				appStore.timeTracker.handleSSEInvalidation({
+					kind: action === 'start' ? 'item.create' : 'item.update',
+					stream_id: TIME_STREAM_ID,
+					item_id: item.id,
+					revision: item.revision
+				});
+			}
+			return res;
+		});
+
+		const getCollectionSpy = vi.spyOn(appStore.api, 'getCollectionItems');
+
+		const dockComp = mount(TimerBar, { target: dockHost });
+		const viewComp = mount(TimeTrackerView, { target: viewHost });
+		mounted.push(dockComp, viewComp);
+		flushSync();
+		await vi.waitFor(() => expect(appStore.timeTracker.loaded).toBe(true));
+		flushSync();
+
+		const initialFetches = getCollectionSpy.mock.calls.length;
+
+		// 1. Click Start while network is slow -> optimistic running entry appears immediately.
+		viewHost.querySelector<HTMLButtonElement>('[aria-label="Start timer"]')!.click();
+		flushSync();
+		expect(appStore.timeTracker.activeEntry).toBeTruthy();
+
+		// 2. Immediately type a full name and click Stop BEFORE startTimer even returns!
+		// Stop button must NOT be disabled while busy, and full name must be preserved with zero conflicts.
+		const descInput = viewHost.querySelector<HTMLInputElement>('[aria-label="What are you working on?"]')!;
+		descInput.focus();
+		descInput.value = 'Rest & recovery';
+		descInput.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		// TimerBar reflects the live unsaved name immediately.
+		expect(dockHost.textContent).toContain('Rest & recovery');
+
+		const stopBtn = viewHost.querySelector<HTMLButtonElement>('[aria-label="Stop timer"]')!;
+		expect(stopBtn.disabled).toBe(false);
+		stopBtn.click();
+		flushSync();
+
+		// Optimistically stopped immediately (0ms UI latency)!
+		expect(appStore.timeTracker.activeEntry).toBeNull();
+
+		// Now release the slow start network call -> queued stop commits cleanly with the real revision.
+		releaseStart();
+		await vi.waitFor(() => expect(appStore.timeTracker.busy).toBe(false));
+
+		const saved = storedItems.find((i) => i.fields.title === 'Rest & recovery');
+		expect(saved).toBeTruthy();
+		expect(saved!.fields.end_time).toBeTruthy();
+		// Self-echo SSE did NOT trigger a redundant 200-item re-fetch!
+		expect(getCollectionSpy.mock.calls.length).toBe(initialFetches);
+
+		// 3. Typing a name and unmounting TimeTrackerView before debounce fires still flushes the full name!
+		await appStore.timeTracker.startTimer({ description: '' });
+		flushSync();
+		const descInput2 = viewHost.querySelector<HTMLInputElement>('[aria-label="What are you working on?"]')!;
+		descInput2.focus();
+		descInput2.value = 'Hygiene routine';
+		descInput2.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+
+		// Close TimeTrackerView immediately (unmount) before the 450ms debounce fires.
+		await unmount(viewComp);
+		mounted.splice(mounted.indexOf(viewComp), 1);
+
+		await vi.waitFor(() => {
+			expect(appStore.timeTracker.busy).toBe(false);
+			expect(appStore.timeTracker.activeEntry?.description).toBe('Hygiene routine');
+		});
+		expect(storedItems.find((i) => i.id === appStore.timeTracker.activeEntry!.id)?.fields.title).toBe(
+			'Hygiene routine'
+		);
 	});
 });

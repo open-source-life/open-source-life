@@ -17,6 +17,7 @@
 		parseTimeOnDate,
 		periodBounds,
 		recentSuggestions,
+		startOfLocalDay,
 		type SummaryPeriod,
 		type TimeEntry,
 		type TimeProject
@@ -60,7 +61,8 @@
 	let startAdjustTime = $state('');
 	let startAdjustError = $state('');
 	let confirmDiscard = $state(false);
-	let descSaveTimer: ReturnType<typeof setTimeout> | null = null;
+	let manualSubmitting = $state(false);
+	let editSubmitting = $state(false);
 
 	// Focus targets
 	let descInputEl: HTMLInputElement | undefined = $state();
@@ -102,28 +104,6 @@
 	let canEdit = $derived(appStore.canEdit);
 	let active = $derived(tracker.activeEntry);
 
-	function cancelPendingDescSave() {
-		if (descSaveTimer) {
-			clearTimeout(descSaveTimer);
-			descSaveTimer = null;
-		}
-	}
-
-	function scheduleActiveDescriptionSave() {
-		cancelPendingDescSave();
-		if (!active || !canEdit) return;
-		const targetId = active.id;
-		descSaveTimer = setTimeout(() => {
-			descSaveTimer = null;
-			const current = tracker.activeEntry;
-			if (!current || current.id !== targetId || !canEdit) return;
-			const clean = draftDescription.trim();
-			if (clean !== current.description) {
-				void tracker.updateEntry(current, { description: clean });
-			}
-		}, 550);
-	}
-
 	async function focusTitleField() {
 		if (!canEdit) return;
 		await tick();
@@ -153,14 +133,17 @@
 	$effect(() => {
 		const current = active;
 		if (current) {
-			if (lastSyncedActiveId !== current.id || !descFocused) {
+			const switched = lastSyncedActiveId !== current.id;
+			if (switched) {
+				draftDescription =
+					tracker.activeDraft?.id === current.id ? tracker.activeDraft.text : current.description;
+			} else if (!descFocused && !tracker.hasPendingDraftFor(current.id)) {
 				draftDescription = current.description;
 			}
 			draftProject = current.project;
 			draftProjectColor = current.projectColor;
 			lastSyncedActiveId = current.id;
 		} else if (lastSyncedActiveId !== null) {
-			cancelPendingDescSave();
 			draftDescription = '';
 			draftProject = '';
 			draftProjectColor = '';
@@ -180,16 +163,10 @@
 		void focusTitleField();
 	});
 
-	onMount(() => {
-		if (!tracker.loaded && !tracker.loading) {
-			void tracker.init();
-		}
-		applyPendingDraft();
-		if (canEdit && initialTab !== 'interval') {
-			void focusTitleField();
-		}
+	$effect(() => {
+		if (!startAdjustOpen) return;
 		const onDocPointerDown = (event: PointerEvent) => {
-			if (startAdjustOpen && event.target instanceof Node && !clockWrapEl?.contains(event.target)) {
+			if (event.target instanceof Node && !clockWrapEl?.contains(event.target)) {
 				startAdjustOpen = false;
 				confirmDiscard = false;
 			}
@@ -198,8 +175,18 @@
 		return () => document.removeEventListener('pointerdown', onDocPointerDown, true);
 	});
 
+	onMount(() => {
+		if (!tracker.loaded && !tracker.loading) {
+			void tracker.init();
+		}
+		applyPendingDraft();
+		if (canEdit && initialTab !== 'interval') {
+			void focusTitleField();
+		}
+	});
+
 	onDestroy(() => {
-		cancelPendingDescSave();
+		void tracker.flushActiveDescription();
 	});
 
 	let suggestions = $derived.by(() => {
@@ -232,30 +219,33 @@
 		});
 	});
 
-	let dayGroups = $derived(groupEntriesByDay(completedEntries, tracker.nowMs, { groupIdentical: true }));
+	// Day headers only change at local midnight, so completed rows never re-group every second.
+	let todayStartMs = $derived(startOfLocalDay(tracker.nowMs));
+	let dayGroups = $derived(groupEntriesByDay(completedEntries, todayStartMs, { groupIdentical: true }));
 
-	let summaryRange = $derived(periodBounds(summaryPeriod, summaryOffset, tracker.nowMs));
-	let summary = $derived(
-		buildTimeSummary(tracker.entries, summaryRange.startMs, summaryRange.endMs, tracker.nowMs)
+	let summaryRange = $derived(
+		tab === 'summary' ? periodBounds(summaryPeriod, summaryOffset, tracker.nowMs) : null
 	);
-	let maxDayMs = $derived(Math.max(1, ...summary.byDay.map((d) => d.durationMs)));
+	let summary = $derived(
+		tab === 'summary' && summaryRange
+			? buildTimeSummary(tracker.entries, summaryRange.startMs, summaryRange.endMs, tracker.nowMs)
+			: null
+	);
+	let maxDayMs = $derived(summary ? Math.max(1, ...summary.byDay.map((d) => d.durationMs)) : 1);
 
 	async function handleCreateProject(proj: TimeProject) {
 		await tracker.saveProject(proj);
 	}
 
 	async function handleStopActive(endISO?: string) {
-		if (!canEdit || tracker.busy || !active) return;
-		cancelPendingDescSave();
-		if (draftDescription.trim() !== active.description) {
-			await tracker.updateEntry(active, { description: draftDescription.trim() });
-		}
-		await tracker.stopTimer(tracker.activeEntry ?? active, endISO);
+		if (!canEdit || !active) return;
+		descFocused = false;
+		selectedSuggIdx = -1;
+		await tracker.stopTimer(active, endISO, { description: draftDescription });
 	}
 
 	async function handleStartOrStop(startISO?: string) {
-		if (!canEdit || tracker.busy) return;
-		cancelPendingDescSave();
+		if (!canEdit) return;
 		if (active) {
 			await handleStopActive();
 			return;
@@ -269,12 +259,15 @@
 	}
 
 	async function commitActiveDescription(options: { keepFocus?: boolean } = {}) {
-		cancelPendingDescSave();
 		if (!options.keepFocus) {
 			descFocused = false;
 			selectedSuggIdx = -1;
 		}
 		if (!active || !canEdit) return;
+		if (tracker.hasPendingDraftFor(active.id)) {
+			await tracker.flushActiveDescription(active.id);
+			return;
+		}
 		const clean = draftDescription.trim();
 		if (clean !== active.description) {
 			await tracker.updateEntry(active, { description: clean });
@@ -295,7 +288,7 @@
 			confirmDiscard = true;
 			return;
 		}
-		cancelPendingDescSave();
+		tracker.clearActiveDescriptionDraft(active.id);
 		confirmDiscard = false;
 		startAdjustOpen = false;
 		await tracker.deleteEntry(active);
@@ -335,7 +328,7 @@
 	}
 
 	async function applySuggestion(entry: TimeEntry) {
-		cancelPendingDescSave();
+		if (active) tracker.clearActiveDescriptionDraft(active.id);
 		descFocused = false;
 		suggestionsDismissed = true;
 		selectedSuggIdx = -1;
@@ -457,7 +450,7 @@
 
 	async function submitManualEntry(event: SubmitEvent) {
 		event.preventDefault();
-		if (!canEdit || tracker.busy) return;
+		if (!canEdit || manualSubmitting) return;
 		manualError = '';
 		const startDate =
 			manualExactStartMs !== null &&
@@ -483,6 +476,7 @@
 		if (endDate.getTime() < startDate.getTime()) {
 			endDate = new Date(endDate.getTime() + 86_400_000);
 		}
+		manualSubmitting = true;
 		try {
 			await tracker.addManualEntry({
 				description: manualDescription,
@@ -494,6 +488,8 @@
 			manualOpen = false;
 		} catch (err) {
 			manualError = appStore.describeError(err);
+		} finally {
+			manualSubmitting = false;
 		}
 	}
 
@@ -579,7 +575,7 @@
 	}
 
 	async function saveEdit(entry: TimeEntry) {
-		if (!canEdit || tracker.busy) return;
+		if (!canEdit || editSubmitting) return;
 		editError = '';
 		const startDate =
 			editExactStartMs !== null &&
@@ -603,6 +599,7 @@
 			}
 			endISO = endDate.toISOString();
 		}
+		editSubmitting = true;
 		try {
 			await tracker.updateEntry(entry, {
 				description: editDescription,
@@ -615,6 +612,8 @@
 			editingId = null;
 		} catch (err) {
 			editError = appStore.describeError(err);
+		} finally {
+			editSubmitting = false;
 		}
 	}
 
@@ -639,6 +638,7 @@
 	}
 
 	function downloadCSV() {
+		if (!summaryRange) return;
 		const inRange = tracker.entries.filter((e) => {
 			const eEnd = e.endMs ?? tracker.nowMs;
 			return e.startMs < summaryRange.endMs && eEnd >= summaryRange.startMs;
@@ -684,7 +684,7 @@
 						oninput={() => {
 							suggestionsDismissed = false;
 							selectedSuggIdx = -1;
-							if (active) scheduleActiveDescriptionSave();
+							if (active) tracker.setActiveDescriptionDraft(active.id, draftDescription);
 						}}
 						onkeydown={handleDescKeydown}
 						onfocus={() => {
@@ -692,9 +692,7 @@
 							suggestionsDismissed = false;
 						}}
 						onblur={() => {
-							setTimeout(() => {
-								if (descFocused) void commitActiveDescription();
-							}, 140);
+							if (descFocused) void commitActiveDescription();
 						}}
 					/>
 
@@ -739,7 +737,6 @@
 						mode="stop"
 						entry={active}
 						nowMs={tracker.nowMs}
-						disabled={tracker.busy}
 						ariaLabel="Stop timer"
 						onCommit={(endISO) => void handleStopActive(endISO)}
 					>
@@ -750,7 +747,6 @@
 						mode="start"
 						nowMs={tracker.nowMs}
 						lastEndMs={tracker.lastEntryEndMs}
-						disabled={tracker.busy}
 						buttonClass="timer-action-btn"
 						ariaLabel="Start timer"
 						title="Start timer — hold for earlier start time"
@@ -766,7 +762,6 @@
 					project={draftProject}
 					projectColor={draftProjectColor}
 					projects={tracker.projects}
-					disabled={tracker.busy}
 					onTintedSurface={Boolean(active)}
 					onProjectChange={(name, color) => void handleActiveProjectChange(name, color)}
 					onCreateProject={handleCreateProject}
@@ -816,18 +811,16 @@
 								</button>
 							</div>
 							<div class="adjust-row">
-								<input
-									type="text"
-									class="input adjust-input tabular"
-									aria-label="Start time (HH:MM)"
-									placeholder="HH:MM"
+								<TimePicker
 									bind:value={startAdjustTime}
-									onkeydown={(e) => {
-										if (e.key === 'Enter') {
-											e.preventDefault();
-											void applyStartAdjust();
-										}
+									size="sm"
+									align="right"
+									ariaLabel="Start time"
+									placeholder="HH:MM"
+									onchange={() => {
+										if (startAdjustError) startAdjustError = '';
 									}}
+									oncommit={() => void applyStartAdjust()}
 								/>
 								<button type="button" class="btn btn-sm btn-primary" onclick={() => void applyStartAdjust()}>
 									Set
@@ -838,7 +831,7 @@
 									type="button"
 									class="quick-chip quick-chip-wide tabular"
 									aria-label={`Set start to last entry end (${formatTimeOfDay(tracker.lastEntryEndMs)})`}
-									disabled={tracker.busy || tracker.lastEntryEndMs > tracker.nowMs}
+									disabled={tracker.lastEntryEndMs > tracker.nowMs}
 									onclick={() => void applyStartAdjust(undefined, tracker.lastEntryEndMs!)}
 								>
 									<Icon name="clock" size={13} />
@@ -871,7 +864,6 @@
 								type="button"
 								class="btn btn-sm discard-popover-btn"
 								class:is-confirm={confirmDiscard}
-								disabled={tracker.busy}
 								onclick={() => void handleDiscardActive()}
 							>
 								<Icon name="trash" size={13} />
@@ -886,7 +878,6 @@
 				activities={tracker.quickActivities}
 				nowMs={tracker.nowMs}
 				lastEndMs={tracker.lastEntryEndMs}
-				disabled={tracker.busy}
 				onTintedSurface={Boolean(active)}
 				onLaunch={(entry, startISO) => void tracker.continueEntry(entry, startISO)}
 			/>
@@ -1053,7 +1044,7 @@
 
 			<div class="form-actions">
 				<button type="button" class="btn btn-sm" onclick={() => (manualOpen = false)}>Cancel</button>
-				<button type="submit" class="btn btn-sm btn-primary" disabled={tracker.busy}>Add entry</button>
+				<button type="submit" class="btn btn-sm btn-primary" disabled={manualSubmitting}>Add entry</button>
 			</div>
 		</form>
 	{/if}
@@ -1148,7 +1139,6 @@
 													mode="start"
 													nowMs={tracker.nowMs}
 													lastEndMs={tracker.lastEntryEndMs}
-													disabled={tracker.busy}
 													buttonClass="row-action-btn"
 													ariaLabel={`Continue ${group.description || group.project || 'timer'}`}
 													title="Continue — hold for earlier start time"
@@ -1186,7 +1176,6 @@
 																mode="start"
 																nowMs={tracker.nowMs}
 																lastEndMs={tracker.lastEntryEndMs}
-																disabled={tracker.busy}
 																buttonClass="row-action-btn is-compact"
 																ariaLabel="Continue entry"
 																title="Continue — hold for earlier start time"
@@ -1223,7 +1212,7 @@
 				</div>
 			{/if}
 		{/if}
-	{:else}
+	{:else if summaryRange && summary}
 		<section class="summary-view" aria-label="Time summary">
 			<div class="period-controls">
 				<div class="period-chips">
@@ -1484,7 +1473,7 @@
 			</div>
 			<div class="editor-footer-right">
 				<button type="button" class="btn btn-sm" onclick={() => (editingId = null)}>Cancel</button>
-				<button type="submit" class="btn btn-sm btn-primary" disabled={tracker.busy}>Save</button>
+				<button type="submit" class="btn btn-sm btn-primary" disabled={editSubmitting}>Save</button>
 			</div>
 		</div>
 	</form>
@@ -1780,12 +1769,9 @@
 		align-items: center;
 	}
 
-	.adjust-input {
+	.adjust-row :global(.tp-anchor) {
 		flex: 1;
 		min-width: 0;
-		height: 40px;
-		min-height: 40px;
-		background: var(--bg-card);
 	}
 
 	.adjust-quick {

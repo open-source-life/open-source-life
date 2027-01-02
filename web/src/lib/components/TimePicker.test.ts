@@ -125,4 +125,25 @@ describe('TimePicker', () => {
 		flushSync();
 		expect(onchange).toHaveBeenLastCalledWith('');
 	});
+
+	it('supports autoOpen and fires oncommit when confirming via Done or Now', async () => {
+		const oncommit = vi.fn();
+		component = mount(TimePicker, {
+			target: document.body,
+			props: { value: '08:20', ariaLabel: 'Custom time', autoOpen: true, oncommit }
+		});
+		flushSync();
+		await tick();
+
+		const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+		expect(dialog).toBeTruthy();
+
+		const doneBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === 'Done'
+		)!;
+		doneBtn.click();
+		flushSync();
+		expect(oncommit).toHaveBeenCalledWith('08:20');
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+	});
 });

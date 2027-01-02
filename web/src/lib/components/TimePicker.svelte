@@ -16,7 +16,9 @@
 		title?: string;
 		clearable?: boolean;
 		disabled?: boolean;
+		autoOpen?: boolean;
 		onchange?: (value: string) => void;
+		oncommit?: (value: string) => void;
 	}
 
 	let {
@@ -29,7 +31,9 @@
 		title,
 		clearable = false,
 		disabled = false,
-		onchange
+		autoOpen = false,
+		onchange,
+		oncommit
 	}: Props = $props();
 
 	const DIAL_SIZE = 244;
@@ -171,13 +175,17 @@
 		} else {
 			emitTime(draftHour, draftMinute);
 		}
+		const committed = `${pad2(draftHour)}:${pad2(draftMinute)}`;
 		closePopover(true);
+		oncommit?.(committed);
 	}
 
 	function pickNow() {
 		const now = currentLocalTime();
 		emitTime(now.hour, now.minute);
+		const committed = `${pad2(now.hour)}:${pad2(now.minute)}`;
 		closePopover(true);
+		oncommit?.(committed);
 	}
 
 	function clearTime(e?: MouseEvent) {
@@ -376,15 +384,22 @@
 		emitTime(draftHour, minute);
 	}
 
-	onMount(() =>
-		popoverLifecycle({
+	$effect(() => {
+		if (!open) return;
+		return popoverLifecycle({
 			isOpen: () => open,
 			anchor: () => anchorEl,
 			popover: () => popoverEl,
 			dismiss: () => closePopover(false),
 			reposition: updatePosition
-		})
-	);
+		});
+	});
+
+	onMount(() => {
+		if (autoOpen && !disabled) {
+			void openPopover();
+		}
+	});
 </script>
 
 <div class="tp-anchor" bind:this={anchorEl}>
@@ -724,7 +739,7 @@
 
 	.tp-popover {
 		position: fixed;
-		z-index: 130;
+		z-index: 145;
 		width: min(300px, calc(100vw - 24px));
 		max-height: calc(100dvh - 16px);
 		overflow: auto;

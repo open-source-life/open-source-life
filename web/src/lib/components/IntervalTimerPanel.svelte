@@ -12,6 +12,20 @@
 	import Icon from './Icon.svelte';
 
 	const tracker = appStore.timeTracker;
+	const isAndroidShell =
+		typeof navigator !== 'undefined' && navigator.userAgent.includes('open-source-life-android/');
+
+	function requestBrowserNotificationPermission() {
+		if (isAndroidShell || typeof window === 'undefined' || typeof window.Notification !== 'function') {
+			return;
+		}
+		if (window.Notification.permission !== 'default') return;
+		try {
+			void Promise.resolve(window.Notification.requestPermission()).catch(() => {});
+		} catch {
+			// Ignore browsers/WebViews that reject requestPermission.
+		}
+	}
 
 	let actions = $state<IntervalAction[]>([...tracker.intervalTimer.actions]);
 	let minutesInput = $state<string | number>(tracker.intervalTimer.intervalMinutes);
@@ -80,6 +94,7 @@
 			return;
 		}
 		if (!canStart || parsedMinutes === null) return;
+		requestBrowserNotificationPermission();
 		await tracker.saveIntervalTimer({
 			enabled: true,
 			intervalMinutes: parsedMinutes,

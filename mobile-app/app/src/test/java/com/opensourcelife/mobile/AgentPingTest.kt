@@ -138,19 +138,34 @@ class AgentPingTest {
             expiresEpochMs = now + 180_000L,
         )
 
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            android.app.NotificationChannel("agent_loud_ping", "Legacy", NotificationManager.IMPORTANCE_HIGH),
+        )
+
         AgentPingController.syncActivePings(context, listOf(ping), listOf("Pixel 9"), nowMs = now)
         assertEquals("ping_live_1", AgentPingController.currentPing()?.id)
         assertEquals(1, fakePlayer.started.size)
 
-        val nm = context.getSystemService(NotificationManager::class.java)
+        assertNull(nm.getNotificationChannel("agent_loud_ping"))
         val channel = nm.getNotificationChannel(AgentPingController.CHANNEL_ID)
         assertNotNull(channel)
         assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
         assertTrue(channel.canBypassDnd())
+        assertTrue(channel.shouldVibrate())
+        assertNull(channel.sound)
 
         val posted = shadowOf(nm).getNotification(AgentPingController.NOTIFICATION_ID)
         assertNotNull(posted)
-        assertEquals(Notification.CATEGORY_CALL, posted.category)
+        assertEquals(Notification.CATEGORY_REMINDER, posted.category)
+        assertEquals(0, posted.flags and Notification.FLAG_ONGOING_EVENT)
+        assertEquals(0, posted.flags and Notification.FLAG_NO_CLEAR)
+        assertEquals(0, posted.flags and Notification.FLAG_LOCAL_ONLY)
+        assertEquals(0, posted.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+        assertEquals(now, posted.`when`)
+        assertEquals("Claude", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Build needs approval — deploy v2.4 now?", posted.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("Claude — Build needs approval — deploy v2.4 now?", posted.tickerText?.toString())
         assertNotNull(posted.fullScreenIntent)
         assertEquals(3, posted.actions.size)
         assertEquals("Deploy now", posted.actions[0].title.toString())
@@ -283,6 +298,14 @@ class AgentPingTest {
 
         val testPing = parsed.copy(createdEpochMs = now, expiresEpochMs = now + 90_000L, isTest = true)
         AgentPingController.startRinging(context, testPing, now)
+
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val posted = shadowOf(nm).getNotification(AgentPingController.NOTIFICATION_ID)
+        assertNotNull(posted)
+        assertEquals(0, posted.flags and Notification.FLAG_ONGOING_EVENT)
+        assertEquals(0, posted.flags and Notification.FLAG_LOCAL_ONLY)
+        assertEquals("Every 5 min", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Audio · Mood", posted.extras.getString(Notification.EXTRA_TEXT))
 
         val controller = Robolectric.buildActivity(
             AgentPingActivity::class.java,

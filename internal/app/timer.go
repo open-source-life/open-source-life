@@ -475,11 +475,6 @@ func (a *App) ChangeTimer(ctx context.Context, start bool, cmd TimerCommand, now
 				return nil, err
 			}
 		}
-		items, err := timerItems(ctx, tx, false, now)
-		if err != nil {
-			return nil, err
-		}
-		out.WidgetStopwatch = SummarizeTimeEntries(items, now)
 		return batch, nil
 	})
 	if err != nil {
@@ -488,5 +483,10 @@ func (a *App) ChangeTimer(ctx context.Context, start bool, cmd TimerCommand, now
 	if len(out.Items) > 0 {
 		a.Notify()
 	}
+	sw, err := a.TimerState(ctx, now)
+	if err != nil {
+		return TimerResult{}, err
+	}
+	out.WidgetStopwatch = sw
 	return out, nil
 }
